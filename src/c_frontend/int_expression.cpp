@@ -84,6 +84,14 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)));
 }
 
+// N3096 §§6.5.2.2, 6.8.6.4. Keep the declared integer rank through
+// parameter binding, the call and the return, independent of record ABI.
+bool admitted_callback_integer(const ast::Interners& in, ast::QualType type) {
+  const auto builtin = ast::builtin_of(in, type);
+  return ast::cv_of(type) == ast::Cv::none &&
+         (builtin == ast::Builtin::int_ || builtin == ast::Builtin::long_long);
+}
+
 // N3096 §§6.5.2.2, 6.7.6.3/11, 6.9.1. Calls and definitions need the visible layout.
 // The shared by-value mask holds 32 slots for a direct scalar result.
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
@@ -94,7 +102,7 @@ bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& functio
   const auto capacity = result_object ? 31u : 32u;
   return record && record->integer_parameter_shape && !function.variadic &&
          in.seqs.size(function.params) <= capacity &&
-         (result_object || function.ret == ast::builtin(in, ast::Builtin::int_)) &&
+         (result_object || admitted_callback_integer(in, function.ret)) &&
          sema::Sema::cv_within(ast::cv_of(in.canonical(type)), ast::Cv::const_);
 }
 
@@ -681,7 +689,7 @@ private:
   std::optional<u32> callback_argument(ast::QualType param) const {
     const auto& tokens = region_.tokens;
     const auto integer = ast::builtin(in_, ast::Builtin::int_);
-    const auto ordinary = [&](u32 at, bool array) {
+    const auto ordinary = [&](u32 at, bool array, bool wide = false) {
       if (!array && tokens[at].kind == Tk::int_lit) return true;
       if (tokens[at].kind != Tk::identifier || !calls_->find_slot) return false;
       const auto name = in_.names.intern(region_.name(tokens[at]));
@@ -695,7 +703,8 @@ private:
         if (!ast::is_array(in_, type)) return false;
         type = sema::Types(in_, target_).rec(type).inner;
       }
-      return !sema::Types::is_volatile(type) && ast::without_cv(type) == integer;
+      return !sema::Types::is_volatile(type) &&
+             (wide ? admitted_callback_integer(in_, ast::without_cv(type)) : ast::without_cv(type) == integer);
     };
     if (record_pointer(in_, param)) {
       if (kind() == Tk::identifier || kind() == Tk::int_lit) return pos_ + 1;
@@ -713,7 +722,7 @@ private:
         close += 2;
       return tokens[close].kind == Tk::r_square ? close + 1 : bracket;
     }
-    if (param != integer) return std::nullopt;
+    if (!admitted_callback_integer(in_, param)) return std::nullopt;
     // N3096 §§6.5.2.4, 6.5.3.1, 6.5.3.3. The ordinary expression
     // parser checks modifiability and records each evaluated update.
     if (end_ - pos_ >= 2) {
@@ -722,7 +731,7 @@ private:
       if (step(kind()) && next == Tk::identifier && ordinary(pos_ + 1, false)) return pos_ + 2;
       if (kind() == Tk::identifier && step(next) && ordinary(pos_, false)) return pos_ + 2;
     }
-    if (ordinary(pos_, false)) return pos_ + 1;
+    if (ordinary(pos_, false, param != integer)) return pos_ + 1;
     if (end_ - pos_ >= 4 && tokens[pos_ + 1].kind == Tk::l_square && tokens[pos_ + 3].kind == Tk::r_square &&
         ordinary(pos_, true) && ordinary(pos_ + 2, false)) return pos_ + 4;
     return std::nullopt;
@@ -779,9 +788,9 @@ private:
     };
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
-        (indirect && (fn.ret != int_type || !std::ranges::all_of(params, [&](auto p) {
+        (indirect && (!admitted_callback_integer(in_, fn.ret) || !std::ranges::all_of(params, [&](auto p) {
           const auto parameter = in_.canonical(p);
-          return p == int_type || context_pointer(p) || record_pointer(in_, p) ||
+          return admitted_callback_integer(in_, p) || context_pointer(p) || record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
         (!discarded_void && !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
