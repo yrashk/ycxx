@@ -1856,6 +1856,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return {};
   };
 
+  // A null structure pointer requires no layout of its referent.
+  const auto static_scalar_field = [&](ast::QualType type) {
+    return admitted_scalar_object(in, type) || (record_pointer(in, type) && !sema::Types::is_volatile(type));
+  };
+
   // N3096 §6.7.10. The enclosing object already pays for the
   // complete target image. Bound the dense slots before allocating
   // them, including the fields visited for every record element.
@@ -1898,8 +1903,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         values.push_back(complete_static_array(in, target, leaf, empty));
         continue;
       }
-      if (field.bit_width || (!admitted_scalar_object(in, leaf) &&
-          !(record_pointer(in, leaf) && !sema::Types::is_volatile(leaf))))
+      if (field.bit_width || !static_scalar_field(leaf))
         return failure(at, unsupported_object_initializer, ast::Loc{source_item, field.name_token});
       values.push_back(static_scalar_zero(in, target, leaf));
     }
@@ -1933,7 +1937,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         values.push_back(*zero);
         continue;
       }
-      if (member.bit_width || !admitted_scalar_object(in, field))
+      if (member.bit_width || !static_scalar_field(field))
         return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
       values.push_back(static_scalar_zero(in, target, field));
     }
