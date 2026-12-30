@@ -1072,7 +1072,9 @@ private:
     return array_decay(object, type);
   }
 
-  Expression primary(u32& depth, bool designate_slot = false) {
+  enum class PrimaryUse { ordinary, designate_slot, indexed_receiver };
+
+  Expression primary(u32& depth, PrimaryUse use = PrimaryUse::ordinary) {
     using enum IntExpressionProblem;
     if (const auto name = direct_name(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
       return call(depth, *name);
@@ -1129,7 +1131,7 @@ private:
               const bool target = !(local.flags & sema::local_flag::parameter) && discarded_root_ == pos_ &&
                                   pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
               const bool indexed = pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_square;
-              if (!designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
+              if (use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
                                       !readable_record_pointer(local)))
                 return failure(unsupported_identifier_operand);
               ++pos_;
@@ -1185,7 +1187,13 @@ private:
           // sizeof_value still checks the source-point bound before decay.
           if (ast::is_array(in_, object->info.type))
             return array_identifier(builder_.add(*object, 1), object->info.type);
-          if (!admitted_scalar_object(in_, object->info.type)) return failure(unsupported_identifier_operand);
+          // A file-scope record can supply the same dot designator as a
+          // local. Its indexed member, not the record, will undergo decay.
+          const bool receiver = use == PrimaryUse::indexed_receiver && pos_ + 1 < end_ &&
+                                region_.tokens[pos_ + 1].kind == Tk::period &&
+                                in_.types.is<ast::TClass>(in_.canonical(object->info.type));
+          if (!receiver && !admitted_scalar_object(in_, object->info.type))
+            return failure(unsupported_identifier_operand);
           ++pos_;
           // Keep the lvalue until its context applies conversion (N3096 §§6.5.1/3, 6.3.2.1/2).
           return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};
@@ -1524,7 +1532,7 @@ private:
   Expression field_path(u32& depth, FieldUse use, u32 receiver_offset = 0) {
     const auto begin = pos_;
     const auto saved = std::exchange(record_operand_site_, begin + receiver_offset);
-    auto value = primary(depth);
+    auto value = primary(depth, use == FieldUse::indexed_read ? PrimaryUse::indexed_receiver : PrimaryUse::ordinary);
     record_operand_site_ = saved;
     if (!value && use == FieldUse::link_value) return value;
     if (!value) return failure_at(begin, member_base_problem(use));
@@ -1907,7 +1915,7 @@ private:
     const auto primary_operand = [&] {
       // Only a whole local operand can designate an uninitialized
       // pointer slot. An arrow receiver still needs a readable value.
-      if (slot_address == SlotAddress::local) return primary(depth, true);
+      if (slot_address == SlotAddress::local) return primary(depth, PrimaryUse::designate_slot);
       if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
       return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs)
                                      : postfix(depth, at != begin && step(region_.tokens[at - 1].kind)
