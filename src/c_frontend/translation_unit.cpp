@@ -1270,6 +1270,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto& member = result.records[definition.index].members[index->second];
     return StructMember{member, index->second, member.name_token, enum_integer(in.canonical(member.type))};
   };
+  // N3096 §§6.2.1, 6.5.3.4. The nominal type survives a forward
+  // declaration but only a visible definition supplies its padded size.
+  const auto record_placement = [&](ast::QualType type) -> std::expected<ast::Placed, IntExpressionProblem> {
+    const auto* definition = visible_record(type, true);
+    if (!definition) return std::unexpected(IntExpressionProblem::incomplete_sizeof_type);
+    if (definition->union_) return std::unexpected(IntExpressionProblem::unsupported_sizeof_operand);
+    return definition->placement;
+  };
+  const LookupStructMember members{complete_struct, lookup_member, record_placement};
   // Only these targets have a distinct ABI record. On Darwin the
   // character pointer must not admit unrelated pointer typedefs.
   const auto prototype_va_list =
@@ -1774,27 +1783,31 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       };
       const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias)
           -> std::optional<LocalStructBinding> {
+        // N3096 §6.7.8. Resolve the written name in its own namespace,
+        // then look up the visible layout by the same nominal type.
+        ast::QualType type;
         if (alias) {
           const auto binding = typedefs.find(name_at(token));
           if (binding == typedefs.end() || binding->second.type != *alias || !struct_referent(*alias, true))
             return std::nullopt;
           result.local_record_typedefs.push_back({token, binding->second.at.offset});
-          // This spelling currently admits only pointers, even for a complete type.
-          return LocalStructBinding{*alias, 0, 0};
+          type = in.canonical(*alias);
+        } else {
+          const auto tag = prototype_struct(token);
+          if (!tag) return std::nullopt;
+          result.local_struct_tags.emplace_back(token, tag->declaration_token);
+          type = tag->type;
         }
-        const auto tag = prototype_struct(token);
-        if (!tag) return std::nullopt;
-        result.local_struct_tags.emplace_back(token, tag->declaration_token);
-        const auto* definition = visible_record(tag->type);
-        if (!definition) return LocalStructBinding{tag->type, 0, 0};
-        return positional_record(tag->type, *definition);
+        const auto* definition = visible_record(type);
+        if (!definition) return LocalStructBinding{type, 0, 0};
+        return positional_record(type, *definition);
       };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
                                                              remaining_table_bytes, source_item, warn, declare_extern},
-                                          LookupStructMember{complete_struct, lookup_member}, LookupIntEnumerator{body_enumerator},
+                                          members, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalStruct{local_struct, nested_record},
                                           LookupEnumInteger{enum_integer});
       if (!sema) {
@@ -2124,6 +2137,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (kind(pos) == kw_static_assert) {
       auto scope = file_scope;
+      scope.lookup_member = members;
       scope.lookup_enumerator = LookupIntEnumerator{assertion_enumerator};
       const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
                                                       scope);
@@ -2930,6 +2944,12 @@ std::string describe(const TranslationUnitFailure& failure) {
       case excess_record_initializer: return "excess initializer for C structure";
       case unsupported_local_initializer: return "unsupported C local initializer";
       case unsupported_statement: return "unsupported C statement";
+      case expected_goto_label: return "expected a label name after C goto";
+      case duplicate_label: return "duplicate C label in this function";
+      case goto_into_vm_scope: return "C goto enters the scope of a variably modified identifier";
+      case undefined_label: return "C goto target is not defined in this function";
+      case unsupported_label_transfer: return "C goto into another block or across automatic declarations is not supported";
+      case label_budget_exceeded: return "C label and jump analysis exceeds the supported limit";
       case body_too_large: return "C function body exceeds the syntax tree size limit";
       case unsupported_pointer_parameter: return "unsupported C pointer parameter in this function body";
       case missing_indirection_operand: return "expected an operand after C indirection operator";
@@ -3011,7 +3031,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unknown_assignment_member: return "no such C struct member in assignment";
       case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
       case unsupported_indexed_member:
-        return "C indexed member access currently requires a fixed array of structures or int";
+        return "C indexed member access currently requires a fixed array of structures or supported integers";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
                "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";
@@ -3054,7 +3074,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
     if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)
-      return "C sizeof currently supports integers, object pointers and fixed array expressions";
+      return "C sizeof currently supports integers, object pointers, complete unqualified structure typedefs and fixed array expressions";
     if (*problem == IntExpressionProblem::unsupported_body_int_cast_type)
       return "unsupported C cast between these types";
     if (*problem == IntExpressionProblem::expected_conditional_colon)

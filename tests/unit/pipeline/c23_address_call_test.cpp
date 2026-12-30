@@ -1387,8 +1387,11 @@ void automatic_record_limits() {
   source(session, file, local + " = {3}; return item.id; }");
   check(!session.get<pl::TuFront>(tu).has_errors() && session.get<pl::Tu>({tu}).object,
         "a positional initializer now supplies the automatic int field");
-  // #4578 and #4604 still require an initializer for this array form.
-  reject(local + "[2]; return 0; }", "[2]");
+  // #4652. A fixed bound supplies the storage extent without an initializer.
+  source(session, file, local + "[2]; return 0; }");
+  check(!session.get<pl::TuFront>(tu).has_errors() && session.get<pl::Tu>({tu}).object,
+        "an unused fixed array of structures needs no initializer");
+  reject(local + "[]; return 0; }", "; return");
   const std::string duplicate = "struct Job { int id; }; int f(void) { struct Job one; struct Job one; return 0; }";
   reject(duplicate, "one;");
   const auto& front = session.get<pl::TuFront>(tu);
@@ -4060,15 +4063,20 @@ void record_slot_copies() {
            std::ranges::count(generated.body->nodes, ir::Op::copy, &ir::Node::op) == 1;
   };
   check(s.get<pl::Tu>({tu}).object && initializes(), "initialize a local from one const array member element");
-  // A short array still falls outside the supported element types.
+  // #4682. A single index selects a scalar from the short array.
   const std::string scalar = "struct Shelf { short nums[3]; }; "
                              "int f(struct Shelf *q, int i, int v) { q->nums[i] = v; return v; }";
   source(s, file, scalar);
+  check(s.get<pl::Tu>({tu}).object.has_value(), "assignment converts the int to the selected short element type");
+  const std::string matrix = "struct Shelf { short nums[3][2]; }; "
+                             "int f(struct Shelf *q, int i, int v) { q->nums[i][0] = v; return v; }";
+  source(s, file, matrix);
   const auto& rejected = s.get<pl::TuFront>(tu);
   check(rejected.has_errors() && !s.get<pl::Tu>({tu}).object && !rejected.messages.empty() &&
-        rejected.messages.front().offset == scalar.rfind("nums") &&
-        rejected.messages.front().text == "C indexed member access currently requires a fixed array of structures or int",
-        "unsupported scalar array store identifies the selected member");
+        rejected.messages.front().offset == matrix.rfind("nums") &&
+        rejected.messages.front().text ==
+            "C indexed member access currently requires a fixed array of structures or supported integers",
+        "a matrix store remains unsupported at the selected member");
   for (const auto& params : {"const struct Shelf *q", "volatile struct Shelf *q"}) {
     const auto text = initial + std::format("int f({}) {{ struct Item v = {{7}}; q->slots[0] = v; return 0; }}", params);
     source(s, file, text);
@@ -4141,6 +4149,142 @@ void int_array_member_stores() {
            "struct Shelf { int nums[3]; }; int put(volatile struct Shelf *p) { p->nums[1] = 7; return 0; }",
            "struct Shelf { volatile int nums[3]; }; int put(struct Shelf *p) { p->nums[1] = 7; return 0; }"}) {
     pl::Session s;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && !s.get<pl::Tu>({tu}).object, text);
+  }
+}
+
+// #4682. N3096 §§6.3.1.3, 6.5.2.1, 6.5.2.3 and 6.5.16.
+// Changing the element width also changes the computation type for +=.
+void integer_array_member_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/array-store/use.c";
+  constexpr auto header = "/array-store/packet.h";
+  const std::string root = "#include \"packet.h\"\n"
+      "int put(struct Packet *p, int i, int v) { p->bytes[i++] = v & 511; return i; }\n"
+      "int add(struct Packet *p, int i, int v) { p->bytes[i++] += v; return i; }\n";
+  const std::string narrow = "struct Packet { int before; unsigned char bytes[5]; int after; };\n";
+  const std::string wide = "struct Packet { int before[4]; unsigned long bytes[5]; int after; };\n";
+  const std::string frozen = "struct Packet { int before; const unsigned char bytes[5]; int after; };\n";
+  const auto inspect = [](pl::Session& s, bool byte, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto element = ast::builtin(in, byte ? ast::Builtin::unsigned_char : ast::Builtin::unsigned_long);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!cpp) {
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+          return false;
+        const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+        if (store.op != (i ? ast::AssignOp::add : ast::AssignOp::assign) || store.info.type != element ||
+            store.info.category != ast::ValueCategory::prvalue || store.computation != (i && byte ? integer : element) ||
+            !tree.is<ast::Unary>(store.lhs.id)) return false;
+        const auto slot = tree.get<ast::Unary>(store.lhs.id);
+        if (slot.op != ast::UnaryOp::deref || slot.info.type != element ||
+            slot.info.category != ast::ValueCategory::lvalue || !tree.is<ast::Binary>(slot.operand.id)) return false;
+        const auto add = tree.get<ast::Binary>(slot.operand.id);
+        if (add.op != ast::BinaryOp::add || !tree.is<ast::Unary>(add.rhs.id) ||
+            tree.get<ast::Unary>(add.rhs.id).op != ast::UnaryOp::post_inc) return false;
+        if (!i) {
+          if (!tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+          const auto cast = tree.get<ast::ImplicitConversion>(store.rhs.id);
+          if (cast.conversion != ast::ConversionKind::integral || cast.info.type != element ||
+              !tree.is<ast::Binary>(cast.operand.id) || tree.get<ast::Binary>(cast.operand.id).info.type != integer)
+            return false;
+        }
+      }
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      if (std::ranges::count(graph.nodes, ir::Op::ptr_add, &ir::Node::op) != 1 ||
+          std::ranges::count(graph.nodes, ir::Op::add, &ir::Node::op) != 1 + i) return false;
+      unsigned reads = 0, writes = 0;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(n).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto args = graph.operands_of(n);
+        const auto addr = graph.value(args[1]);
+        if (addr.param || graph.node(ir::NodeId(addr.def)).op != ir::Op::ptr_add) continue;
+        if (op == ir::Op::load) {
+          if (graph.value(graph.results_of(n).back()).type != ir::Ty::of(element)) return false;
+          ++reads;
+        } else {
+          if (reads != i || graph.value(args.back()).type != ir::Ty::of(element)) return false;
+          ++writes;
+        }
+      }
+      if (reads != i || writes != 1) return false;
+      if (!byte) continue;
+      const auto& lowered = s.get<pl::Lower>(key);
+      if (!lowered.body) return false;
+      const auto& body = lowered.body->f;
+      unsigned bytes = 0;
+      for (ast::u32 n = 0; n < body.nodes.size(); ++n) {
+        if (body.nodes[n].op != l2::Op::store) continue;
+        const auto value = body.operands_of(ir::NodeId(n)).back();
+        if (body.type(value) != l2::Type::i8) continue;
+        if (body.value(value).param) return false;
+        const auto cast = ir::NodeId(body.value(value).def);
+        if (body.node(cast).op != l2::Op::trunc || body.type(body.operands_of(cast).front()) != l2::Type::i32)
+          return false;
+        ++bytes;
+      }
+      if (bytes != 1) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&narrow, &wide, &frozen, &wide, &narrow}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &frozen)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find('='), "const byte destination at the assignment operator");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout == &narrow, false),
+                  "one index update, one correctly sized store and an element read only for +=");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "width, layout, qualification and repair match cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/array-store/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), narrow);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, true, true), "C++ writes the same byte after narrowing");
+    }
+  }
+  pl::Session s;
+  source(s, file, narrow + "int f(int i) { struct Packet a = {}; a.bytes[i] = 511; return a.bytes[i]; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "dot assignment narrows the value before the next byte read");
+  for (const auto text : {
+           "struct P { unsigned char b[2]; }; int f(const struct P *p) { p->b[0] += 1; return 0; }",
+           "struct P { volatile unsigned char b[2]; }; int f(struct P *p) { p->b[0] = 1; return 0; }",
+           "struct P { unsigned long b[2]; }; int f(volatile struct P *p) { p->b[0] += 1; return 0; }"}) {
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
     check(front.has_errors() && !front.messages.empty() && !s.get<pl::Tu>({tu}).object, text);
@@ -10470,6 +10614,223 @@ void resident_asm_labels() {
   }
 }
 
+// #4680. N3096 §§6.2.1, 6.2.3, 6.2.4, 6.8.1 and 6.8.6.1.
+// The second function reuses a label and has a parameter of the same name.
+void function_scope_labels() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/jumps/walk.c";
+  const auto program = [](std::string_view use, std::string_view label, unsigned limit) {
+    return std::format(
+        "int walk(int n) {{\n"
+        "  if (n < {}) goto {};\n"
+        "again: n = n - 1;\n"
+        "  if (n) goto again;\n"
+        "{}: return n;\n"
+        "}}\n", limit, use, label) +
+        "int escape(int finish) {\n"
+        "  if (finish) { int saved = finish; finish = saved + 1; goto finish; }\n"
+        "  return 0;\n"
+        "finish: return finish;\n"
+        "}\n";
+  };
+  const auto initial = program("finish", "finish", 1);
+  const auto edited = program("leave", "leave", 2);
+  const auto missing = program("finish", "leave", 2);
+  const auto duplicate = program("leave", "leave: n = 0;\nleave", 2);
+  const auto inspect = [](pl::Session& s, const std::string& text, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!cpp) {
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != (i ? 3u : 4u) || !tree.is<ast::If>(stmts.front().id) ||
+            !tree.is<ast::Label>(stmts.back().id)) return false;
+        const auto exit = tree.get<ast::Label>(stmts.back().id);
+        const auto then_branch = tree.get<ast::If>(stmts.front().id).then_;
+        if (!tree.is<ast::Return>(exit.stmt.id)) return false;
+        const auto at = [&](ast::u32 offset) { return s.byte_offset(tu, {fn.item, fn.body_offset + offset}); };
+        if (!i) {
+          if (!tree.is<ast::Goto>(then_branch.id) || !tree.is<ast::Label>(stmts[1].id) ||
+              !tree.is<ast::If>(stmts[2].id)) return false;
+          const auto again = tree.get<ast::Label>(stmts[1].id);
+          const auto back = tree.get<ast::If>(stmts[2].id).then_;
+          if (!tree.is<ast::ExprStmt>(again.stmt.id) || !tree.is<ast::Goto>(back.id) ||
+              in.names.spelling(again.name) != "again" || again.name == exit.name ||
+              tree.get<ast::Goto>(then_branch.id).label != exit.name || tree.get<ast::Goto>(back.id).label != again.name ||
+              at(stmts[0].at + then_branch.at) != text.find("goto ") ||
+              at(stmts[1].at) != text.find("again:") || at(stmts[2].at + back.at) != text.find("goto again") ||
+              at(stmts.back().at) != text.find(in.names.spelling(exit.name), text.find("goto again")) ||
+              at(stmts.back().at + exit.stmt.at) != text.find("return n;")) return false;
+        } else {
+          const auto locals = in.seqs.elements(fn.body.locals);
+          if (locals.size() != 2 || locals[0].name != exit.name || !tree.is<ast::Compound>(then_branch.id)) return false;
+          const auto nested = tree.children(tree.get<ast::Compound>(then_branch.id).stmts);
+          if (nested.size() != 3 || !tree.is<ast::Goto>(nested.back().id) ||
+              tree.get<ast::Goto>(nested.back().id).label != exit.name) return false;
+          const auto result = tree.get<ast::Return>(exit.stmt.id).value;
+          if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+          const auto read = tree.get<ast::ImplicitConversion>(result.id);
+          if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+              tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+        }
+      }
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body) || !s.get<pl::Lower>(key).body) return false;
+      const auto& graph = *generated.body;
+      unsigned exits = 0, repeats = 0;
+      for (const auto& node : graph.nodes) {
+        if (node.op != ir::Op::br || !(node.flags & ir::bit(ir::Flag::not_constexpr))) continue;
+        const auto block = ir::BlockId(node.block);
+        const auto edges = graph.succs_of(graph.terminator(block));
+        if (edges.size() != 1) return false;
+        const auto target = edges.front().target;
+        const auto tail = graph.terminator(target);
+        if (graph.node(tail).op == ir::Op::cond_br) {
+          const auto body = graph.nodes_of(target);
+          if (i || std::ranges::count(body, ir::Op::sub, [&](auto n) { return graph.node(n).op; }) != 1)
+            return false;
+          ++repeats;
+          continue;
+        }
+        // A forward jump may need an intermediate block before the label.
+        // Only the outward transfer leaves the scope of saved.
+        if (graph.node(tail).op == ir::Op::br) {
+          const auto continuation = graph.succs_of(tail);
+          if (graph.node(tail).flags || continuation.size() != 1 ||
+              graph.node(graph.terminator(continuation.front().target)).op != ir::Op::ret) return false;
+          const auto nodes = graph.nodes_of(target);
+          if (i) {
+            if (nodes.size() != 3 || graph.node(nodes[0]).op != ir::Op::obj__end ||
+                graph.node(nodes[1]).op != ir::Op::dealloc) return false;
+            const auto slot = graph.operands_of(nodes[0])[1];
+            const auto storage = graph.value(slot);
+            if (graph.operands_of(nodes[1])[1] != slot || storage.param ||
+                graph.node(ir::NodeId(storage.def)).op != ir::Op::alloc ||
+                graph.node(ir::NodeId(storage.def)).block != node.block) return false;
+          } else if (nodes.size() != 1) return false;
+        } else if (i || graph.node(tail).op != ir::Op::ret) return false;
+        ++exits;
+      }
+      if (exits != 1 || repeats != (i ? 0u : 1u)) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      for (auto text : {&initial, &edited, &missing, &duplicate, &edited, &initial}) {
+        pl::Session cold;
+        for (auto s : {&warm, &cold}) {
+          s->set_source(tu, file, *text, "walk.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (text == &missing || text == &duplicate) {
+            const auto site = text == &missing ? text->find("finish;") : text->find("leave: return");
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == site, "undefined and duplicate labels identify the offending name");
+            if (text == &duplicate && !front.messages.empty()) {
+              const auto& notes = front.messages.front().notes;
+              check(notes.size() == 1 && notes.front().source && notes.front().source->file == file &&
+                    notes.front().source->first.line == 5 && notes.front().source->first.column == 1,
+                    "the first definition is the prior label");
+            }
+          } else {
+            check(!front.has_errors() && native.object && inspect(*s, *text, false),
+                  "forward, backward and outward jumps retain their targets and scope cleanup");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "label edits, failures and repair agree with cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "walk.cpp", initial, "walk.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, initial, true), "C++ shares native goto and scope cleanup");
+    }
+  }
+  // Both are valid C with a non-VLA object, outside this first subset.
+  pl::Session s;
+  for (const std::string_view text : {"int f(void) { goto end; int x = 1; end: return 0; }",
+                                      "int f(int n) { top: n = n - 1; int x = n; if (x) goto top; return 0; }"}) {
+    source(s, file, std::string(text));
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find("goto ") + 5, text);
+  }
+}
+
+// #4680. N3096 §§6.2.1 and 6.8.6.1. A typedef can introduce a
+// variably modified identifier even though no array object is allocated.
+void jumps_across_array_typedefs() {
+  constexpr auto file = "/jumps/row.c";
+  constexpr std::string_view fixture =
+      "void jump_into_row(int width) {\n"
+      "    goto inside; //! error\n"
+      "    typedef int Row[width];\n"
+      "inside:\n"
+      "    ;\n"
+      "}\n";
+  constexpr std::string_view fixed =
+      "int f(int n) { goto inside; typedef int Row[4]; inside: return n; }";
+  constexpr std::string_view direct =
+      "int f(int n) { goto inside; typedef int Row[n]; inside: return n; }";
+  constexpr std::string_view nested =
+      "int f(int n) { goto inside; { typedef int Row[n]; inside: return n; } }";
+  // These jumps are valid C. The unsupported bound must still be diagnosed
+  // when the jump does not enter the typedef's scope.
+  constexpr std::string_view outward =
+      "int f(int n) { { typedef int Row[n]; goto outside; } outside: return n; }";
+  constexpr std::string_view within =
+      "int f(int n) { typedef int Row[n]; goto inside; inside: return n; }";
+  constexpr std::string_view before =
+      "int f(int n) { goto before; before: n = n + 1; typedef int Row[n]; return n; }";
+  for (auto mode : {ycxx::ast::Compatibility::spec, ycxx::ast::Compatibility::gcc, ycxx::ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &ycxx::ast::x86_64_linux;
+    config.compatibility = mode;
+    pl::Session baseline;
+    constexpr std::string_view bound = "int f(int n) { typedef int Row[n]; return n; }";
+    baseline.set_source(tu, file, std::string(bound), "row.o", {}, config);
+    const auto& unsupported = baseline.get<pl::TuFront>(tu);
+    check(unsupported.has_errors() && !unsupported.messages.empty() &&
+          unsupported.messages.front().offset == bound.find("n]"), "unsupported bound without a jump");
+    pl::Session warm;
+    for (auto text : {fixed, direct, within, nested, outward, before, fixture, direct, fixed}) {
+      pl::Session cold;
+      for (auto s : {&warm, &cold}) {
+        s->set_source(tu, file, std::string(text), "row.o", {}, config);
+        const auto& front = s->get<pl::TuFront>(tu);
+        const auto& native = s->get<pl::Tu>({tu});
+        if (text == fixed) {
+          check(!front.has_errors() && native.object, "a jump may bypass a fixed array typedef");
+        } else if (text == direct || text == nested || text == fixture) {
+          check(front.has_errors() && !native.object && !front.messages.empty() &&
+                front.messages.front().offset == text.find("inside;") &&
+                front.messages.front().text.contains("variably modified"),
+                "entry into a variably modified typedef scope is diagnosed at the goto target");
+        } else {
+          check(front.has_errors() && !native.object && !front.messages.empty() &&
+                front.messages.front().offset == text.find("n]") && !unsupported.messages.empty() &&
+                front.messages.front().text == unsupported.messages.front().text, text);
+        }
+      }
+      check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+            "jump scope edits and restoration of a fixed typedef match cold compilation");
+    }
+  }
+}
+
 void write_fixture_object(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -10490,6 +10851,8 @@ int main(int argc, char** argv) {
   if (argc == 3) write_fixture_object(argv[1], argv[2]);
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+    function_scope_labels();
+    jumps_across_array_typedefs();
     automatic_record_storage();
     automatic_record_addresses();
     record_link_arguments();
@@ -10525,6 +10888,7 @@ int main(int argc, char** argv) {
     indexed_record_copy(true);
     record_slot_copies();
     int_array_member_stores();
+    integer_array_member_stores();
     integer_array_member_reads();
     record_copy_initializers();
     named_record_assignments();

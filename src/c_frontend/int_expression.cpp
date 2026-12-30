@@ -555,7 +555,9 @@ private:
                         (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>() ||
                          record_slot(value));
       const bool address = unary && builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
-      if (!record_pointer(in_, value.type) || (!read && !address))
+      // N3096 §6.3.2.1/3. A decayed array already supplies a pointer
+      // value. Check its element type and qualifiers below as for &a[0].
+      if (!record_pointer(in_, value.type) || (!read && !address && !value.array_type))
         return failure_at(at, unsupported_pointer_assignment);
     } else if (member) {
       return failure_at(at, unsupported_member_assignment_value);
@@ -1177,8 +1179,9 @@ private:
               const auto element = sema::Types(in_, target_).rec(type).inner;
               if (in_.types.is<ast::TClass>(in_.canonical(element))) {
                 const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
-                const bool argument = record_operand_site_ == pos_ && (next == Tk::comma || next == Tk::r_paren);
-                if ((!argument && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
+                const bool operand = record_operand_site_ == pos_ &&
+                                     (pos_ + 1 == end_ || next == Tk::comma || next == Tk::r_paren);
+                if ((!unevaluated_ && !operand && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
                     !calls_->lookup_member->complete(element))
                   return failure(unsupported_identifier_operand);
                 ++pos_;
@@ -1479,9 +1482,11 @@ private:
         return reject(unsupported_indexed_member);
       const auto element = types.rec(type).inner;
       if (!types.is_class(element)) {
-        if (ast::builtin_of(in_, element) != ast::Builtin::int_ || !types.fixed_scalar_placement(type))
-          return reject(unsupported_indexed_member);
+        // N3096 §§6.5.2.1, 6.5.16. The same integer family as a
+        // scalar subscript. Preserve const for the lvalue check below.
         if (sema::Types::is_volatile(element)) return reject(unsupported_assignment_member_type);
+        if (!admitted_integer_object(in_, element) || !types.fixed_scalar_placement(type))
+          return reject(unsupported_indexed_member);
       }
     } else if (use == FieldUse::update) {
       if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
@@ -1727,7 +1732,18 @@ private:
     if (ast::is_void(in_, type)) return failure_at(operand_at, incomplete_sizeof_type);
     if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
       return failure_at(operand_at, incomplete_sizeof_type);
-    auto layout = types.fixed_scalar_placement(type);
+    // N3096 §§6.5.3.4, 6.7.8. Consult the same completed layout
+    // used for member lookup, without evaluating a record operand.
+    const auto element = types.innermost_array_element(type);
+    std::optional<ast::Placed> layout;
+    if (types.is_class(element) && calls_ && calls_->lookup_member && bounds.empty() &&
+        !grouped_pointer && ast::cv_of(element) == ast::Cv::none) {
+      const auto record = calls_->lookup_member->placement(element);
+      if (!record) return failure_at(operand_at, record.error());
+      layout = types.fixed_placement(type, *record);
+    } else {
+      layout = types.fixed_scalar_placement(type);
+    }
     if (!layout) return failure_at(operand_at, unsupported_sizeof_operand);
     // N3096 §§6.7.6.2, 6.7.7. Apply abstract declarator suffixes
     // inside out, starting with the entire element (possibly a typedef).
@@ -1821,7 +1837,7 @@ private:
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
     // As for a named array object, sizeof preserves the complete
     // array type supplied by a typedef (N3096 §§6.5.3.4, 6.7.8).
-    if (grouped_pointer || ast::is_array(in_, operand))
+    if (grouped_pointer || ast::is_array(in_, operand) || in_.types.is<ast::TClass>(operand))
       return sizeof_value(operand, begin, type_at, bounds, grouped_pointer);
     auto element = operand;
     while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);

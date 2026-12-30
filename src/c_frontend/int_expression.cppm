@@ -207,6 +207,7 @@ bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& functio
 struct LookupStructMember {
   std::function_ref<const StructureCopyLimits*(ast::QualType)> complete;
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
+  std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType)> placement;
 };
 
 // A visible int enumerator is a value, with a separate source binding.

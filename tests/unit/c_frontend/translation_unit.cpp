@@ -2099,6 +2099,33 @@ void sizeof_typedef_names() {
   reject("int probe(void) { return sizeof((void)0 + 1); }", "void", unsupported_body_int_cast_type);
   reject("int probe(void) { return sizeof((void)missing, (char)1); }", "missing", unresolved_identifier);
   reject("typedef void Empty; int probe(void) { return sizeof(Empty); }", "Empty", incomplete_sizeof_type);
+  // #3903. N3096 §§6.2.1, 6.5.3.4 and 6.7.8. Completion must be
+  // visible at the operand, even if the tag is defined later in this file.
+  reject("typedef struct Pending Alias; int probe(void) { return sizeof(Alias); } struct Pending { int n; };",
+         "Alias", incomplete_sizeof_type);
+  const auto record = pp::preprocess(session,
+      "typedef struct { int n; } Record; int probe(void) { return sizeof(Record); }", file);
+  const auto record_result = analyze(record.region);
+  check(record.diags.empty() && record_result && record_result->size() == 1 &&
+        record_result->front().definition, "accept sizeof of the completed record typedef");
+  if (record_result && record_result->size() == 1 && record_result->front().definition) {
+    const auto expression = returned_expression(in, *record_result->front().definition);
+    const bool converted = in.ast.is<ast::ImplicitConversion>(expression);
+    check(converted, "the int return converts the size_t record size");
+    if (converted) {
+      const auto conversion = in.ast.get<ast::ImplicitConversion>(expression);
+      const auto literal = conversion.operand.id;
+      const auto size_type = ast::builtin(in, target.size_type);
+      check(conversion.conversion == ast::ConversionKind::integral &&
+            conversion.info.type == ast::builtin(in, ast::Builtin::int_) &&
+            in.ast.is<ast::Literal>(literal) && in.ast.width(literal) == 4 &&
+            in.ast.get<ast::Literal>(literal).info.type == size_type &&
+            in.ast.get<ast::Literal>(literal).value == ast::int_value(in, target, size_type, ast::Bits128{4, 0}),
+            "fold sizeof(Record) to a target size_t value with its written extent");
+    }
+  }
+  reject("typedef struct { int n; } Record; typedef const Record Qualified;"
+         "int probe(void) { return sizeof(Qualified); }", "Qualified", unsupported_sizeof_operand);
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
   reject("int probe(void) { return sizeof(Row); } typedef int Row[3];", "Row", unresolved_identifier);
@@ -8514,6 +8541,165 @@ void computed_automatic_array_bounds() {
   }
 }
 
+// #4651. N3096 §§6.2.1, 6.2.4, 6.7.6.2, 6.7.8 and 6.7.10.
+// The alias names the element. Each declarator supplies its own shape.
+void automatic_record_array_aliases(const ast::Target& target) {
+  constexpr auto file = "/c23-unit/record-array-alias.c";
+  HeaderHost host;
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(file), ast::ItemId{1}, region, &arena);
+    };
+    for (auto tag : {"Entry", ""}) {
+      const auto text = std::format("typedef struct {} {{ int key; int value; }} Row; typedef Row View; ", tag) +
+          "void build(void) { Row fixed[2] = {}; View rows[] = {{7}, {}, {9, 11}}, *cursor = nullptr; }";
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->functions.size() != 1 || !unit->functions.front().definition ||
+            unit->records.size() != 2 || unit->local_record_typedefs.size() != 2) return false;
+        const auto element = unit->records.front().type;
+        if (!in.types.is<ast::TClass>(element) || unit->records.back().type != element ||
+            unit->records.front().alias == unit->records.back().alias) return false;
+        const auto slots = in.seqs.elements(unit->functions.front().definition->body.locals);
+        if (slots.size() != 3 || in.canonical(slots[2].type) != ast::pointer_to(in, element) ||
+            (slots[2].flags & ast::local_flag::indeterminate)) return false;
+        for (unsigned i = 0; i < 2; ++i) {
+          const auto& use = unit->local_record_typedefs[i];
+          if (use.declaration_token != unit->records[i].alias_token ||
+              input.region.site(use.use_token).offset != text.find(i ? "View rows" : "Row fixed") ||
+              input.region.site(use.declaration_token).offset != text.find(i ? "View;" : "Row;")) return false;
+          const auto type = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 2 + i));
+          if (in.canonical(slots[i].type) != type || (slots[i].flags & ast::local_flag::indeterminate) ||
+              !in.ast.is<ast::LocalVar>(slots[i].decl)) return false;
+          const auto init = in.ast.get<ast::LocalVar>(slots[i].decl).init;
+          if (!i) {
+            if (!in.ast.is<ast::ValueInit>(init.id) || in.ast.get<ast::ValueInit>(init.id).info.type != type) return false;
+            continue;
+          }
+          if (!in.ast.is<ast::InitList>(init.id)) return false;
+          const auto list = in.ast.get<ast::InitList>(init.id);
+          const auto rows = in.ast.children(list.elems);
+          if (list.info.type != type || rows.size() != 3) return false;
+          for (const auto& row : rows)
+            if (!in.ast.is<ast::InitList>(row.id) || in.ast.get<ast::InitList>(row.id).info.type != element) return false;
+          const auto empty = in.ast.children(in.ast.get<ast::InitList>(rows[1].id).elems);
+          if (empty.size() != 2 || !in.ast.is<ast::ValueInit>(empty[0].id) || !in.ast.is<ast::ValueInit>(empty[1].id))
+            return false;
+        }
+        return true;
+      };
+      check(inspect(), text);
+    }
+    const std::string row = "typedef struct Entry { int key; } Row; ";
+    const auto reject = [&](const std::string& text, std::string_view site) {
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      check(input.diags.empty() && !unit &&
+            (site.empty() || input.region.site(unit.error().at.offset).offset == text.rfind(site)), text);
+    };
+    // #4651. N3096 §§6.3.2.1, 6.3.2.3 and 6.7.10. Decay the array
+    // itself before adding any qualification to the pointed-to record.
+    for (const auto& [prefix, spelling] : std::array{
+             std::pair{row, "struct Entry"}, std::pair{row, "Row"},
+             std::pair{std::string("typedef struct { int key; } Item; typedef Item View; "), "View"}}) {
+      const auto text = prefix + "void f(void) { " + spelling + " a[] = {{7}, {11}}; " +
+          spelling + " *p = a; const " + spelling + " *q = a; }";
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->records.empty() || unit->functions.size() != 1 ||
+            !unit->functions.front().definition) return false;
+        const auto element = unit->records.front().type;
+        const auto pointer = ast::pointer_to(in, element);
+        const auto view = ast::pointer_to(in, ast::with_cv(element, ast::Cv::const_));
+        const auto slots = in.seqs.elements(unit->functions.front().definition->body.locals);
+        if (slots.size() != 3 || in.canonical(slots[1].type) != pointer || in.canonical(slots[2].type) != view)
+          return false;
+        for (unsigned i = 1; i < 3; ++i) {
+          if ((slots[i].flags & ast::local_flag::indeterminate) || !in.ast.is<ast::LocalVar>(slots[i].decl))
+            return false;
+          auto id = in.ast.get<ast::LocalVar>(slots[i].decl).init.id;
+          if (i == 2) {
+            if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+            const auto qualify = in.ast.get<ast::ImplicitConversion>(id);
+            if (qualify.conversion != ast::ConversionKind::qualification || in.canonical(qualify.info.type) != view)
+              return false;
+            id = qualify.operand.id;
+          }
+          if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+          const auto decay = in.ast.get<ast::ImplicitConversion>(id);
+          if (decay.conversion != ast::ConversionKind::array_to_pointer || in.canonical(decay.info.type) != pointer ||
+              !in.ast.is<ast::LocalRef>(decay.operand.id) || in.ast.get<ast::LocalRef>(decay.operand.id).local != 0)
+            return false;
+        }
+        return true;
+      };
+      check(inspect(), text);
+    }
+    reject(row + "struct Other { int key; }; void f(void) { Row a[2] = {}; struct Other *p = a; }", "a;");
+    // #4652. N3096 §§6.2.4, 6.7.6.2 and 6.7.10. Only the middle
+    // declarator has an initializer, even when all three share a type name.
+    for (const auto& [prefix, spelling] : std::array{
+             std::pair{row, "struct Entry"}, std::pair{row, "Row"},
+             std::pair{std::string("typedef struct { int key; } Item; typedef Item View; "), "View"}}) {
+      const auto text = prefix + "int f(void) { " + spelling +
+          " first[2], clear[2] = {}, last[3]; first[1].key = 7; return first[1].key; }";
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->records.empty() || unit->functions.size() != 1 ||
+            !unit->functions.front().definition) return false;
+        const auto element = unit->records.front().type;
+        const auto slots = in.seqs.elements(unit->functions.front().definition->body.locals);
+        if (slots.size() != 3) return false;
+        for (unsigned i = 0; i < 3; ++i) {
+          const auto bound = ast::int_value(in, target, target.size_type, i == 2 ? 3 : 2);
+          const auto type = ast::array_of(in, target, element, bound);
+          if (in.canonical(slots[i].type) != type || !in.ast.is<ast::LocalVar>(slots[i].decl) ||
+              bool(slots[i].flags & ast::local_flag::indeterminate) != (i != 1)) return false;
+          const auto init = in.ast.get<ast::LocalVar>(slots[i].decl).init;
+          if (i == 1) {
+            if (!in.ast.is<ast::ValueInit>(init.id) || in.ast.get<ast::ValueInit>(init.id).info.type != type) return false;
+          } else if (init.id != ast::NodeId::none) return false;
+        }
+        return true;
+      };
+      check(inspect(), text);
+      for (auto tail : {"; }", ", next[2]; }"}) {
+        const auto missing = prefix + "void f(void) { " + spelling + " missing[]" + tail;
+        const auto words = pp::preprocess(session, missing, file);
+        const auto failed = analyze(words.region);
+        const auto* error = failed ? nullptr : std::get_if<c23::IntReturnBodyError>(&failed.error().failure);
+        check(words.diags.empty() && error && has_return_problem(*error, c23::IntReturnBodyProblem::missing_local_initializer) &&
+              words.region.site(failed.error().at.offset).offset == missing.rfind(tail), missing);
+      }
+    }
+    const std::string cells = "typedef struct { int key; char pad[508]; } Cell; void f(void) { Cell a[1024], b[1024]";
+    const auto exact = pp::preprocess(session, cells + "; }", file);
+    check(exact.diags.empty() && analyze(exact.region), "two uninitialized arrays share the one MiB storage budget");
+    reject(cells + ", extra[1]; }", "extra");
+    reject("typedef struct Entry Row; void f(void) { Row a[2]; } struct Entry { int key; };", "a[");
+    reject(row + "void f(void) { Row a[0]; }", "0]");
+    reject("typedef struct Entry Row; void f(void) { Row a[2] = {}; } struct Entry { int key; };", "a[");
+    reject(row + "void f(void) { Row a[] = {}; }", "]");
+    reject(row + "void f(void) { Row a[1] = {{1}, {2}}; }", "{2}");
+    reject(row + "void f(void) { Row a[] = {{1, 2}}; }", "2}");
+    reject(row + "typedef const Row Frozen; void f(void) { Frozen a[2] = {}; }", "");
+    reject("typedef struct { int key; char pad[508]; } Cell; void f(void) { Cell a[2049] = {}; }", "a[");
+    for (auto decl : {"const Row a[2]", "volatile Row a[2]", "const Row a[2] = {}", "volatile Row a[2] = {}",
+                      "int Row = 0; Row a[2] = {}"})
+      reject(row + "void f(void) { " + decl + "; }", "");
+  }
+}
+
 // N3096 §§6.2.1, 6.3.2.1, 6.7.3, 6.7.8 and 6.7.10. A fixed alias
 // supplies the whole array shape to each automatic declarator.
 void automatic_array_aliases() {
@@ -13273,6 +13459,7 @@ int main() {
   gnu_warn_unused_result_prototypes();
   gnu_noreturn_prototypes();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    automatic_record_array_aliases(*target);
     record_typedef_parameters(*target);
     record_typedef_value_parameters(*target);
     tagless_record_typedef_pointer_parameters(*target);
