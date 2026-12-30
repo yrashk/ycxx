@@ -1185,6 +1185,43 @@ void debug_and_fingerprint() {
   check(r1.debug.loc != r2.debug.loc, "locations differ");
 }
 
+// #4645. The entry state has no mask bit. The result object and
+// implicit object each occupy a value slot before the declared parameters.
+void entry_parameter_limit() {
+  struct Case {
+    bool record_result, member;
+    unsigned declared_limit;
+  };
+  for (auto [record_result, member, limit] : {Case{false, false, 32}, Case{true, false, 31},
+                                             Case{false, true, 31}, Case{true, true, 30}}) {
+    for (unsigned count : {limit, limit + 1}) {
+      World w;
+      Body b{w};
+      const auto record = w.in.intern_type(ast::TClass{w.f.entity("Packet")});
+      std::vector<QualType> types(count, w.int_t);
+      types.back() = record;
+      const auto signature = ast::function_type(w.in, record_result ? record : w.int_t, types);
+      Fn fn{w.f.entity("relay"), signature, {}};
+      for (unsigned i = 0; i < count; ++i) {
+        const auto name = std::format("p{}", i);
+        fn.params.emplace_back(w.f.entity(name), types[i]);
+        b.declare(name, types[i]);
+      }
+      const auto body = b.finish(b.block({b.ret(b.read_local(record_result ? count - 1 : 0))}));
+      FunctionInput input{fn.entity, decl_of(w, fn), body, ast::ItemId(7), 0};
+      if (member) input.this_type = ast::pointer_to(w.in, record);
+      const auto result = function_ir(w.in, input, w.f);
+      if (count == limit) {
+        check(result && ir::verify(result->body) && result->body.params_of(ir::BlockId{0}).size() == 33 &&
+              result->body.byval_params == (1u << 31), "the final record uses the last entry mask bit");
+      } else {
+        check(!result && result.error().message.contains("more than 32 parameters"),
+              "reject a record beyond the entry mask including any implicit parameters");
+      }
+    }
+  }
+}
+
 void unsupported() {
   World w;
   Body b{w};
@@ -1218,6 +1255,7 @@ int main() {
   uninitialized_automatics();
   void_return();
   debug_and_fingerprint();
+  entry_parameter_limit();
   unsupported();
   return ycxx::unit::result("irgen");
 }
