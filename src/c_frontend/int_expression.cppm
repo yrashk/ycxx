@@ -239,7 +239,6 @@ struct RecordStore {
 
 struct RecordStoreContext {
   std::vector<RecordStore>* written;
-  std::function_ref<std::optional<ast::QualType>(ast::u32)> lookup_tag;
   ast::u32 unconditional_at;
   std::optional<std::function_ref<bool(ast::u32)>> assigned = std::nullopt;
 };
@@ -268,6 +267,7 @@ struct IntCallContext {
   bool enumerator_arguments_only = false;
   std::optional<ast::QualType> va_list_parameter = std::nullopt;
   std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt;
+  std::optional<std::function_ref<std::optional<ast::QualType>(ast::u32)>> lookup_tag = std::nullopt;
   std::optional<RecordStoreContext> record_store = std::nullopt;
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;

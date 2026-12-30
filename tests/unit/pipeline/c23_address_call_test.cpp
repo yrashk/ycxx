@@ -9288,6 +9288,224 @@ void opaque_record_member_stores() {
   }
 }
 
+// #4693. N3096 §§6.3.2.3, 6.5, 6.5.2.2–3 and 6.5.4. Only the
+// grouped expression reads a State field. Neither form reads a Hidden.
+void opaque_record_call_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/cast-argument/use.c";
+  constexpr auto header = "/cast-argument/types.h";
+  const std::string layout =
+      "struct Hidden; struct Other { unsigned flags; };\n"
+      "typedef struct State { unsigned flags; int serial; } State;\n"
+      "struct User { struct Hidden *data; int id; };\n"
+      "int publish(State *);\nint update(int);\n"
+      "typedef enum { Failed = -1, Ready = 1 } Reply;\nReply notify(State *, int);\n";
+  const std::string include = "#include \"types.h\"\n";
+  const auto root = include +
+      "int send(const struct User *u) { return publish((State *)u->data); }\n"
+      "int change(const struct User *u) { return update(((State *)u->data)->flags); }\n";
+  const auto replace = [](std::string text, std::string_view before, std::string_view after) {
+    text.replace(text.find(before), before.size(), after);
+    return text;
+  };
+  const auto moved = replace(replace(layout, "unsigned flags; int serial;", "int serial; unsigned flags;"),
+                             "struct Hidden *data; int id;", "int id; struct Hidden *data;");
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& records) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto ordinal = records == moved ? 1u : 0u;
+    const auto publish = std::ranges::find(unit.entities, std::string_view("publish"), &pl::Entity::name);
+    if (publish == unit.entities.end() || !in.types.is<ast::TFunction>(in.canonical(publish->type))) return false;
+    const auto formals = in.seqs.elements(in.types.get<ast::TFunction>(in.canonical(publish->type)).params);
+    if (formals.size() != 1) return false;
+    const auto pointer = in.canonical(formals.front());
+    if (!ast::is_pointer(in, pointer) || !in.types.is<ast::TClass>(ast::pointee_of(in, pointer))) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+      const auto result = tree.get<ast::Return>(stmts.front().id).value;
+      if (!tree.is<ast::Call>(result.id)) return false;
+      const auto call = tree.get<ast::Call>(result.id);
+      const auto args = tree.children(call.args);
+      const std::string_view name = i ? "update" : "publish";
+      const auto callee = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (callee == unit.entities.end() || call.function != callee->id || args.size() != 1) return false;
+      const auto base = fn.body_offset + stmts.front().at + result.at + args[0].at;
+      const auto at = [&](ast::u32 delta) { return s.byte_offset(tu, {fn.item, base + delta}); };
+      const auto use = root.find(name);
+      const auto points_to = [&](std::string_view field, unsigned delta, std::size_t expected) {
+        const auto offset = static_cast<ast::u32>(root.find(field, use));
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), offset});
+        return at(delta) == offset && site && site->path == header && site->offset == expected;
+      };
+      auto id = args[0].id;
+      if (at(0) != root.find('(', use) + 1 || tree.width(id) != (i ? 11u : 7u) ||
+          !points_to("data", 6 + i, records.find("data;"))) return false;
+      if (i) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto convert = tree.get<ast::ImplicitConversion>(id);
+        if (convert.conversion != ast::ConversionKind::integral || convert.info.type != integer ||
+            !tree.is<ast::ImplicitConversion>(convert.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(convert.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != word ||
+            !tree.is<ast::Member>(read.operand.id)) return false;
+        const auto flags = tree.get<ast::Member>(read.operand.id);
+        if (!flags.arrow || flags.field != ordinal || flags.member == ast::EntityId::none ||
+            !points_to("flags", 10, records.rfind("flags;")) || !tree.is<ast::Paren>(flags.object.id)) return false;
+        const auto group = tree.get<ast::Paren>(flags.object.id);
+        if (group.operand.at != 1 || in.canonical(group.info.type) != pointer) return false;
+        id = group.operand.id;
+      }
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(id);
+      if (cast.conversion != ast::ConversionKind::reinterpret || in.canonical(cast.info.type) != pointer ||
+          cast.info.category != ast::ValueCategory::prvalue || cast.operand.at != 4 ||
+          at(i + cast.operand.at) != root.find("u->", use) || !tree.is<ast::ImplicitConversion>(cast.operand.id))
+        return false;
+      const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+      const auto opaque = in.canonical(read.info.type);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !ast::is_pointer(in, opaque) ||
+          !in.types.is<ast::TClass>(ast::pointee_of(in, opaque)) || opaque == pointer ||
+          !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto data = tree.get<ast::Member>(read.operand.id);
+      if (!data.arrow || data.field != ordinal || data.member == ast::EntityId::none ||
+          data.info.type != ast::with_cv(opaque, ast::Cv::const_) ||
+          !tree.is<ast::ImplicitConversion>(data.object.id)) return false;
+      const auto receiver = tree.get<ast::ImplicitConversion>(data.object.id);
+      if (receiver.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+          !tree.is<ast::LocalRef>(receiver.operand.id) || tree.get<ast::LocalRef>(receiver.operand.id).local != 0)
+        return false;
+
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::ptr_reinterpret) != 1 || count(ir::Op::ptr_member) != 1 + i ||
+          count(ir::Op::load) != 2 + i || count(ir::Op::copy)) return false;
+      const auto invoke = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+      if (graph.operands_of(invoke).size() != 2 || graph.imms_of(invoke).empty() ||
+          graph.imms_of(invoke).front() != std::to_underlying(callee->id)) return false;
+      auto value = graph.operands_of(invoke).back();
+      const auto step = [&](ir::Op op, ast::QualType type) {
+        if (graph.value(value).param || graph.value(value).type != ir::Ty::of(type)) return false;
+        const auto node = ir::NodeId(graph.value(value).def);
+        if (graph.node(node).op != op) return false;
+        value = graph.operands_of(node).back();
+        return true;
+      };
+      const auto member = [&] {
+        const auto node = ir::NodeId(graph.value(value).def);
+        const auto path = graph.imms_of(node);
+        if (graph.node(node).op != ir::Op::ptr_member || path.size() != 3 ||
+            path[2] != ir::encode({ir::Step::field, ordinal})) return false;
+        value = graph.operands_of(node).front();
+        return true;
+      };
+      if (i && (!step(ir::Op::iconv, integer) || !step(ir::Op::load, word) || !member())) return false;
+      if (!step(ir::Op::ptr_reinterpret, pointer) || !step(ir::Op::load, opaque) || !member()) return false;
+    }
+    return true;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.compatibility = mode;
+      const auto install = [&](pl::Session& s, const std::string& records, const std::string& text) {
+        s.db().set<pp::FileContent>(pp::path_id(header), records);
+        s.set_source(tu, file, text, "use.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, layout, root);
+      const auto before = object(warm);
+      check(before && inspect(warm, layout), "both argument forms preserve the nominal cast and member locations");
+      install(warm, moved, root);
+      pl::Session cold;
+      install(cold, moved, root);
+      const auto after = object(warm);
+      check(before && after && after != before && after == object(cold) && inspect(warm, moved) && inspect(cold, moved),
+            "changes to both records update each field path identically cold and resident");
+
+      const auto reject = [&](const std::string& records, const std::string& text, std::string_view marker,
+                              std::string_view note = {}) {
+        pl::Session fresh;
+        for (auto* s : {&warm, &fresh}) {
+          install(*s, records, text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (!front.has_errors() || front.messages.empty() || object(*s)) { check(false, text); continue; }
+          const auto& error = front.messages.front();
+          check(error.offset == text.find(marker), text);
+          if (note.empty()) continue;
+          const auto at = records.find(note);
+          const auto line = std::ranges::count(std::string_view(records).substr(0, at), '\n') + 1;
+          check(error.notes.size() == 1 && error.notes.front().source && error.notes.front().source->file == header &&
+                error.notes.front().source->first.line == line &&
+                error.notes.front().source->first.column == at - records.rfind('\n', at), records);
+        }
+      };
+      reject(replace(moved, "publish(State *)", "publish(struct Other *)"), root, "(State *", "publish(");
+      reject(replace(layout, "struct Hidden *data", "struct Hidden *volatile data"), root, "data");
+      reject(replace(layout, "unsigned flags; int serial", "volatile unsigned flags; int serial"), root, "flags");
+      reject(replace(layout, "struct Hidden *data", "int data"), root, "data");
+      reject(layout, replace(root, "u->data", "u->absent"), "absent");
+      reject(layout, replace(root, "->flags", "->missing"), "missing");
+      reject(layout, replace(root, "send(const struct User *u)", "send(const struct User *u, int State)"), "State *");
+
+      const auto readonly = replace(replace(layout, "struct Hidden *data", "const struct Hidden *data"),
+                                    "publish(State *)", "publish(const State *)");
+      const auto qualified = include +
+          "int send(struct User *u) { return publish((const State *)u->data); }\n"
+          "int change(struct User *u) { return update(((const State *)u->data)->flags); }\n";
+      install(warm, readonly, qualified);
+      check(object(warm).has_value(), "casts preserve the qualification of the opaque pointee");
+      const auto alternate = replace(root, "->flags", "->serial");
+      install(warm, layout, alternate);
+      pl::Session fresh;
+      install(fresh, layout, alternate);
+      check(before && object(warm) && object(warm) != before && object(warm) == object(fresh),
+            "editing only the selected argument changes the loaded field and restores cold agreement");
+
+      const auto notify = include + "int run(struct User *u) { "
+          "notify((State *)u->data, ((State *)u->data)->flags); return 1; }";
+      install(warm, layout, notify);
+      const auto nominal_call = [&] {
+        const auto& unit = warm.get<pl::TuUnit>(tu);
+        if (unit.front_failed || unit.functions.size() != 1) return false;
+        const auto& lowered = warm.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+        if (!lowered.body || !ir::verify(*lowered.body)) return false;
+        const auto& graph = *lowered.body;
+        auto& in = warm.interners();
+        const auto callee = std::ranges::find(unit.entities, std::string_view("notify"), &pl::Entity::name);
+        if (callee == unit.entities.end() || !in.types.is<ast::TFunction>(in.canonical(callee->type))) return false;
+        const auto result = in.canonical(in.types.get<ast::TFunction>(in.canonical(callee->type)).ret);
+        if (!in.types.is<ast::TEnum>(result) || std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 1 ||
+            std::ranges::count(graph.nodes, ir::Op::ptr_reinterpret, &ir::Node::op) != 2) return false;
+        const auto call = std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op);
+        const auto outputs = graph.results_of(ir::NodeId(call - graph.nodes.begin()));
+        return outputs.size() == 2 && graph.value(outputs.back()).type == ir::Ty::of(result);
+      };
+      check(object(warm) && nominal_call(), "both casts feed one discarded call with a nominal enum result");
+      install(warm, layout, root);
+      check(before && object(warm) == before && inspect(warm, layout),
+            "repair restores both argument forms and the original object");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), moved);
+      cpp.set_source(tu, "/cast-argument/use.cpp", root, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ accepts the explicit pointer cast and grouped member read");
+    }
+  }
+}
+
 // #4054. N3096 §§6.3.1.3, 6.3.2.1 and 6.5.2.2. Adapt 09ca07e3e
 // to the common argument conversions and the prototype diagnostic.
 void direct_call_local_reads() {
@@ -13593,6 +13811,7 @@ int main(int argc, char** argv) {
     record_array_dispatch();
     record_pointer_slot_guards();
     opaque_record_member_stores();
+    opaque_record_call_arguments();
     direct_call_local_reads();
     resident_null();
     grouped_null_call_arguments();

@@ -935,7 +935,9 @@ private:
                        : function_name ? callback_designator(param)
                        : context ? field_path(arg_depth, FieldUse::context)
                        : link ? field_path(arg_depth, FieldUse::link_value)
-                       : slot_address != SlotAddress::none ? unary(arg_depth, slot_address) : assignment(arg_depth);
+                       : slot_address != SlotAddress::none ? unary(arg_depth, slot_address)
+                       : !indirect && kind() == Tk::l_paren && (fn.ret == int_type || enum_call)
+                           ? record_cast_argument(arg_depth) : assignment(arg_depth);
         allow_enumerator_ = outer_enumerator;
         record_operand_site_ = outer_argument;
         assigned_argument_ = outer_assigned;
@@ -2371,37 +2373,93 @@ private:
            tokens[at + 2].kind == Tk::identifier && tokens[at + 3].kind == Tk::l_paren;
   }
 
+  // Probe a type-name on a separate cursor for arguments. Ordinary
+  // parenthesized expressions and hidden typedefs retain their grammar.
+  std::optional<ast::QualType> record_cast_type(u32& cursor) {
+    const auto token = [&] { return cursor < end_ ? region_.tokens[cursor].kind : Tk::eof; };
+    if (token() != Tk::l_paren) return std::nullopt;
+    ++cursor;
+    BuiltinSpecifiers specs;
+    type_specifiers(specs, cursor);
+    const auto type = specs.resolve(in_);
+    if (!type) return std::nullopt;
+    auto base = *type;
+    if (!base && token() == Tk::kw_struct) {
+      ++cursor;
+      if (!calls_->lookup_tag || token() != Tk::identifier) return std::nullopt;
+      const auto tag = (*calls_->lookup_tag)(cursor++);
+      if (!tag) return std::nullopt;
+      while (token() == Tk::kw_const || token() == Tk::kw_volatile) {
+        specs.add(token(), cursor);
+        ++cursor;
+      }
+      base = in_.qualified(*tag, specs.qualifiers());
+    }
+    if (!base) return std::nullopt;
+    auto cast = in_.canonical(*base);
+    if (!pointer_declarator(in_, cast, std::span(region_.tokens).first(end_), cursor) ||
+        token() != Tk::r_paren || !record_pointer(in_, cast))
+      return std::nullopt;
+    ++cursor;
+    return in_.canonical(cast);
+  }
+
+  // N3096 §§6.3.2.3/7, 6.5.2.2–3, 6.5.4. Recover a typed pointer
+  // from a parameter field. A cast supplies neither storage nor a
+  // guarantee that the referenced object can be accessed as that type.
+  Expression record_cast_argument(u32& depth) {
+    using enum IntExpressionProblem;
+    const auto start = pos_;
+    const bool project = end_ - start > 1 && region_.tokens[start + 1].kind == Tk::l_paren;
+    const auto cast_at = start + project;
+    auto operand = cast_at;
+    const auto cast = record_cast_type(operand);
+    if (!cast || end_ - operand < 3 || region_.tokens[operand].kind != Tk::identifier ||
+        region_.tokens[operand + 1].kind != Tk::arrow)
+      return assignment(depth);
+    if (!calls_->find_slot) return failure_at(operand, unsupported_link_value_base);
+    const auto name = in_.names.intern(region_.name(region_.tokens[operand]));
+    const auto slot = (*calls_->find_slot)(name);
+    if (!slot || *slot >= calls_->locals.size() || !(calls_->locals[*slot].flags & sema::local_flag::parameter))
+      return failure_at(operand, unsupported_link_value_base);
+    pos_ = operand;
+    auto source = field_path(depth, FieldUse::link_value);
+    if (!source) return source;
+    if (pos_ != operand + 3 || !record_pointer(in_, source->type) ||
+        !preserves_cv(ast::pointee_of(in_, source->type), ast::pointee_of(in_, *cast)))
+      return Expression(std::unexpect, operand + 2, unsupported_link_value_type,
+                        std::nullopt, std::nullopt, source->member_declaration);
+    const auto type = ast::without_cv(*cast);
+    const auto value = pointer_value(*source);
+    const auto node = scalar_conversion(builder_, value, type, ast::ConversionKind::reinterpret, operand - cast_at);
+    IntExpression result{node, type};
+    if (++depth > max_depth) return failure_at(cast_at, nested_too_deeply);
+    if (project) {
+      if (kind() != Tk::r_paren) return failure(unsupported_scalar_member_base);
+      ++pos_;
+      if (kind() != Tk::arrow) return failure(unsupported_scalar_member_base);
+      if (++depth > max_depth) return failure_at(start, nested_too_deeply);
+      auto receiver = grouped(result, start, 1, ast::GroupingForm::parenthesized);
+      auto field = field_member(receiver, start, depth, FieldUse::scalar);
+      if (!field) return field;
+      if (!admitted_integer_value(in_, field->type)) return failure_at(pos_ - 1, unsupported_scalar_member_type);
+      result = *field;
+    }
+    if (kind() != Tk::comma && kind() != Tk::r_paren) return failure(unsupported_identifier_operand);
+    return result;
+  }
+
   // N3096 §§6.3.2.3, 6.5.4, 6.5.16.1. Both spellings use the shared
   // pointer conversion. An explicit cast also contributes its token span.
   Expression converted_record_store(ast::QualType destination, u32& depth, bool member) {
     using enum IntExpressionProblem;
     const auto start = pos_;
     if (kind() == Tk::l_paren) {
-      const auto type_at = ++pos_;
-      BuiltinSpecifiers specs;
-      type_specifiers(specs, pos_);
-      const auto type = specs.resolve(in_);
-      if (!type) return failure_at(type_at, record_store_cast);
-      auto base = *type;
-      if (!base && kind() == Tk::kw_struct) {
-        ++pos_;
-        if (kind() != Tk::identifier) return failure_at(type_at, record_store_cast);
-        const auto tag = calls_->record_store->lookup_tag(pos_++);
-        if (!tag) return failure_at(type_at, record_store_cast);
-        while (kind() == Tk::kw_const || kind() == Tk::kw_volatile) {
-          specs.add(kind(), pos_);
-          ++pos_;
-        }
-        base = in_.qualified(*tag, specs.qualifiers());
-      }
-      if (!base) return failure_at(type_at, record_store_cast);
-      auto cast = in_.canonical(*base);
-      if (!pointer_declarator(in_, cast, std::span(region_.tokens).first(end_), pos_) ||
-          kind() != Tk::r_paren || !record_pointer(in_, cast))
-        return failure_at(type_at, record_store_cast);
-      if (in_.canonical(cast) != in_.canonical(destination))
+      const auto type_at = pos_ + 1;
+      const auto cast = record_cast_type(pos_);
+      if (!cast) return failure_at(type_at, record_store_cast);
+      if (*cast != in_.canonical(destination))
         return failure_at(type_at, member ? record_member_cast_type : record_store_type);
-      ++pos_;
     }
     const auto operand = pos_;
     if (member) {

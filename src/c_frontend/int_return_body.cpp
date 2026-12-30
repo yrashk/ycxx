@@ -331,12 +331,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // enumerator lookup by destination, independently of the enclosing
   // function result. Keep the int-body limit for returns and switch.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
+  const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto tag = lookup_struct ? lookup_struct->named(token, std::nullopt) : std::nullopt;
+    if (!tag) return std::nullopt;
+    return tag->type;
+  };
   const auto call_context = [&](bool body_enumerators = false) {
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
-                          !body_enumerators, va_list_parameter, lookup_enum_integer};
+                          !body_enumerators, va_list_parameter, lookup_enum_integer, lookup_tag};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token, error.callee_token};
@@ -1395,11 +1400,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            token == string_lit || token == kw_true || token == kw_false || token == kw_nullptr ||
            sema::arithmetic_prefix_operator(token);
   };
-  const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
-    const auto tag = lookup_struct ? lookup_struct->named(token, std::nullopt) : std::nullopt;
-    if (!tag) return std::nullopt;
-    return tag->type;
-  };
   const auto operation_operand = [&](u32 at, u32 rhs_end, bool first, std::optional<RecordStoreContext> store)
       -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
@@ -1601,7 +1601,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!semicolon) return std::unexpected(semicolon.error());
       std::optional<RecordStoreContext> store;
       if (int_body || returns_void) {
-        store.emplace(&written_record_pointers, lookup_tag, straight ? at : 0u);
+        store.emplace(&written_record_pointers, straight ? at : 0u);
         // Exclude loop back edges and switch dispatch from the straight-line proof.
         if (!enclosing) store->assigned.emplace(assigned_slot);
       }
