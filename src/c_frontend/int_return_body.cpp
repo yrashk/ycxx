@@ -1579,16 +1579,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto jump = exits ? builder.add(ast::Break{}, 2) : builder.add(ast::Continue{}, 2);
       return std::pair{jump, at + 2};
     }
+    // Unconditional blocks add one scope frame per nesting level.
+    // Branches and labels increase nesting without a matching frame.
+    // A for initializer also owns a scope, so exclude loop and
+    // switch contexts independently of the depth comparison.
+    const bool straight = !enclosing && nesting == path.size();
     if (!label && expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
       if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);
       std::optional<RecordStoreContext> store;
       if (int_body || returns_void) {
-        // Unconditional blocks add one scope frame per nesting level.
-        // Branches and labels increase nesting without a matching frame.
-        // A for initializer also owns a scope, so exclude loop and
-        // switch contexts independently of the depth comparison.
-        const bool straight = !enclosing && nesting == path.size();
         store.emplace(&written_record_pointers, lookup_tag, straight ? at : 0u);
         // Exclude loop back edges and switch dispatch from the straight-line proof.
         if (!enclosing) store->assigned.emplace(assigned_slot);
@@ -1770,7 +1770,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return std::unexpected(IntReturnBodyError{begin + close, IntExpressionProblem::unsupported_token});
     if (kind(close) != r_paren) return failure(looping ? expected_while_close_paren : expected_if_close_paren, close);
     // A jump into a loop below a nested guard can reach it on a back edge.
-    const bool returning_guard = nesting == 1 && token == kw_if && starts_returning_arm(close + 1);
+    const bool returning_guard = straight && token == kw_if && starts_returning_arm(close + 1);
     const auto test = condition(control + 2, close, returning_guard);
     if (!test) return std::unexpected(test.error());
     const ast::Child truth{*test, control + 2 - at};
