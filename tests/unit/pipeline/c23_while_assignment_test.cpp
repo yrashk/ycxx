@@ -881,8 +881,11 @@ void discarded_enum_calls() {
       rejects(unsigned_record, original, callee,
               "C enum call requires an unqualified tagless enum result compatible with int");
       rejects(mixed, original, callee, "C enum call requires identical adjusted prototypes", true);
-      const auto bad_cast = replacing(original, "&observed", "(int *)0");
-      rejects(records, bad_cast, bad_cast.find("(int *)"), {});
+      put_header(warm, records);
+      install(warm, replacing(original, "&observed", "(int *)0"));
+      check(object(warm).has_value(), "a matching typed null pointer can be passed to an enum call");
+      const auto bad_cast = replacing(original, "&observed", "(short *)0");
+      rejects(records, bad_cast, bad_cast.find("(short *)"), "C address argument needs a matching pointer parameter");
       const auto returned = replacing(original,
           "  publish_reply(&observed, observed, DispatchStamp);\n  return observed;",
           "  return publish_reply(&observed, observed, DispatchStamp);");
