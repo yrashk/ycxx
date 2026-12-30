@@ -8898,6 +8898,133 @@ void record_array_dispatch() {
   }
 }
 
+// #4696. N3096 §§6.2.1, 6.3.2.1, 6.5.2.2 and 6.8.3.
+void assigned_record_void_calls() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/forward/cells.h";
+  const std::string types = "struct Cell { int key; }; struct Other { int key; };\n";
+  const std::string select = "struct Cell *select_cell(unsigned int, struct Cell *);\n";
+  const std::string change = "void change(struct Cell *, int);\n";
+  const std::string observe = "void change(const struct Cell *, int);\n";
+  const auto original = types + select + change;
+  const std::string start = "#include \"cells.h\"\nvoid dispatch(int take) { struct Cell items[3]; ";
+  const auto declared = start + "struct Cell *q; ";
+  const std::string assign = "q = select_cell(3, items); ";
+  const std::string use = "change(q, 3); }";
+  const auto text = declared + "{ " + assign + "} " + use;
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto pick = std::ranges::find(unit.entities, std::string_view("select_cell"), &pl::Entity::name);
+    const auto sink = std::ranges::find(unit.entities, std::string_view("change"), &pl::Entity::name);
+    if (unit.functions.size() != 1 || pick == unit.entities.end() || sink == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 3 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto pointer = in.canonical(slots[2].type);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    if (!ast::is_pointer(in, pointer) || !in.types.is<ast::TArray>(slots[1].type) ||
+        ast::pointee_of(in, pointer) != in.types.get<ast::TArray>(slots[1].type).elem ||
+        !(slots[2].flags & ast::local_flag::indeterminate)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 4 || !tree.is<ast::ExprStmt>(stmts.back().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts.back().id).expr;
+    if (!tree.is<ast::Call>(expr.id)) return false;
+    const auto call = tree.get<ast::Call>(expr.id);
+    const auto args = tree.children(call.args);
+    if (call.function != sink->id || call.info.type != ast::builtin(in, ast::Builtin::void_) || args.size() != 2 ||
+        !tree.is<ast::ImplicitConversion>(args[0].id) || !tree.is<ast::Literal>(args[1].id) ||
+        tree.get<ast::Literal>(args[1].id).info.type != integer) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(args[0].id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != pointer ||
+        !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 2 ||
+        s.byte_offset(tu, {fn.item, fn.body_offset + stmts.back().at + expr.at + args[0].at}) != text.find("q, 3"))
+      return false;
+
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    std::optional<ir::ValueId> selected, slot;
+    unsigned calls = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      const auto operands = graph.operands_of(node);
+      if (graph.node(node).op == ir::Op::store && selected && operands.back() == *selected)
+        slot = operands[1];
+      if (graph.node(node).op != ir::Op::call) continue;
+      const auto imms = graph.imms_of(node);
+      const auto results = graph.results_of(node);
+      if (imms.empty() || operands.size() != 3) return false;
+      if (++calls == 1) {
+        if (imms.front() != std::to_underlying(pick->id) || results.size() != 2 ||
+            graph.value(results.back()).type != ir::Ty::of(pointer)) return false;
+        selected = results.back();
+      } else {
+        if (!slot || imms.front() != std::to_underlying(sink->id) || results.size() != 1 ||
+            graph.value(results.front()).type != ir::Ty::state() || graph.value(operands[1]).param ||
+            graph.value(operands[1]).type != ir::Ty::of(pointer) ||
+            graph.value(operands[2]).type != ir::Ty::of(integer)) return false;
+        const auto load = ir::NodeId(graph.value(operands[1]).def);
+        if (graph.node(load).op != ir::Op::load || graph.operands_of(load).back() != *slot) return false;
+      }
+    }
+    return calls == 2 && std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) == 1 &&
+        !std::ranges::count(graph.nodes, ir::Op::copy, &ir::Node::op);
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = profile;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      const auto install = [&](pl::Session& s, const std::string& body, const std::string& declarations) {
+        s.db().set<pp::FileContent>(pp::path_id(header), declarations);
+        s.set_source(tu, "/forward/use.c", body, "use.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, text, original);
+      const auto before = object(warm);
+      check(before && inspect(warm), "the void call loads exactly the pointer assigned in the nested block");
+      install(warm, declared + assign + "{ " + use + " }", original);
+      check(object(warm).has_value(), "a store in the enclosing scope reaches a nested void call");
+      const auto reject = [&](const std::string& body, const std::string& declarations) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          install(*s, body, declarations);
+          const auto& front = s->get<pl::TuFront>(tu);
+          check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                front.messages.front().offset == body.rfind("q, 3"), body);
+        }
+      };
+      reject(declared + use, original);
+      reject(declared + assign + "{ struct Cell *q; " + use + " }", original);
+      for (auto control : {"if (take)", "while (take)"})
+        reject(declared + control + " { " + assign + "take = 0; } " + use, original);
+      reject(declared + "if (take) goto skip; " + assign + "skip: take = 0; " + use, original);
+      install(warm, text, types + select + observe);
+      check(object(warm).has_value(), "a void call can add pointee qualification");
+      reject(text, types + select + "void change(struct Other *, int);");
+      const auto frozen = start + "const struct Cell *q; " + assign + use;
+      install(warm, frozen, types + "const " + select + observe);
+      check(object(warm).has_value(), "the void call preserves a const pointee");
+      reject(frozen, types + "const " + select + change);
+      install(warm, text, original);
+      pl::Session cold;
+      install(cold, text, original);
+      check(before && object(warm) == before && object(cold) == before && inspect(warm) && inspect(cold),
+            "repair restores the same pointer store and read in resident and fresh sessions");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), original);
+      cpp.set_source(tu, "/forward/use.cpp", text, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ forwards the selected record pointer to a void function");
+    }
+  }
+}
+
 // #4049. N3096 §§6.3.2.1, 6.5.3.3, 6.5.9 and 6.8.4.1.
 // Adapt 6469fde76 through 7d32ec4ae to the current first-store and object checks.
 void record_pointer_slot_guards() {
@@ -13813,6 +13940,7 @@ int main(int argc, char** argv) {
     callback_pointer_results();
     first_record_pointer_call_stores();
     record_array_dispatch();
+    assigned_record_void_calls();
     record_pointer_slot_guards();
     opaque_record_member_stores();
     opaque_record_call_arguments();

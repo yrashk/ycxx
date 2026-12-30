@@ -914,7 +914,9 @@ private:
             // N3096 §§6.3.2.1, 6.5.2.2. Only a whole argument may
             // use the first-store fact. The ordinary prototype checks
             // below still enforce nominal identity and qualification.
-            if (!indirect && (fn.ret == int_type || enum_call) && record_pointer(in_, param)) assigned_argument_ = at;
+            const bool void_statement = discarded_void && discarded_root_ == begin;
+            if (!indirect && (fn.ret == int_type || enum_call || void_statement) && record_pointer(in_, param))
+              assigned_argument_ = at;
           } else if (kind() == Tk::amp && record_pointer(in_, param))
             record_operand_site_ = at;
         }
