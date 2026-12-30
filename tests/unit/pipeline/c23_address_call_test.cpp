@@ -4711,7 +4711,7 @@ void integer_array_member_reads() {
   check(s.get<pl::Tu>({tu}).object.has_value(), "dot reads a narrow integer array element");
   source(s, file, initial + "int read(const struct Grid *p) { return (p->keys[1][2]); }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "parenthesizing the fully indexed element preserves the read");
-  // Valid C outside the supported subset. Only fully indexed reads are admitted.
+  // Row decay on a pointer assignment RHS does not extend grouped element access.
   // Grouping an intermediate row must not bypass the restrictions on matrix writes.
   for (const auto text : {
            "struct Grid { unsigned char keys[2][3]; }; int f(const struct Grid *p) { return (p->keys[1])[2]; }",
@@ -4730,6 +4730,180 @@ void integer_array_member_reads() {
   source(s, file, "struct Grid { int keys[2][]; }; int f(struct Grid *p) { return p->keys[1][2]; }");
   check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
         "a matrix with an incomplete row cannot supply an element");
+}
+
+// #4689. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
+// Selecting a row computes its address. Only the unsigned index field is read.
+void integer_matrix_row_assignment() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/row-decay/use.c";
+  constexpr auto header = "/row-decay/grid.h";
+  const auto program = [](std::string_view receiver, std::string_view element) {
+    return std::format("#include \"grid.h\"\nint select_row({}struct Grid *p) {{ "
+                       "{} *row; row = p->keys[p->which]; return row == 0; }}\n", receiver, element);
+  };
+  const auto plain = program("", "short");
+  const auto from_const = program("const ", "const short");
+  const auto to_const = program("", "const short");
+  const std::string first = "struct Grid { unsigned which; short keys[2][3]; };\n";
+  const std::string taller = "struct Grid { unsigned which; short keys[5][3]; };\n";
+  const std::string wider = "struct Grid { unsigned which; short keys[5][7]; };\n";
+  const std::string frozen = "struct Grid { unsigned which; const short keys[5][7]; };\n";
+  const std::string unstable = "struct Grid { unsigned which; volatile short keys[5][7]; };\n";
+  const std::string missing = "struct Grid { unsigned which; short values[5][7]; };\n";
+  const auto inspect = [&](pl::Session& s, const std::string& text, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto cv = text == plain ? ast::Cv::none : ast::Cv::const_;
+    const auto element = ast::builtin(in, ast::Builtin::short_, cv);
+    const auto pointer = ast::pointer_to(in, element);
+    if (slots.size() != 2 || slots[1].type != pointer || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 3 || !tree.is<ast::ExprStmt>(stmts[1].id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts[1].id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (store.op != ast::AssignOp::assign || store.info.type != pointer || !tree.is<ast::LocalRef>(store.lhs.id) ||
+        tree.get<ast::LocalRef>(store.lhs.id).local != 1 || !tree.is<ast::ImplicitConversion>(store.rhs.id))
+      return false;
+    const auto decay = tree.get<ast::ImplicitConversion>(store.rhs.id);
+    if (decay.conversion != ast::ConversionKind::array_to_pointer || decay.info.type != pointer ||
+        !tree.is<ast::Unary>(decay.operand.id)) return false;
+    const auto row = tree.get<ast::Unary>(decay.operand.id);
+    if (row.op != ast::UnaryOp::deref || row.info.category != ast::ValueCategory::lvalue ||
+        !tree.is<ast::Binary>(row.operand.id)) return false;
+    const auto add = tree.get<ast::Binary>(row.operand.id);
+    if (add.op != ast::BinaryOp::add || !tree.is<ast::ImplicitConversion>(add.lhs.id)) return false;
+    const auto matrix = tree.get<ast::ImplicitConversion>(add.lhs.id);
+    if (matrix.conversion != ast::ConversionKind::array_to_pointer || !tree.is<ast::Member>(matrix.operand.id))
+      return false;
+    const auto field = tree.get<ast::Member>(matrix.operand.id);
+    const auto cols = layout == first || layout == taller ? 3u : 7u;
+    const auto rows = layout == first ? 2u : 5u;
+    if (field.field != 1 || !field.arrow || !in.types.is<ast::TArray>(field.info.type) ||
+        !in.types.is<ast::TArray>(row.info.type)) return false;
+    const auto outer = in.types.get<ast::TArray>(field.info.type);
+    const auto inner = in.types.get<ast::TArray>(row.info.type);
+    if (ast::int_bits(in, outer.bound) != ast::Bits128{rows, 0} ||
+        ast::int_bits(in, inner.bound) != ast::Bits128{cols, 0}) return false;
+    const auto rhs = fn.body_offset + stmts[1].at + expr.at + discard.operand.at + store.rhs.at;
+    if (s.byte_offset(tu, {fn.item, rhs}) != text.find("p->keys") ||
+        s.byte_offset(tu, {fn.item, rhs + tree.width(store.rhs.id) - 1}) != text.find(']')) return false;
+    for (auto name : {"keys", "which"}) {
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(text.find(name))});
+      if (!site || site->path != header || site->offset != layout.find(name)) return false;
+    }
+
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::ptr_add) != 1 || count(ir::Op::copy)) return false;
+    unsigned indices = 0, stores = 0;
+    for (auto n : graph.nodes_of(ir::BlockId{0})) {
+      const auto op = graph.node(n).op;
+      if (op != ir::Op::load && op != ir::Op::store) continue;
+      const auto args = graph.operands_of(n);
+      if (op == ir::Op::load) {
+        const auto address = ir::NodeId(graph.value(args[1]).def);
+        if (graph.node(address).op == ir::Op::ptr_add) return false;
+        if (graph.node(address).op != ir::Op::ptr_member) continue;
+        const auto path = graph.imms_of(address);
+        if (path.size() != 3 || path[2] != ir::encode({ir::Step::field, 0}) ||
+            graph.value(graph.results_of(n).back()).type != ir::Ty::of(ast::builtin(in, ast::Builtin::unsigned_int)))
+          return false;
+        ++indices;
+      } else if (graph.value(args.back()).type == ir::Ty::of(pointer)) {
+        const auto projected = ir::NodeId(graph.value(args.back()).def);
+        const auto path = graph.imms_of(projected);
+        if (graph.node(projected).op != ir::Op::ptr_member || path.size() != 3 ||
+            path[2] != ir::encode({ir::Step::elem, 0})) return false;
+        const auto selected = graph.operands_of(projected).front();
+        if (graph.node(ir::NodeId(graph.value(selected).def)).op != ir::Op::ptr_add ||
+            graph.value(selected).type != ir::Ty::of(add.info.type)) return false;
+        ++stores;
+      }
+    }
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (indices != 1 || stores != 1 || !lowered.body) return false;
+    const auto& body = lowered.body->f;
+    bool scaled = false;
+    for (ast::u32 i = 0; i < body.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      if (body.node(id).op == l2::Op::load && body.type(body.result(id)) == l2::Type::i16) return false;
+      if (body.node(id).op != l2::Op::mul) continue;
+      for (auto arg : body.operands_of(id)) {
+        const auto value = body.value(arg);
+        if (value.param || body.nodes[value.def].op != l2::Op::const_) continue;
+        const auto imms = body.imms_of(ir::NodeId(value.def));
+        if (!imms.empty() && imms.front() == 2 * cols) scaled = true;
+      }
+    }
+    return scaled;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto install = [&](pl::Session& s, const std::string& text, const std::string& layout) {
+        s.set_source(tu, file, text, "row.o", {}, config);
+        s.db().set<pp::FileContent>(pp::path_id(header), layout);
+      };
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, std::string_view error = {}) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          install(*s, text, layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (error.empty()) check(!front.has_errors() && native.object && inspect(*s, text, layout), text);
+          else check(front.has_errors() && !native.object && !front.messages.empty() &&
+                     front.messages.front().offset == text.find(error), text);
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "matrix assignment agrees cold and resident through layout edits and repair");
+      };
+      verify(plain, first);
+      const auto before = warm.get<pl::Tu>({tu}).object;
+      verify(plain, taller);
+      verify(plain, wider);
+      verify(plain, missing, "keys");
+      verify(plain, unstable, "keys");
+      verify(plain, frozen, "p->keys");
+      verify(to_const, frozen);
+      verify(from_const, wider);
+      verify(program("const ", "short"), wider, "p->keys");
+      verify(program("", "unsigned short"), wider, "p->keys");
+      verify(plain, first);
+      check(before && before == warm.get<pl::Tu>({tu}).object, "repair restores the original row stride and object");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/row-decay/use.cpp", from_const, "row.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), wider);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ retains qualification when assigning the selected row");
+    }
+  }
+  pl::Session s;
+  for (auto update : {" = 9", "++", " += 1"}) {
+    const auto text = first + "int f(struct Grid *p) { (p->keys[p->which])[0]" + update + "; return 0; }";
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset >= text.find("(p->keys") &&
+          front.messages.front().offset <= text.find(';', text.find("(p->keys")), text);
+  }
 }
 
 // #4594. N3096 §§6.2.1, 6.2.4, 6.3.2.1, 6.5.2.1, 6.5.16.1 and 6.7.10.
@@ -13232,6 +13406,7 @@ int main(int argc, char** argv) {
     indexed_record_link_equality();
     indexed_member_addresses();
     integer_array_member_reads();
+    integer_matrix_row_assignment();
     record_copy_initializers();
     named_record_assignments();
     integer_record_parameters();

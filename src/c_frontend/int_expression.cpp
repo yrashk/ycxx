@@ -1831,6 +1831,10 @@ private:
           return field;
         }
         if (left->array_type) {
+          // N3096 §§6.3.2.1, 6.5.16.1. The dereferenced row has
+          // already decayed. Its element pointer goes through the usual
+          // assignment checks, including qualification and compatibility.
+          if (row_assignment_site_ == begin && pos_ == end_) return left;
           // A grouped row could otherwise bypass the member store checks.
           if (kind() != Tk::l_square)
             return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
@@ -2539,7 +2543,12 @@ private:
       // the destination type, regardless of how the lvalue was formed.
       const bool integer_store = enum_store || admitted_integer_value(in_, type);
       const auto outer_enumerator = std::exchange(allow_enumerator_, allow_enumerator_ || integer_store);
+      const auto outer_row = row_assignment_site_;
+      if (simple && local && discarded_root_ == stores.back().start && ast::is_pointer(in_, type) &&
+          admitted_integer_object(in_, ast::pointee_of(in_, type)))
+        row_assignment_site_ = start;
       value = expression(depth);
+      row_assignment_site_ = outer_row;
       allow_enumerator_ = outer_enumerator;
       if (!value && member && ast::is_pointer(in_, type) &&
           (value.error().problem == nonzero_null_pointer_cast || value.error().problem == unsupported_body_int_cast_type))
@@ -2896,7 +2905,7 @@ private:
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;
-  std::optional<u32> assigned_argument_, record_result_site_;
+  std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_;
   std::optional<u32> enum_guard_start_, guard_enumerator_;
   std::optional<u32> discarded_root_;
   std::optional<u32> first_store_slot_;
