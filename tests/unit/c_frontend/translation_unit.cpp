@@ -14254,6 +14254,67 @@ int main() {
   auto pointer_config = config;
   pointer_config.standard = lex::SourceStandard::c23;
   pp::Session pointer_session(host, pointer_config);
+
+  // #4644. N3096 §§6.5.2.1, 6.5.2.3, 6.5.16 and 6.5.16.2.
+  // The two increments affect distinct parameters. Each belongs to one
+  // operand of a single C compound assignment, even when the sum is wider.
+  {
+    constexpr std::string_view text =
+        "struct Block { int before; int lane[4]; int after; }; "
+        "int put(struct Block *p, int i, unsigned long delta) { p->lane[i++] += delta++; return i; } "
+        "int local(int i, int delta) { struct Block b = {}; b.lane[i] += delta + i; return b.lane[i]; }";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/lane.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2, text);
+    const auto inspect = [&](bool arrow) {
+      const auto& definition = (*tu)[arrow ? 0 : 1].definition;
+      if (!definition) return false;
+      const auto& fn = *definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != (arrow ? 2u : 3u)) return false;
+      const auto statement = stmts[arrow ? 0 : 1];
+      const auto expr = in.ast.get<ast::ExprStmt>(statement.id).expr;
+      const auto discard = in.ast.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !in.ast.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto update = in.ast.get<ast::ScalarAssign>(discard.operand.id);
+      static_assert(ast::relation<ast::ScalarAssign>(0, 1) == ast::Relation::unsequenced);
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto computation = arrow ? ast::builtin(in, ast::Builtin::unsigned_long) : integer;
+      if (update.op != ast::AssignOp::add || update.computation != computation || update.info.type != integer ||
+          update.info.category != ast::ValueCategory::prvalue) return false;
+      const auto base = fn.begin + statement.at + expr.at + discard.operand.at;
+      if (input.region.site(base + update.lhs.at).offset != text.find(arrow ? "p->lane" : "b.lane") ||
+          input.region.site(base + update.rhs.at).offset != text.find(arrow ? "delta++" : "delta + i")) return false;
+      const auto slot = in.ast.get<ast::Unary>(update.lhs.id);
+      const auto add = in.ast.get<ast::Binary>(slot.operand.id);
+      const auto decay = in.ast.get<ast::ImplicitConversion>(add.lhs.id);
+      const auto field = in.ast.get<ast::Member>(decay.operand.id);
+      if (slot.op != ast::UnaryOp::deref || slot.info.category != ast::ValueCategory::lvalue ||
+          slot.info.type != integer || add.op != ast::BinaryOp::add ||
+          decay.conversion != ast::ConversionKind::array_to_pointer || field.field != 1 || field.arrow != arrow)
+        return false;
+      if (!arrow) return in.ast.get<ast::Binary>(update.rhs.id).op == ast::BinaryOp::add;
+      const auto increment = [&](ast::NodeId id, unsigned local) {
+        if (!in.ast.is<ast::Unary>(id)) return false;
+        const auto step = in.ast.get<ast::Unary>(id);
+        return step.op == ast::UnaryOp::post_inc && in.ast.get<ast::LocalRef>(step.operand.id).local == local;
+      };
+      return increment(add.rhs.id, 1) && increment(update.rhs.id, 2);
+    };
+    if (tu && tu->size() == 2) {
+      check(inspect(true), "compute in unsigned long with separate index and right operand updates");
+      check(inspect(false), "add the computed delta to the dot-selected int element");
+    }
+  }
+  for (const auto text : {
+           "struct B { int a[2]; }; void f(const struct B *p) { p->a[0] += 1; }",
+           "struct B { const int a[2]; }; void f(void) { struct B b = {}; b.a[0] += 1; }",
+           "struct B { int a[2]; }; void f(struct B *p, int *q) { p->a[0] += q; }",
+           "struct B { int a[2]; }; void f(struct B *p, int *q) { p->a[q] += 1; }"}) {
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/invalid-lane.c");
+    check(input.diags.empty() && !analyze(input.region, owner), text);
+  }
   for (const auto text : {
            "int f(int *p) { if (p) return 1; return 0; }",
            "int f(const void *p, int *q) { return _Generic(p && q, int: 1) + _Generic(q || p, int: 2); }",
