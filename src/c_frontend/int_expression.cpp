@@ -1200,8 +1200,8 @@ private:
                     !sema::Sema::cv_within(ast::cv_of(in_.canonical(ast::pointee_of(in_, type))), ast::Cv::const_))
                   return failure(record_store_qualifiers);
                 if (end_ - pos_ > 2 && region_.tokens[pos_ + 2].kind == Tk::identifier &&
-                    !record_call_start(pos_ + 2))
-                  return failure(record_store_target);
+                    !named_call_start(pos_ + 2))
+                  return failure(record_store_value);
                 first_store_slot_ = *slot;
                 ++pos_;
                 return int_local_designator(builder_, type, *slot);
@@ -1656,7 +1656,7 @@ private:
       if (kind() == Tk::identifier && (next == Tk::arrow || next == Tk::period)) {
         // N3096 §§6.5.2.2–3. The call is a postfix expression. Read
         // the selected pointer once, including on each loop iteration.
-        if (tokens.size() >= 4 && tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::l_paren) {
+        if (named_call_start(begin)) {
           const auto field = field_path(depth, FieldUse::callback);
           if (!field) return field;
           return call(depth, {pos_ - 1, pos_}, &*field);
@@ -2238,11 +2238,11 @@ private:
 
   // Distinguish an ordinary pointer link from a call before choosing
   // the first-store path. The normal postfix parser checks the callee.
-  bool record_call_start(u32 at) const {
+  bool named_call_start(u32 at) const {
     const auto& tokens = region_.tokens;
     if (at >= end_ || tokens[at].kind != Tk::identifier || end_ - at < 2) return false;
     if (tokens[at + 1].kind == Tk::l_paren) return true;
-    return end_ - at >= 4 && tokens[at + 1].kind == Tk::arrow &&
+    return end_ - at >= 4 && (tokens[at + 1].kind == Tk::arrow || tokens[at + 1].kind == Tk::period) &&
            tokens[at + 2].kind == Tk::identifier && tokens[at + 3].kind == Tk::l_paren;
   }
 
@@ -2351,7 +2351,7 @@ private:
         written[*first_store_slot_] = true;
         break;
       }
-      if (link_store && local && record_call_start(pos_))
+      if (link_store && local && named_call_start(pos_))
         return failure_at(stores.back().start, record_store_target);
       if (link_store && link_start()) {
         depth = 0;
