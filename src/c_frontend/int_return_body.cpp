@@ -261,6 +261,65 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto name_at = [&](u32 offset) {
     return in.names.intern(region.name(tokens[offset]));
   };
+  // N3096 §6.4.2.2. Bind each used predefined identifier as if a
+  // static const char array were declared just inside the opening brace.
+  // The TU owns its storage. Neither a macro nor a pooled string literal
+  // can model that identity across calls and translation units.
+  std::vector<ast::Child> predefined;
+  if (statics && statics->function_name) {
+    for (u32 at = 1; at < tokens.size(); ++at) {
+      if (kind(at) != identifier) continue;
+      const auto spelling = region.name(tokens[at]);
+      const bool pretty = spelling == "__PRETTY_FUNCTION__";
+      if (!pretty && spelling != "__func__") continue;
+      const auto local = name_at(at);
+      if (slots.contains(local)) continue;
+      std::string text(in.names.spelling(*statics->function_name));
+      sema::Types types(in, target);
+      if (pretty && statics->compatibility == ast::Compatibility::clang) {
+        // Use the shared declarator printer with names from the written
+        // C prototype. Do not print an anonymous C++ placeholder.
+        std::unordered_map<ast::EntityId, std::string> names;
+        for (const auto& param : prototype.parameters) {
+          auto type = in.canonical(param.object_type);
+          while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
+          const auto use = param.record_typedef ? param.record_typedef : param.enum_typedef;
+          if (use || param.struct_tag) {
+            const auto site = use ? use->use_token : param.struct_tag->use_token;
+            if (site >= region.tokens.size()) return failure(unsupported_function_type, at);
+            std::string display = use ? "" : "struct ";
+            display += region.name(region.tokens[site]);
+            names.try_emplace(types.rec(type).entity, std::move(display));
+          }
+        }
+        bool unknown = false;
+        types.class_name = [&](ast::EntityId entity) -> std::string {
+          const auto it = names.find(entity);
+          if (it != names.end()) return it->second;
+          unknown = true;
+          return {};
+        };
+        text = types.spell_declarator(function_type, std::move(text));
+        if (unknown) return failure(unsupported_function_type, at);
+        if (params.empty() && text.ends_with("()")) text.insert(text.size() - 1, "void");
+      }
+      const auto extent = text.size() + 1;
+      if (extent > ast::max_array_bytes(target, statics->compatibility) ||
+          !charge_dense_initializer(statics->remaining_table_bytes, extent, 1))
+        return failure(dense_static_array_initializer_too_large, at);
+      const auto type = types.array(ast::builtin(in, ast::Builtin::char_, ast::Cv::const_), extent);
+      std::vector<u32> units;
+      units.reserve(text.size());
+      for (unsigned char c : text) units.push_back(c);
+      const auto initial = static_string_array(in, target, type, units);
+      const auto index = u32(locals.size());
+      const auto entity = statics->bind(local, type, index, begin + at);
+      const auto node = builder.add(ast::StaticVar{index, {}, initial, ast::EntityId::none, false}, 1);
+      locals.push_back({local, type, entity, node, 0});
+      slots.emplace(local, Binding{at, index});
+      predefined.push_back({node, at});
+    }
+  }
   const auto binding = [&](ast::NameId name) -> std::optional<Binding> {
     const auto slot = slots.find(name);
     if (slot == slots.end()) return std::nullopt;
@@ -1400,7 +1459,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto step_token = [](lex::Tk token) { return token == plusplus || token == minusminus; };
   const auto expression_start = [&](lex::Tk token) {
     return token == identifier || step_token(token) || token == l_paren || token == star || token == amp ||
-           token == kw__Generic || token == kw_sizeof || token == int_lit || token == char_lit ||
+           token == kw__Generic || token == kw___extension__ || token == kw_sizeof || token == int_lit || token == char_lit ||
            token == string_lit || token == kw_true || token == kw_false || token == kw_nullptr ||
            sema::arithmetic_prefix_operator(token);
   };
@@ -1693,6 +1752,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       Scope scope{outer ? 0u : at, !outer, {}, enclosing && enclosing->selection};
       scope.first_local = u32(locals.size());
       std::vector<ast::Child> children;
+      if (outer && !predefined.empty())
+        children.push_back({builder.add(ast::DeclStmt{builder.list(predefined)}, end - begin), 0});
       u32 next = at + 1;
       while (kind(next) != r_brace) {
         if (kind(next) == eof) return failure(expected_close_brace, next);

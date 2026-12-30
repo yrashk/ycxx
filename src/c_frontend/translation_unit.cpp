@@ -1825,7 +1825,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
-                                                             remaining_table_bytes, source_item, warn, declare_extern},
+                                                             remaining_table_bytes, source_item, warn, declare_extern, name},
                                           members, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalStruct{local_struct, nested_record},
                                           LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});

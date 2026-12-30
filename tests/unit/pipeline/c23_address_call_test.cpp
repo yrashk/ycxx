@@ -14592,6 +14592,154 @@ void resident_incomplete_record_results() {
   }
 }
 
+// #4709. N3096 §§6.4.2.2, 6.3.2.1 and 6.5.3.4. The GNU spelling
+// is profile-specific for this int(int) definition.
+void predefined_function_names() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/function-name/use.c";
+  constexpr auto header = "/function-name/report.h";
+  const std::string declaration = "void report(int, unsigned long, const char *, const char *);\n";
+  const std::string writable = "void report(int, unsigned long, const char *, char *);\n";
+  const std::string include = "#include \"report.h\"\n";
+  const auto body = [](std::string_view name, bool pretty) {
+    const auto token = pretty ? "__PRETTY_FUNCTION__" : "__func__";
+    return std::format("int {}(int i) {{ report(i, sizeof({}), {}, {}{}); return i; }}\n",
+                       name, token, token, pretty ? "__extension__ " : "", token);
+  };
+  const auto plain = include + body("verify", false);
+  const auto pretty = include + body("verify", true);
+  const auto renamed = include + body("inspect", false);
+  const auto paired = plain + body("inspect", false);
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& text, bool clang) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto functions = text == paired ? 2u : 1u;
+    if (unit.front_failed || unit.functions.size() != functions || unit.variables.size() != functions) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto character = ast::builtin(in, ast::Builtin::char_, ast::Cv::const_);
+    const auto pointer = ast::pointer_to(in, character);
+    const auto size_type = ast::builtin(in, target.size_type);
+    auto previous = ast::EntityId::none;
+    for (unsigned i = 0; i < functions; ++i) {
+      const auto& fn = unit.functions[i];
+      const std::string_view expected = text == pretty && clang ? "int verify(int)" :
+                                        i || text == renamed ? "inspect" : "verify";
+      const auto size = ast::int_value(in, target, size_type, static_cast<int>(expected.size() + 1));
+      const auto array = ast::array_of(in, target, character, size);
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || slots[1].type != array || slots[1].entity == ast::EntityId::none ||
+          slots[1].entity == previous || !tree.is<ast::StaticVar>(slots[1].decl)) return false;
+      previous = slots[1].entity;
+      const auto decl = tree.get<ast::StaticVar>(slots[1].decl);
+      if (decl.local != 1 || decl.value == ast::ConstId::none || !in.values.is<ast::VAggregate>(decl.value))
+        return false;
+      const auto value = in.values.get<ast::VAggregate>(decl.value);
+      const auto bytes = in.seqs.elements(value.elems);
+      if (value.type != array || bytes.size() != expected.size() + 1) return false;
+      for (unsigned j = 0; j < bytes.size(); ++j)
+        if (bytes[j] != ast::int_value(in, target, ast::Builtin::char_, j < expected.size() ? expected[j] : 0))
+          return false;
+      const auto entity = std::ranges::find(unit.entities, slots[1].entity, &pl::Entity::id);
+      if (entity == unit.entities.end() || entity->local_function != fn.entity || entity->guard ||
+          !std::ranges::any_of(unit.variables, [&](const auto& v) {
+            return v.entity == slots[1].entity && !v.dynamic && !v.guarded && v.init == decl.value;
+          })) return false;
+
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() < 2 || !tree.is<ast::ExprStmt>(stmts[stmts.size() - 2].id)) return false;
+      const auto stmt = stmts[stmts.size() - 2];
+      const auto expr = tree.get<ast::ExprStmt>(stmt.id).expr;
+      if (!tree.is<ast::Call>(expr.id)) return false;
+      const auto args = tree.children(tree.get<ast::Call>(expr.id).args);
+      if (args.size() != 4 || !tree.is<ast::Literal>(args[1].id)) return false;
+      const auto length = tree.get<ast::Literal>(args[1].id);
+      if (length.info.type != size_type || length.value != size) return false;
+      const auto base = fn.body_offset + stmt.at + expr.at;
+      const auto start = text.find("report(", text.find(i || text == renamed ? "int inspect(" : "int verify("));
+      if (s.byte_offset(tu, {fn.item, base + args[1].at}) != text.find("sizeof", start)) return false;
+      for (unsigned j : {2u, 3u}) {
+        const auto written = j == 2 ? text.find("), ", start) + 3 : text.find(", ", text.find("), ", start) + 3) + 2;
+        if (s.byte_offset(tu, {fn.item, base + args[j].at}) != written ||
+            !tree.is<ast::ImplicitConversion>(args[j].id)) return false;
+        const auto decay = tree.get<ast::ImplicitConversion>(args[j].id);
+        if (decay.conversion != ast::ConversionKind::array_to_pointer || decay.info.type != pointer) return false;
+        auto id = decay.operand.id;
+        if (text == pretty && j == 3) {
+          if (!tree.is<ast::Paren>(id)) return false;
+          const auto group = tree.get<ast::Paren>(id);
+          if (group.info.type != array || group.info.category != ast::ValueCategory::lvalue ||
+              s.byte_offset(tu, {fn.item, base + args[j].at + decay.operand.at + group.operand.at}) !=
+                  text.find("__PRETTY_FUNCTION__", written)) return false;
+          id = group.operand.id;
+        }
+        if (!tree.is<ast::LocalRef>(id)) return false;
+        const auto ref = tree.get<ast::LocalRef>(id);
+        if (ref.local != 1 || ref.info.type != array || ref.info.category != ast::ValueCategory::lvalue) return false;
+      }
+
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      if (std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 1) return false;
+      const auto node = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+      const auto inputs = graph.operands_of(node);
+      if (inputs.size() != 5 || graph.value(inputs[2]).type != ir::Ty::of(size_type)) return false;
+      for (unsigned j : {3u, 4u}) {
+        if (graph.value(inputs[j]).param || graph.value(inputs[j]).type != ir::Ty::of(pointer)) return false;
+        const auto projection = ir::NodeId(graph.value(inputs[j]).def);
+        const auto path = graph.imms_of(projection);
+        if (graph.node(projection).op != ir::Op::ptr_member || path.size() != 3 ||
+            path.back() != ir::encode({ir::Step::elem, 0})) return false;
+        const auto addr = graph.operands_of(projection).front();
+        if (graph.value(addr).param) return false;
+        const auto global = ir::NodeId(graph.value(addr).def);
+        if (graph.node(global).op != ir::Op::global || graph.imms_of(global).size() != 1 ||
+            graph.imms_of(global).front() != std::to_underlying(slots[1].entity)) return false;
+      }
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session warm;
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto verify = [&](const std::string& text, const std::string& prototype) {
+        pl::Session fresh;
+        for (auto* s : {&warm, &fresh}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), prototype);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (prototype == writable)
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.rfind("__func__"), text);
+          else
+            check(object(*s) && inspect(*s, *target, text, mode == ast::Compatibility::clang), text);
+        }
+        check(object(warm) == object(fresh), "function name and header edits agree cold and resident");
+      };
+      verify(plain, declaration);
+      const auto before = object(warm);
+      verify(pretty, declaration);
+      verify(paired, declaration);
+      verify(renamed, declaration);
+      verify(plain, writable);
+      verify(plain, declaration);
+      check(before && before == object(warm), "repair restores the original function-local character array");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "pretty.cpp", "const char *label(int i) { return __PRETTY_FUNCTION__; }",
+                     "pretty.o", {}, config);
+      check(object(cpp).has_value(), "C++ retains its own pretty-function array");
+    }
+  }
+}
+
 void resident_pointer_results() {
   namespace ast = ycxx::ast;
   constexpr auto file = "/c23-address/label.c";
@@ -15071,6 +15219,7 @@ int main(int argc, char** argv) {
     pointer_short_circuit();
     pointer_return_abi();
     resident_incomplete_record_results();
+    predefined_function_names();
     resident_pointer_results();
     resident_asm_labels();
   }

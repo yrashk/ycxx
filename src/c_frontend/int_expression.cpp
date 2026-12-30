@@ -2116,7 +2116,7 @@ private:
         }
         casts.push_back({pos_, next + 1, destination});
         pos_ = next + 1;
-      } else if (kind() == Tk::star || kind() == Tk::amp || step(kind()) ||
+      } else if (kind() == Tk::star || kind() == Tk::amp || kind() == Tk::kw___extension__ || step(kind()) ||
                  sema::arithmetic_prefix_operator(kind())) {
         ++pos_;
       } else {
@@ -2203,6 +2203,11 @@ private:
       // unevaluated context. A cast around sizeof still applies to the result.
       const bool unevaluated = saved || at > first_sizeof;
       if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
+      // Match the C++ parser's transparent grouping of the GNU marker.
+      if (!cast && region_.tokens[at].kind == Tk::kw___extension__) {
+        operand = grouped(*operand, at, 1, ast::GroupingForm::parenthesized);
+        continue;
+      }
       if (!cast && step(region_.tokens[at].kind)) {
         operand = update(*operand, at, at, true, unevaluated);
         if (!operand) return operand;

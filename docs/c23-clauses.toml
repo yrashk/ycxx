@@ -1504,6 +1504,9 @@ tests = [
   "expressions/named-structure-assignment/whole.reject.c",
   "expressions/nested-link-arguments/forward.run.c",
   "expressions/nested-union-reads/read.run.c",
+  "expressions/predefined-function/const.reject.c",
+  "expressions/predefined-function/discard.reject.c",
+  "expressions/predefined-function/names.run.c",
   "expressions/record-array-dispatch/dispatch.run.c",
   "expressions/record-array-dispatch/simple.accept.c",
   "expressions/record-callback-arguments/dispatch.run.c",
@@ -1838,6 +1841,11 @@ id = "6.4.2.2"
 title = "Predefined identifiers"
 scope = "leaf"
 owner = 3418
+tests = [
+  "expressions/predefined-function/const.reject.c",
+  "expressions/predefined-function/discard.reject.c",
+  "expressions/predefined-function/names.run.c",
+]
 
 [[clauses]]
 id = "6.4.3"
@@ -2380,6 +2388,8 @@ tests = [
   "expressions/opaque-call-arguments/discard.reject.c",
   "expressions/opaque-call-arguments/distinct.reject.c",
   "expressions/opaque-call-arguments/forward.run.c",
+  "expressions/predefined-function/discard.reject.c",
+  "expressions/predefined-function/names.run.c",
   "expressions/record-array-dispatch/dispatch.run.c",
   "expressions/record-array-dispatch/distinct.reject.c",
   "expressions/record-array-dispatch/simple.accept.c",
@@ -2937,6 +2947,7 @@ tests = [
   "expressions/bound-enumerators/bounds.run.c",
   "expressions/callback-pointer-return/callback-result.run.c",
   "expressions/matrix-row-size/measure.run.c",
+  "expressions/predefined-function/names.run.c",
   "expressions/record-call-store/store.run.c",
   "expressions/record-size-call/dispatch.run.c",
   "expressions/record-size-call/incomplete.reject.c",
@@ -3547,6 +3558,7 @@ tests = [
   "expressions/named-structure-assignment/copy.run.c",
   "expressions/named-structure-assignment/whole.reject.c",
   "expressions/nested-payload-stores/const.reject.c",
+  "expressions/predefined-function/const.reject.c",
   "expressions/record-output-copy/const.reject.c",
   "expressions/record-output-copy/member.reject.c",
   "expressions/record-output-copy/opaque.reject.c",
@@ -3741,6 +3753,7 @@ tests = [
   "expressions/nested-structure-links/distinct.reject.c",
   "expressions/nested-structure-links/walk.run.c",
   "expressions/opaque-call-arguments/discard.reject.c",
+  "expressions/predefined-function/discard.reject.c",
   "expressions/published-record-fields/immutable.reject.c",
   "expressions/record-array-dispatch/discard.reject.c",
   "expressions/record-array-dispatch/dispatch.run.c",
