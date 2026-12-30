@@ -261,12 +261,70 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto name_at = [&](u32 offset) {
     return in.names.intern(region.name(tokens[offset]));
   };
+  // Clang's GNU C spelling preserves each written typedef, even when
+  // two names denote the same canonical type. Inspect the declaration
+  // ranges already validated by the prototype parser. Never recursively
+  // expand aliases or reconstruct a pointer typedef from its pointee.
+  const auto signature = [&](std::string& text, std::string_view name) {
+    const auto definition = *statics->definition;
+    sema::Types types(in, target);
+    constexpr std::size_t limit = 65536;
+    const auto append = [&](std::string_view piece) {
+      if (piece.size() > limit - text.size()) return false;
+      text += piece;
+      return true;
+    };
+    const auto component = [&](ast::QualType type, u32 first, u32 last, bool adjusted) {
+      if (first > last || last > region.tokens.size()) return false;
+      std::optional<u32> written;
+      bool tag = false, qualified = false;
+      unsigned stars = 0;
+      for (auto i = first; i < last; ++i) {
+        const auto token = region.tokens[i].kind;
+        if (token == identifier) {
+          if (written) return false;
+          written = i;
+        } else if (token == kw_struct) tag = true;
+        else if (token == kw_const && !stars) qualified = true;
+        else if (token == star) ++stars;
+        else if (token == l_paren || token == kw_volatile || token == kw_restrict ||
+                 (token == kw_const && stars)) return false;
+      }
+      if (written) {
+        if (adjusted) ++stars;
+        if (qualified && !append("const ")) return false;
+        if (tag && !append("struct ")) return false;
+        if (!append(region.name(region.tokens[*written]))) return false;
+        if (stars && !append(" ")) return false;
+        while (stars) {
+          if (!append("*")) return false;
+          --stars;
+        }
+        return true;
+      }
+      auto leaf = in.canonical(type);
+      while (ast::is_pointer(in, leaf)) leaf = ast::pointee_of(in, leaf);
+      if (!ast::builtin_of(in, leaf)) return false;
+      return append(types.spell(type));
+    };
+    if (!component(function.ret, definition.begin, definition.name, false)) return false;
+    if (!text.ends_with("*") && !append(" ")) return false;
+    if (!append(name) || !append("(")) return false;
+    if (params.empty() && !append("void")) return false;
+    for (const auto& param : prototype.parameters) {
+      if (&param != &prototype.parameters.front() && !append(", ")) return false;
+      if (param.callback || !param.restrict_tokens.empty() ||
+          !component(param.object_type, param.begin, param.name.value_or(param.end), param.array.has_value()))
+        return false;
+    }
+    return append(")");
+  };
   // N3096 §6.4.2.2. Bind each used predefined identifier as if a
   // static const char array were declared just inside the opening brace.
   // The TU owns its storage. Neither a macro nor a pooled string literal
   // can model that identity across calls and translation units.
   std::vector<ast::Child> predefined;
-  if (statics && statics->function_name) {
+  if (statics && statics->definition && statics->definition->name < begin) {
     for (u32 at = 1; at < tokens.size(); ++at) {
       if (kind(at) != identifier) continue;
       const auto spelling = region.name(tokens[at]);
@@ -274,35 +332,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!pretty && spelling != "__func__") continue;
       const auto local = name_at(at);
       if (slots.contains(local)) continue;
-      std::string text(in.names.spelling(*statics->function_name));
-      sema::Types types(in, target);
+      const auto name = region.name(region.tokens[statics->definition->name]);
+      std::string text;
       if (pretty && statics->compatibility == ast::Compatibility::clang) {
-        // Use the shared declarator printer with names from the written
-        // C prototype. Do not print an anonymous C++ placeholder.
-        std::unordered_map<ast::EntityId, std::string> names;
-        for (const auto& param : prototype.parameters) {
-          auto type = in.canonical(param.object_type);
-          while (ast::is_pointer(in, type)) type = ast::pointee_of(in, type);
-          const auto use = param.record_typedef ? param.record_typedef : param.enum_typedef;
-          if (use || param.struct_tag) {
-            const auto site = use ? use->use_token : param.struct_tag->use_token;
-            if (site >= region.tokens.size()) return failure(unsupported_function_type, at);
-            std::string display = use ? "" : "struct ";
-            display += region.name(region.tokens[site]);
-            names.try_emplace(types.rec(type).entity, std::move(display));
-          }
-        }
-        bool unknown = false;
-        types.class_name = [&](ast::EntityId entity) -> std::string {
-          const auto it = names.find(entity);
-          if (it != names.end()) return it->second;
-          unknown = true;
-          return {};
-        };
-        text = types.spell_declarator(function_type, std::move(text));
-        if (unknown) return failure(unsupported_function_type, at);
-        if (params.empty() && text.ends_with("()")) text.insert(text.size() - 1, "void");
+        if (!signature(text, name)) return failure(unsupported_function_type, at);
+      } else {
+        if (name.size() >= statics->remaining_table_bytes)
+          return failure(dense_static_array_initializer_too_large, at);
+        text = name;
       }
+      sema::Types types(in, target);
       const auto extent = text.size() + 1;
       if (extent > ast::max_array_bytes(target, statics->compatibility) ||
           !charge_dense_initializer(statics->remaining_table_bytes, extent, 1))
