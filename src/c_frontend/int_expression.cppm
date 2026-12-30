@@ -53,6 +53,7 @@ enum class IntExpressionProblem {
   unsupported_callback_member_base,
   unknown_callback_member,
   unsupported_callback_member_type,
+  volatile_negated_pointer_member,
   unsupported_callback_null_cast,
   nonzero_callback_null_cast,
   incompatible_callback_pointer_types,
@@ -121,7 +122,14 @@ enum class IntExpressionProblem {
   record_store_operator,
   record_store_cast,
   record_store_type,
+  record_member_cast_type,
+  record_member_cast_source,
   record_store_value,
+  unsupported_enum_guard_result,
+  mixed_enum_guard_prototypes,
+  expected_enum_guard_equality,
+  expected_guard_enumerator,
+  trailing_enum_guard_operand,
 };
 
 enum class DirectIntCallProblem {
@@ -160,6 +168,7 @@ struct IntExpressionError {
   // entire statement designator.
   std::optional<ast::u32> update_begin = std::nullopt;
   std::optional<ast::u32> prior_token = std::nullopt;
+  std::optional<ast::u32> callee_token = std::nullopt;
 };
 
 struct IntExpression {
@@ -222,10 +231,23 @@ using LookupIntEnumerator = std::function_ref<std::expected<ast::ConstId, IntExp
 
 // The statement parser owns the per-slot history. A written store is
 // not proof that the initialization dominates a subsequent read.
-struct RecordStoreContext {
-  std::vector<bool>* written;
-  std::function_ref<std::optional<ast::QualType>(ast::u32)> lookup_tag;
+struct RecordStore {
+  bool written = false;
+  ast::u32 unconditional_at = 0;
 };
+
+struct RecordStoreContext {
+  std::vector<RecordStore>* written;
+  std::function_ref<std::optional<ast::QualType>(ast::u32)> lookup_tag;
+  ast::u32 unconditional_at;
+  std::optional<std::function_ref<bool(ast::u32)>> assigned = std::nullopt;
+};
+
+struct EnumGuardResult {
+  bool signed_tagless;
+  std::optional<ast::u32> distinct;
+};
+using LookupEnumGuard = std::function_ref<EnumGuardResult(ast::NameId, ast::QualType)>;
 
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.
@@ -246,6 +268,9 @@ struct IntCallContext {
   std::optional<ast::QualType> va_list_parameter = std::nullopt;
   std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt;
   std::optional<RecordStoreContext> record_store = std::nullopt;
+  std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
+  bool returning_guard = false;
+  std::optional<LookupEnumGuard> enum_guard = std::nullopt;
 };
 
 // A direct pointer to a nominal record may be passed without access to

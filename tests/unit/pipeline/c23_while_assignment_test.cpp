@@ -422,6 +422,321 @@ void complete_struct_typedef_sizeof() {
   }
 }
 
+void enum_call_returning_guards() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-enum-call/guard.c";
+  constexpr auto header = "/c23-enum-call/signals.h";
+  const std::string layout =
+      "typedef enum { ResponseLow = -31, ResponseMatch = -13, ResponseHigh = 29 } Response;\n"
+      "typedef Response Reply;\ntypedef int Payload;\n"
+      "Reply fetch_response(Payload);\nResponse fetch_response(int);\n"
+      "enum { ExpectedResponse = -13 };\n";
+  const auto replacing = [](std::string records, std::string_view from, std::string_view to) {
+    records.replace(records.find(from), from.size(), to);
+    return records;
+  };
+  const auto edited = replacing(layout, "ExpectedResponse = -13", "ExpectedResponse = 29");
+  const auto moved = replacing(layout, "Reply fetch_response(Payload);\nResponse fetch_response(int);",
+                                        "Response fetch_response(int);\nReply fetch_response(Payload);");
+  const auto unsigned_result = replacing(layout, "ResponseLow = -31, ResponseMatch = -13",
+                                                 "ResponseLow = 31, ResponseMatch = 13");
+  const auto program = [](std::string_view condition, std::string_view parameters = "int code") {
+    return std::format("#include \"signals.h\"\nint probe({}) {{ if ({}) return 37; return 41; }}\n",
+                       parameters, condition);
+  };
+  const auto equal = program("fetch_response(code) == ExpectedResponse");
+  const auto unequal = program("fetch_response(code) != ExpectedResponse");
+  const auto object = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+  const auto put_header = [&](pl::Session& session, const std::string& records) {
+    session.db().set<pp::FileContent>(pp::path_id(header), records);
+  };
+  const auto shape_of = [](pl::Session& session, ast::QualType result) -> std::optional<ast::QualType> {
+    const auto& in = session.interners();
+    if (!in.types.is<ast::TEnum>(result)) return std::nullopt;
+    const auto& enums = session.get<pl::TuFront>(tu).shapes.enums;
+    const auto found = std::ranges::find(enums, in.types.get<ast::TEnum>(result).entity, [](const auto& shape) { return shape.entity; });
+    return found == enums.end() ? std::nullopt : std::optional{found->underlying};
+  };
+  const auto navigation_matches = [&](pl::Session& session, std::string_view text, std::string_view records) {
+    const auto definition = [&](std::size_t offset) {
+      return session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(offset)});
+    };
+    const auto points_to = [&](std::size_t use, std::size_t declaration) {
+      const auto location = definition(use);
+      return location && location->path == header && location->offset == declaration;
+    };
+    constexpr std::string_view callee = "fetch_response";
+    const auto use = text.find(callee);
+    const auto first = records.find(callee);
+    return points_to(use, first) && points_to(use + callee.size() - 1, first) &&
+           !definition(use + callee.size()) &&
+           points_to(text.find("ExpectedResponse"), records.find("ExpectedResponse"));
+  };
+  const auto inspect = [&](pl::Session& session, const ast::Target& target, const std::string& text,
+                           std::string_view records, bool eq, int wanted) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entry = std::ranges::find(unit.entities, std::string_view("probe"), &pl::Entity::name);
+    const auto callee = std::ranges::find(unit.entities, std::string_view("fetch_response"), &pl::Entity::name);
+    if (entry == unit.entities.end() || callee == unit.entities.end()) return false;
+    const auto fn = std::ranges::find(unit.functions, entry->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto signature = in.canonical(callee->type);
+    if (fn == unit.functions.end() || !tree.is<ast::Compound>(fn->body.tree) ||
+        !in.types.is<ast::TFunction>(signature)) return false;
+    const auto function = in.types.get<ast::TFunction>(signature);
+    const auto result = in.canonical(function.ret);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto boolean = ast::builtin(in, ast::Builtin::bool_);
+    if (ast::cv_of(result) != ast::Cv::none || result == integer || shape_of(session, result) != integer ||
+        function.variadic || function.linkage != ast::LangLinkage::c ||
+        !std::ranges::equal(in.seqs.elements(function.params), std::array{integer})) return false;
+
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn->body.tree).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::If>(stmts.front().id) || !tree.is<ast::Return>(stmts.back().id))
+      return false;
+    const auto branch = tree.get<ast::If>(stmts.front().id);
+    const auto conversion = [&](ast::NodeId node, ast::ConversionKind kind, ast::QualType type) -> ast::NodeId {
+      if (!tree.is<ast::ImplicitConversion>(node)) return ast::NodeId::none;
+      const auto cast = tree.get<ast::ImplicitConversion>(node);
+      return cast.conversion == kind && cast.info.type == type && cast.operand.at == 0 ? cast.operand.id : ast::NodeId::none;
+    };
+    const auto predicate = conversion(branch.condition.id, ast::ConversionKind::boolean, boolean);
+    if (!tree.is<ast::Return>(branch.then_.id) || branch.else_.id != ast::NodeId::none ||
+        predicate == ast::NodeId::none) return false;
+    const auto operation = conversion(predicate, ast::ConversionKind::integral, integer);
+    if (operation == ast::NodeId::none || !tree.is<ast::Binary>(operation)) return false;
+    const auto comparison = tree.get<ast::Binary>(operation);
+    const auto invocation = conversion(comparison.lhs.id, ast::ConversionKind::integral, integer);
+    if (comparison.op != (eq ? ast::BinaryOp::eq : ast::BinaryOp::ne) || comparison.info.type != boolean ||
+        invocation == ast::NodeId::none || !tree.is<ast::Call>(invocation) ||
+        !tree.is<ast::Literal>(comparison.rhs.id)) return false;
+    const auto call = tree.get<ast::Call>(invocation);
+    const auto value = tree.get<ast::Literal>(comparison.rhs.id);
+    const auto formal = tree.children(call.args);
+    if (call.function != callee->id || in.canonical(call.info.type) != result ||
+        call.info.category != ast::ValueCategory::prvalue || value.info.type != integer ||
+        value.value != ast::int_value(in, target, integer, wanted) || formal.size() != 1) return false;
+    const auto operand = conversion(formal.front().id, ast::ConversionKind::lvalue_to_rvalue, integer);
+    if (operand == ast::NodeId::none || !tree.is<ast::LocalRef>(operand) ||
+        tree.get<ast::LocalRef>(operand).local != 0) return false;
+
+    const auto at = [&](ast::u32 offset) {
+      return session.byte_offset(tu, {fn->item, fn->body_offset + stmts.front().at + branch.condition.at + offset});
+    };
+    const auto use = text.find("fetch_response");
+    const auto enumerator = text.find("ExpectedResponse");
+    if (at(comparison.lhs.at) != use || at(comparison.lhs.at + formal.front().at) != text.find("code)", use) ||
+        at(comparison.lhs.at + tree.width(invocation) - 1) != text.find(')', use) ||
+        at(comparison.rhs.at) != enumerator || !navigation_matches(session, text, records)) return false;
+
+    const auto& generated = session.get<pl::FunctionIr>({tu, entry->id});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    if (std::ranges::count(body.nodes, ir::Op::call, &ir::Node::op) != 1 ||
+        std::ranges::count(body.nodes, ir::Op::call_ind, &ir::Node::op) != 0 ||
+        std::ranges::count(body.nodes, ir::Op::icmp, &ir::Node::op) != 1) return false;
+    const auto node_of = [&](ir::Op op) {
+      const auto found = std::ranges::find(body.nodes, op, &ir::Node::op);
+      return ir::NodeId(static_cast<ast::u32>(found - body.nodes.begin()));
+    };
+    const auto called = node_of(ir::Op::call);
+    const auto called_results = body.results_of(called);
+    const auto call_args = body.operands_of(called);
+    if (called_results.size() != 2 || body.value(called_results.back()).type != ir::Ty::of(result) ||
+        call_args.size() != 2 || body.value(call_args.back()).type != ir::Ty::of(integer) ||
+        body.imms_of(called).empty() || body.imms_of(called).front() != std::to_underlying(callee->id)) return false;
+    const auto cmp = node_of(ir::Op::icmp);
+    const auto inputs = body.operands_of(cmp);
+    const auto imms = body.imms_of(cmp);
+    if (inputs.size() != 2 || imms.size() != 1 || imms.front() != std::to_underlying(eq ? ir::Pred::eq : ir::Pred::ne) ||
+        body.value(inputs[0]).type != ir::Ty::of(integer) || body.value(inputs[1]).type != ir::Ty::of(integer))
+      return false;
+    const auto promote = ir::NodeId(body.value(inputs[0]).def);
+    const auto rhs = ir::NodeId(body.value(inputs[1]).def);
+    const auto rhs_imms = body.imms_of(rhs);
+    if (body.node(promote).op != ir::Op::iconv || body.operands_of(promote).size() != 1 ||
+        body.operands_of(promote).front() != called_results.back() || body.node(rhs).op != ir::Op::const_ ||
+        rhs_imms.size() != 1 || static_cast<ast::ConstId>(rhs_imms.front()) != value.value) return false;
+    const auto guard = body.terminator(ir::BlockId{0});
+    const auto edges = body.succs_of(guard);
+    return body.node(guard).op == ir::Op::cond_br && edges.size() == 2 &&
+        body.node(body.terminator(edges[0].target)).op == ir::Op::ret &&
+        body.node(body.terminator(edges[1].target)).op == ir::Op::ret;
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.compatibility = profile;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "enum-guard.o", {}, config);
+      };
+      pl::Session warm;
+      for (bool eq : {true, false}) {
+        const auto& text = eq ? equal : unequal;
+        put_header(warm, layout);
+        install(warm, text);
+        const auto initial = object(warm);
+        check(initial && inspect(warm, *target, text, layout, eq, -13),
+              "one nominal enum result is promoted once to compare with an independent signed int enumerator");
+        {
+          put_header(warm, moved);
+          pl::Session moved_cold;
+          put_header(moved_cold, moved);
+          install(moved_cold, text);
+          check(moved.find("fetch_response") != layout.find("fetch_response") &&
+                navigation_matches(warm, text, moved) && navigation_matches(moved_cold, text, moved),
+                "reordering compatible header prototypes moves the first call definition in cold and resident queries");
+        }
+        put_header(warm, layout);
+        check(navigation_matches(warm, text, layout),
+              "restoring the header restores navigation to the original first declaration and enumerator");
+        put_header(warm, edited);
+        pl::Session cold;
+        put_header(cold, edited);
+        install(cold, text);
+        const auto modified = object(warm);
+        check(initial && modified && modified != initial && modified == object(cold) &&
+              inspect(warm, *target, text, edited, eq, 29) && inspect(cold, *target, text, edited, eq, 29),
+              "editing only the right enumerator updates the typed comparison and target object equally cold and resident");
+
+        constexpr auto wrong_result = "C enum call guard requires an unqualified tagless enum result compatible with int";
+        const auto rejects = [&](pl::Session& session, const std::string& rejected, std::string_view at,
+                                 std::string_view reason) {
+          install(session, rejected);
+          const auto& front = session.get<pl::TuFront>(tu);
+          return front.has_errors() && front.messages.size() == 1 && !object(session) &&
+                 front.messages.front().offset == rejected.rfind(at) && front.messages.front().text == reason;
+        };
+        put_header(warm, unsigned_result);
+        put_header(cold, unsigned_result);
+        check(rejects(warm, text, "fetch_response", wrong_result) && rejects(cold, text, "fetch_response", wrong_result),
+              "changing only the nominal result's compatible signedness invalidates the guard cold and resident");
+        pl::Session declarations;
+        put_header(declarations, unsigned_result);
+        install(declarations, "#include \"signals.h\"\n");
+        const auto& declarations_unit = declarations.get<pl::TuUnit>(tu);
+        const auto callee = std::ranges::find(declarations_unit.entities, std::string_view("fetch_response"), &pl::Entity::name);
+        auto& in = declarations.interners();
+        const auto signature = callee == declarations_unit.entities.end() ? ast::QualType{} : in.canonical(callee->type);
+        check(callee != declarations_unit.entities.end() && in.types.is<ast::TFunction>(signature) &&
+              shape_of(declarations, in.canonical(in.types.get<ast::TFunction>(signature).ret)) ==
+                  ast::builtin(in, ast::Builtin::unsigned_int),
+              "the rejected shape is an otherwise valid forward declaration with unsigned int as its compatible type");
+        put_header(warm, layout);
+        install(warm, text);
+        check(initial && object(warm) == initial && inspect(warm, *target, text, layout, eq, -13),
+              "restoring the original enum shape and value restores the exact object");
+      }
+
+      const auto reject = [&](const std::string& records, const std::string& text, std::string_view marker,
+                              std::string_view reason) {
+        put_header(warm, records);
+        install(warm, text);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        check(front.has_errors() && front.messages.size() == 1 && !object(warm) &&
+              front.messages.front().offset == text.rfind(marker) &&
+              (reason.empty() || front.messages.front().text == reason), text);
+      };
+      constexpr auto wrong_rhs = "C enum call guard requires a visible int enumerator";
+      reject(layout, program("fetch_response(code) < ExpectedResponse"), "< Expected", "C enum call guard requires '==' or '!='");
+      reject(layout, program("fetch_response(code) == 13"), "13)", wrong_rhs);
+      reject(layout, program("fetch_response(code) != Missing"), "Missing", wrong_rhs);
+      reject(layout, program("fetch_response(code) == ExpectedResponse", "int code, int ExpectedResponse"),
+             "ExpectedResponse", wrong_rhs);
+      reject(layout, program("fetch_response(code) == ExpectedResponse + 1"), "+ 1",
+             "unexpected token after C enum call comparison");
+      reject(layout, program("fetch_response(code) == ExpectedResponse", "int code, int fetch_response"),
+             "fetch_response", "");
+      const auto rejects_result_declaration = [&](const std::string& records, std::string_view marker,
+                                                  std::string_view reason) {
+        put_header(warm, records);
+        install(warm, equal);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        const auto byte = records.find(marker);
+        const auto preceding = records.rfind('\n', byte);
+        const auto line = std::ranges::count(std::string_view(records).substr(0, byte), '\n') + 1;
+        check(front.has_errors() && front.messages.size() == 1 && !object(warm) &&
+              front.messages.front().text == reason && front.messages.front().source &&
+              front.messages.front().source->file == header && front.messages.front().source->first.line == line &&
+              front.messages.front().source->first.column == byte - preceding, marker);
+      };
+      rejects_result_declaration(replacing(layout, "typedef enum {", "typedef enum Named {"), "enum Named",
+                                 "unsupported C declaration specifier");
+      rejects_result_declaration(replacing(layout, "typedef enum {", "typedef enum : int {"), "enum : int",
+                                 "unsupported C declaration specifier");
+      rejects_result_declaration(replacing(layout, "Reply fetch_response(Payload);",
+                                           "const Reply fetch_response(Payload);"), "Reply fetch_response",
+                                 "C enum result qualifiers are unsupported in prototypes");
+
+      const auto mixed = replacing(layout, "Response fetch_response(int);", "Response fetch_response(Response);");
+      reject(mixed, equal, "fetch_response", "C enum call guard requires identical adjusted prototypes");
+      const auto& front = warm.get<pl::TuFront>(tu);
+      if (front.messages.size() == 1) {
+        const auto& notes = front.messages.front().notes;
+        const auto witness = mixed.find("Response fetch_response(Response);");
+        const auto line = std::ranges::count(std::string_view(mixed).substr(0, witness), '\n') + 1;
+        check(notes.size() == 1 && notes.front().source && notes.front().source->file == header &&
+              notes.front().source->first.line == line, "mixed visible prototypes identify the distinct declaration");
+      }
+      auto enum_formals = replacing(layout, "fetch_response(Payload)", "fetch_response(Reply)");
+      enum_formals = replacing(enum_formals, "fetch_response(int)", "fetch_response(Response)");
+      put_header(warm, enum_formals);
+      install(warm, equal);
+      check(warm.get<pl::TuFront>(tu).has_errors() && !object(warm),
+            "identical enum-parameter declarations keep their unsupported formal restriction");
+      auto variadic = replacing(layout, "fetch_response(Payload)", "fetch_response(Payload, ...)");
+      variadic = replacing(variadic, "fetch_response(int)", "fetch_response(int, ...)");
+      put_header(warm, variadic);
+      install(warm, equal);
+      check(warm.get<pl::TuFront>(tu).has_errors() && !object(warm),
+            "identical variadic declarations keep their unsupported formal restriction");
+      put_header(warm, layout + "typedef Response (*Fetch)(int); struct Callback { Fetch fetch; };\n");
+      install(warm, program("binding->fetch(code) == ExpectedResponse", "struct Callback *binding, int code"));
+      check(warm.get<pl::TuFront>(tu).has_errors() && !object(warm), "indirect enum-result calls remain deferred");
+
+      put_header(warm, layout);
+      install(warm, "#include \"signals.h\"\nResponse fetch_response(int code) { return ResponseMatch; }\n");
+      check(object(warm).has_value(), "an existing matching enum provider remains supported");
+      install(warm, "#include \"signals.h\"\nint plain(int);\n"
+                    "int probe(int code) { if (plain(code)) return 37; return 41; }\n");
+      check(object(warm).has_value(), "a plain int result retains ordinary scalar truth");
+      install(warm, equal + "Reply fetch_response(int);\n");
+      check(object(warm).has_value(), "an identical prototype after the guard preserves the nominal result");
+      install(warm, equal + "int fetch_response(int);\n");
+      check(warm.get<pl::TuFront>(tu).has_errors() && !object(warm),
+            "a compatible integer declaration cannot change an already used enum signature");
+      install(warm, equal);
+      check(object(warm) && inspect(warm, *target, equal, layout, true, -13),
+            "a valid identical declaration group is unaffected by the rejected edits");
+    }
+  }
+}
+
+// #4069. [temp.over] The integer argument selects the specialization
+// even though an unrelated pointer overload has the same spelling.
+void cpp_specialization_definition() {
+  constexpr auto file = "/c23-enum-call/control.cpp";
+  const std::string text =
+      "int fetch_response(int *);\n"
+      "template<class T> T fetch_response(T value) { return value; }\n"
+      "int probe(int code) { return fetch_response(code); }\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  config.target = &ycxx::ast::x86_64_linux;
+  pl::Session session;
+  session.set_source(tu, file, text, "control.o", {}, config);
+  const auto use = static_cast<ycxx::ast::u32>(text.rfind("fetch_response"));
+  const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), use});
+  check(!session.get<pl::TuFront>(tu).has_errors() && site && site->path == file &&
+        site->offset == text.find("fetch_response(T value)"),
+        "a C++ specialization call resolves to the selected function template");
+}
+
 void write_fixture(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -478,6 +793,8 @@ int main(int argc, char** argv) {
     equivalent_loop("int l1_computed(int n) { switch (n) { case 2 + 3 * 4: ++n; break; "
                     "case 0 ? 1 : (2 << 3): n += 3; break; default: ; } return n; }");
     complete_struct_typedef_sizeof();
+    enum_call_returning_guards();
+    cpp_specialization_definition();
     resident_cases();
     automatic_storage();
     hosted_main_fallthrough();

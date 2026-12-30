@@ -16070,7 +16070,7 @@ int main() {
     return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "const char *pick(int); const char *f(void) { return pick(); }", ")", {}, [](auto error) {
+      "const char *pick(int); const char *f(void) { return pick(); }", ")", 12, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::wrong_argument_count);
   });
   reject.operator()<c23::IntReturnBodyError>("double *f(void) { return 0; }", "{", {}, [](auto error) {
@@ -16154,11 +16154,11 @@ int main() {
     return has_return_problem(error, c23::IntExpressionProblem::invalid_assignment_target);
   }, 27);
   reject.operator()<c23::IntReturnBodyError>(
-      "int write(int a[][3]); int f(void) { const int m[2][3] = {}; return write(m); }", "m", {}, [](auto error) {
+      "int write(int a[][3]); int f(void) { const int m[2][3] = {}; return write(m); }", "m", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   }, 34);
   reject.operator()<c23::IntReturnBodyError>(
-      "int write(int a[][3]); int f(const int a[][3]) { return write(a); }", "a", {}, [](auto error) {
+      "int write(int a[][3]); int f(const int a[][3]) { return write(a); }", "a", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -16574,7 +16574,7 @@ int main() {
     check(tokens.diags.empty() && result && result->size() && (*result)[result->size() - 1].definition, text);
   }
   reject.operator()<c23::IntReturnBodyError>(
-      "typedef int (*F)(int); int receive(F); int f(void) { return receive(1); }", "1", {}, [](auto error) {
+      "typedef int (*F)(int); int receive(F); int f(void) { return receive(1); }", "1", 27, [](auto error) {
         return has_return_problem(error, c23::DirectIntCallProblem::nonzero_pointer_argument);
       });
   for (const auto text : {"typedef int (*Method)(int); typedef int (*Nested)(Method);",
@@ -16625,15 +16625,15 @@ int main() {
   }, 8);
   using enum c23::IntReturnBodyProblem;
   reject.operator()<c23::IntReturnBodyError>(
-      R"(int use(const unsigned char *); int f(void) { return use("Q"); })", R"("Q")", {}, [](auto error) {
+      R"(int use(const unsigned char *); int f(void) { return use("Q"); })", R"("Q")", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "void use(unsigned char *); void f(int *p) { use(p); }", "p", {}, [](auto error) {
+      "void use(unsigned char *); void f(int *p) { use(p); }", "p", 5, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "void use(char *); void f(const char *p) { use(p); }", "p", {}, [](auto error) {
+      "void use(char *); void f(const char *p) { use(p); }", "p", 5, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   });
   for (const auto text : {"int f(const char *p) { char *q = p; return 0; }",
@@ -16695,12 +16695,14 @@ int main() {
       "int f(void) { { unsigned char b = 1; } return b; }", "b", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
   });
-  for (const auto text : {"int use(double); int f(void) { return use(7); }",
-                          "double use(void); int f(void) { return use(); }"}) {
-    reject.operator()<c23::IntReturnBodyError>(text, "use", {}, [](auto error) {
-      return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
-    });
-  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "int use(double); int f(void) { return use(7); }", "use", 4, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "double use(void); int f(void) { return use(); }", "use", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
+  });
   for (const auto text : {"void f(const unsigned char *p) { p[1] = 1; }", "void f(const unsigned char *p) { p[1]++; }",
                           "void f(void) { const int a[] = {1}; a[0] = 2; }",
                           "void f(void) { const short a[] = {1}; a[0] = 2; }"}) {
@@ -16709,7 +16711,7 @@ int main() {
     });
   }
   reject.operator()<c23::IntReturnBodyError>(
-      "void use(unsigned char *); void f(void) { const unsigned char a[] = {1}; use(a); }", "a", {}, [](auto error) {
+      "void use(unsigned char *); void f(void) { const unsigned char a[] = {1}; use(a); }", "a", 5, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   });
   struct BadArray {
@@ -16745,17 +16747,17 @@ int main() {
         [&](auto error) { return has_return_problem(error, problem); });
   }
   reject.operator()<c23::IntReturnBodyError>(
-      "int consume(int *); int f(void) { int values[] = {1}; return consume(&values); }", "&", {}, [](auto error) {
+      "int consume(int *); int f(void) { int values[] = {1}; return consume(&values); }", "&", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int take(void *); int f(void) { const int a[3] = {}; return take(&a); }", "&", {}, [](auto error) {
+      "int take(void *); int f(void) { const int a[3] = {}; return take(&a); }", "&", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   });
   for (const auto source : {
            "int take(void *); int f(int n) { int a[3]; const int b[3] = {}; return take(n ? &a : &b); }",
            "int take(void *); int f(int n) { int a[3]; const int b[3] = {}; return take(n ? &b : &a); }"}) {
-    reject.operator()<c23::IntReturnBodyError>(source, "n", {}, [](auto error) {
+    reject.operator()<c23::IntReturnBodyError>(source, "n", 4, [](auto error) {
       return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
     });
   }
@@ -16765,7 +16767,7 @@ int main() {
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int consume(int *); int f(void) { int values[] = {1}; return consume(values + values); }",
-      "values", {}, [](auto error) {
+      "values", 4, [](auto error) {
     return error.token == 27 && has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
   for (const auto text : {"int object, f(void) { return 0; }", "int f(void), *g(void) { return nullptr; }"}) {
@@ -16998,39 +17000,39 @@ int main() {
     return error.token == 12 && has_return_problem(error, c23::IntExpressionProblem::expected_conditional_colon);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int read(int); int f(void) { return sizeof read(); }", ")", {}, [](auto error) {
+      "int read(int); int f(void) { return sizeof read(); }", ")", 4, [](auto error) {
     return error.token == 16 && has_return_problem(error, c23::DirectIntCallProblem::wrong_argument_count);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(int,int); int g(int); int m(void) { return f(4,g()); }", ")", {}, [](auto error) {
+      "int f(int,int); int g(int); int m(void) { return f(4,g()); }", ")", 20, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::wrong_argument_count);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "extern int f(float); int m(void) { return f(4); }", "f", {}, [](auto error) {
+      "extern int f(float); int m(void) { return f(4); }", "f", 11, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "extern int f(int); int m(void) { return f(4.0); }", "4.0", {}, [](auto error) {
+      "extern int f(int); int m(void) { return f(4.0); }", "4.0", 11, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int *); int f(unsigned int n) { return g(&n); }", "&", {}, [](auto error) {
+      "int g(int *); int f(unsigned int n) { return g(&n); }", "&", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(const int **); int f(int **p) { return g(p); }", "p", {}, [](auto error) {
+      "int g(const int **); int f(int **p) { return g(p); }", "p", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int **); int f(int *const *p) { return g(p); }", "p", {}, [](auto error) {
+      "int g(int **); int f(int *const *p) { return g(p); }", "p", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int *); int f(int *p) { return g(&p); }", "&", {}, [](auto error) {
+      "int g(int *); int f(int *p) { return g(&p); }", "&", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(double *); int f(void) { int n = 3; return g(&n); }", "g", {}, [](auto error) {
+      "int g(double *); int f(void) { int n = 3; return g(&n); }", "g", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -17072,7 +17074,7 @@ int main() {
     return has_return_problem(error, unsupported_for_step_target);
   }, 8);
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int *); int f(const int x) { return g(&x); }", "&", {}, [](auto error) {
+      "int g(int *); int f(const int x) { return g(&x); }", "&", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   }, 18);
   reject.operator()<c23::IntReturnBodyError>("int f(volatile int x) { return x; }", "volatile", {}, [](auto error) {
@@ -17142,7 +17144,7 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { int n = p; return n; }", "p", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_initializer);
   });
-  reject.operator()<c23::IntReturnBodyError>("int g(int); int f(int *p) { return g(p); }", "p", {}, [](auto error) {
+  reject.operator()<c23::IntReturnBodyError>("int g(int); int f(int *p) { return g(p); }", "p", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -17214,7 +17216,7 @@ int main() {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_designator);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int); int f(int x) { return g(x + 1,); }", ")", {}, [](auto error) {
+      "int g(int); int f(int x) { return g(x + 1,); }", ")", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::expected_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -17253,7 +17255,7 @@ int main() {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int); int f(int x) { if (x) return g(missing); return 11; }", "missing", {}, [](auto error) {
+      "int g(int); int f(int x) { if (x) return g(missing); return 11; }", "missing", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -17265,7 +17267,7 @@ int main() {
     return has_return_problem(error, c23::DirectIntCallProblem::unsupported_designator);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int g(int *); int f(long n) { return 1 + g(&n); }", "&", {}, [](auto error) {
+      "int g(int *); int f(long n) { return 1 + g(&n); }", "&", 4, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   reject.operator()<c23::IntReturnBodyError>(
@@ -17349,13 +17351,13 @@ int main() {
     });
   }
   reject.operator()<c23::IntReturnBodyError>(
-      R"(void use(char *); void f(void) { unsigned char a[] = "x"; use(a); })", "a", {}, [](auto error) {
+      R"(void use(char *); void f(void) { unsigned char a[] = "x"; use(a); })", "a", 5, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
   });
   for (const auto text : {"void use(unsigned int *); void f(int *p) { use(p); }",
                           "void use(int *); void f(unsigned int *p) { use(p); }",
                           "void use(int *); void f(void) { unsigned int p[] = {1}; use(p); }"}) {
-    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", 5, [](auto error) {
       return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
     });
   }
@@ -17378,7 +17380,7 @@ int main() {
   for (const auto text : {"void g(void *); void f(const void *p) { g(p); }",
                           "void g(int *); void f(const void *p) { g(p); }",
                           "void g(void *); void f(const int *p) { g(p); }"}) {
-    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", 5, [](auto error) {
       return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
     });
   }

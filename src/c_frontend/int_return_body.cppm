@@ -130,6 +130,7 @@ struct IntReturnBodyError {
   std::variant<IntReturnBodyProblem, IntExpressionProblem, DirectIntCallProblem> problem;
   std::string detail{};
   std::optional<ast::u32> prior_token = std::nullopt;
+  std::optional<ast::u32> callee_token = std::nullopt;
 };
 
 // Charge two dense handle sequences and any target bytes not already
@@ -208,6 +209,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt,
     std::optional<ast::QualType> va_list_parameter = std::nullopt,
     std::optional<LookupLocalStruct> lookup_struct = std::nullopt,
-    std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt);
+    std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt,
+    std::optional<LookupEnumGuard> enum_guard = std::nullopt);
 
 }  // namespace ycxx::c23

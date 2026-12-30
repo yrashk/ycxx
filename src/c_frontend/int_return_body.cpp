@@ -170,7 +170,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
-    std::optional<LookupLocalStruct> lookup_struct, std::optional<LookupEnumInteger> lookup_enum_integer) {
+    std::optional<LookupLocalStruct> lookup_struct, std::optional<LookupEnumInteger> lookup_enum_integer,
+    std::optional<LookupEnumGuard> enum_guard) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -338,7 +339,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                           !body_enumerators, va_list_parameter, lookup_enum_integer};
   };
   const auto expression_error = [](IntExpressionError error) {
-    if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token};
+    if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token, error.callee_token};
     return IntReturnBodyError{error.token, error.problem, {}, error.prior_token};
   };
   // The parameter names share the outer block. Each inner block records only
@@ -1296,20 +1297,34 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return success(std::pair{builder.add(ast::DeclStmt{builder.list(vars)}, pos - at), pos});
   };
 
-  const auto expression_end = [&](u32 semicolon_at) {
-    while (kind(semicolon_at) != semi && kind(semicolon_at) != r_brace && kind(semicolon_at) != eof) ++semicolon_at;
-    return semicolon_at;
+  const auto expression_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
+    // A compound literal is a valid C operand (N3096 §6.5.2.5).
+    // Until supported, diagnose its opening brace instead of treating
+    // its closing brace as the end of the surrounding statement block.
+    while (kind(at) != semi) {
+      if (kind(at) == l_brace)
+        return std::unexpected(IntReturnBodyError{begin + at, unsupported_statement,
+                                                 "braced operand in C expression is not supported"});
+      if (kind(at) == r_brace || kind(at) == eof) return failure(expected_semicolon, at);
+      ++at;
+    }
+    return at;
   };
   const auto return_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
     // A void return cannot carry even a void expression (N3096 §6.8.6.4/1).
     if (returns_void && kind(at + 1) != semi) return failure(value_in_void_return, at + 1);
     if (!returns_void && kind(at + 1) == semi)
       return failure(returns_record_pointer ? missing_record_pointer_return_value : missing_return_value, at + 1);
-    const auto end_at = expression_end(at + 1);
-    if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
-    return success(end_at);
+    return expression_end(at + 1);
   };
-  const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
+  std::vector<RecordStore> written_record_pointers;
+  u32 last_named_label = 0;
+  const auto assigned_slot = [&](u32 slot) {
+    // A goto to an intervening label could bypass even a top-level store.
+    return slot < written_record_pointers.size() &&
+           written_record_pointers[slot].unconditional_at > last_named_label;
+  };
+  const auto build_return = [&](u32 at, u32 semicolon_at, bool outside_loop_and_switch) -> std::expected<ast::NodeId, IntReturnBodyError> {
     if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
     if (returns_record_pointer) {
@@ -1350,6 +1365,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.3.1.3, 6.8.6.4. Enumerator lookup yields the integer
     // operand. Convert to the nominal result as for an enum field store.
     auto calls = call_context(int_body || returns_enum);
+    if (outside_loop_and_switch) calls.assigned_slot.emplace(assigned_slot);
     calls.destination = function.ret;
     const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
                                               ResolveIntLocal{resolve}, &calls, ExpressionUse::returned_value);
@@ -1379,13 +1395,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            token == string_lit || token == kw_true || token == kw_false || token == kw_nullptr ||
            sema::arithmetic_prefix_operator(token);
   };
-  std::vector<bool> written_record_pointers;
   const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
     const auto tag = lookup_struct ? lookup_struct->named(token, std::nullopt) : std::nullopt;
     if (!tag) return std::nullopt;
     return tag->type;
   };
-  const auto operation_operand = [&](u32 at, u32 rhs_end, bool first, bool standalone) -> ParsedNode {
+  const auto operation_operand = [&](u32 at, u32 rhs_end, bool first, std::optional<RecordStoreContext> store)
+      -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
     const bool prefix = step_token(kind(at));
     const u32 target_at = at + prefix;
@@ -1395,8 +1411,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (prefix && !grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
       return failure(expected_for_step_target, target_at);
     auto calls = call_context();
-    if (int_body && first && standalone)
-      calls.record_store.emplace(&written_record_pointers, lookup_tag);
+    if (store) {
+      calls.record_store.emplace(*store);
+      if (store->assigned) calls.assigned_slot.emplace(*store->assigned);
+    }
     const auto operand = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
                                                ResolveIntLocal{resolve}, calls, ExpressionUse::discarded_operation);
     if (operand) {
@@ -1453,8 +1471,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §6.5.17, N3220 §6.5.18. Each comma sequences two discarded
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
-  const auto operation = [&](u32 at, u32 end_at, bool standalone = false) -> ParsedNode {
-    auto parsed = operation_operand(at, end_at, true, standalone);
+  const auto operation = [&](u32 at, u32 end_at, std::optional<RecordStoreContext> store = std::nullopt)
+      -> ParsedNode {
+    auto parsed = operation_operand(at, end_at, true, store);
     if (!parsed) return parsed;
     const ast::ExprInfo info{ast::builtin(in, ast::Builtin::void_), ast::ValueCategory::prvalue, 0};
     for (u32 count = 1; parsed->second < end_at; ++count) {
@@ -1462,7 +1481,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (count == 128) return failure(too_many_comma_operands, parsed->second);
       const auto right = parsed->second + 1;
       if (right == end_at || kind(right) == comma) return failure(missing_comma_operand, right);
-      auto next = operation_operand(right, end_at, false, false);
+      auto next = operation_operand(right, end_at, false, std::nullopt);
       if (!next) return next;
       const auto chain = builder.add(ast::OrderedBinary{info, ast::OrderedOp::comma,
                                                        {parsed->first, 0}, {next->first, right - at}},
@@ -1471,8 +1490,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return parsed;
   };
-  const auto operation_statement = [&](u32 at, u32 semicolon, bool standalone = false) -> ParsedNode {
-    auto value = operation(at, semicolon, standalone);
+  const auto operation_statement = [&](u32 at, u32 semicolon, std::optional<RecordStoreContext> store = std::nullopt)
+      -> ParsedNode {
+    auto value = operation(at, semicolon, store);
     if (!value) return value;
     const auto statement = builder.add(ast::ExprStmt{{value->first, 0}}, semicolon + 1 - at);
     return success(std::pair{statement, semicolon + 1});
@@ -1491,10 +1511,26 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (token == r_paren) --depth;
     }
   };
-  const auto condition = [&](u32 condition_at, u32 close_paren) -> std::expected<ast::NodeId, IntReturnBodyError> {
+  // N3096 §§6.8.2–4. A guard may run a cleanup call before returning.
+  // Use this lookahead only for the first-store proof. The ordinary
+  // statement parser validates and builds the call on the taken edge.
+  const auto starts_returning_arm = [&](u32 at) {
+    if (kind(at) != l_brace) return kind(at) == kw_return;
+    if (kind(++at) == kw_return) return true;
+    if (kind(at) != identifier || kind(at + 1) != l_paren) return false;
+    const auto close = clause_end(at + 2);
+    return kind(close) == r_paren && kind(close + 1) == semi && kind(close + 2) == kw_return;
+  };
+  const auto condition = [&](u32 condition_at, u32 close_paren, bool returning_guard = false)
+      -> std::expected<ast::NodeId, IntReturnBodyError> {
     // N3096 §§6.8.4.1, 6.8.5. Scalar conditions use ordinary names
     // regardless of the enclosing function's return type.
-    const auto calls = call_context(true);
+    auto calls = call_context(true);
+    if (returning_guard) {
+      calls.assigned_slot.emplace(assigned_slot);
+      calls.returning_guard = true;
+      if (enum_guard) calls.enum_guard.emplace(*enum_guard);
+    }
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);
     if (!test) return std::unexpected(expression_error(test.error()));
@@ -1552,13 +1588,19 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     if (!label && expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
-      if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);
-      return operation_statement(at, semicolon, true);
+      if (!semicolon) return std::unexpected(semicolon.error());
+      std::optional<RecordStoreContext> store;
+      if (int_body) {
+        store.emplace(&written_record_pointers, lookup_tag, nesting == 1 ? at : 0u);
+        // Exclude loop back edges and switch dispatch from the straight-line proof.
+        if (!enclosing) store->assigned.emplace(assigned_slot);
+      }
+      return operation_statement(at, *semicolon, store);
     }
     if (token == kw_return) {
       const auto semicolon = return_end(at);
       if (!semicolon) return std::unexpected(semicolon.error());
-      const auto result = build_return(at, *semicolon);
+      const auto result = build_return(at, *semicolon, !enclosing);
       if (!result) return std::unexpected(result.error());
       return success(std::pair{*result, *semicolon + 1});
     }
@@ -1582,6 +1624,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           return error;
         }
         labels.push_back({name, at, path});
+        last_named_label = at;
       } else {
         auto* selection = enclosing ? enclosing->selection : nullptr;
         if (!selection) return failure(is_case ? misplaced_case : misplaced_default, at);
@@ -1728,7 +1771,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(close) == l_brace)
       return std::unexpected(IntReturnBodyError{begin + close, IntExpressionProblem::unsupported_token});
     if (kind(close) != r_paren) return failure(looping ? expected_while_close_paren : expected_if_close_paren, close);
-    const auto test = condition(control + 2, close);
+    // A jump into a loop below a nested guard can reach it on a back edge.
+    const bool returning_guard = nesting == 1 && token == kw_if && starts_returning_arm(close + 1);
+    const auto test = condition(control + 2, close, returning_guard);
     if (!test) return std::unexpected(test.error());
     const ast::Child truth{*test, control + 2 - at};
     if (post_test) {
