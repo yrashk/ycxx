@@ -1659,9 +1659,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       for (const auto& parameter : prototype->parameters) {
         const auto& record = parameter.struct_tag ? parameter.struct_tag : parameter.record_typedef;
         if (record && types.is_class(parameter.object_type) && !admits_record(parameter.object_type)) {
-          return failure(record->use_token, PrototypeError{record->use_token,
-                         PrototypeProblem::unsupported_record_value_parameter_definition,
-                         record->declaration_token}, ast::Loc{source_item, record->declaration_token});
+          // N3096 §6.7.6.3/3. A later completion cannot repair the
+          // definition. Keep this constraint separate from ABI limits.
+          const auto problem = completed.contains(types.class_of(parameter.object_type))
+              ? PrototypeProblem::unsupported_record_value_parameter_definition
+              : PrototypeProblem::incomplete_record_value_parameter_definition;
+          return failure(record->use_token, PrototypeError{record->use_token, problem, record->declaration_token},
+                         ast::Loc{source_item, record->declaration_token});
         }
         if (parameter.written_va_list) {
           const auto token = parameter.begin;
@@ -2208,7 +2212,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       } else {
         const auto tag = prototype_struct(token);
         if (kind(pos) != star && !record_object_name(pos, true) &&
-            !(kind(pos) == identifier && kind(pos + 1) == l_paren && tag && complete_struct(tag->type)))
+            !(kind(pos) == identifier && kind(pos + 1) == l_paren && tag))
           return failure(pos, unsupported_record_return_type);
         if (!tag) return failure(token, kind(pos) == star ? unknown_return_struct_tag : unsupported_record_use);
         *type = in.qualified(tag->type, specifiers.qualifiers());
@@ -2398,7 +2402,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       auto object_type = array_alias ? in.canonical(**type) : **type;
       const auto declarator = pos;
       const auto base_type = object_type;
-      // A complete tagged structure can also be returned by value.
+      // N3096 §§6.7.6.3, 6.9.1/3. A prototype needs only tag identity,
+      // whether written directly or through a typedef. analyze_function
+      // checks the visible layout at a definition before entering its body.
       // A direct pointer result can use the same complete tagless
       // referent as a parameter (N3096 §§6.7.6.1, 6.7.8/3).
       const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
@@ -2412,7 +2418,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       const bool record_object = record_alias && record_kind == kw_struct &&
                                  record_object_name(pos, tag_specifier && declarator == first);
-      const bool record_result = direct && (return_record_typedef || (return_struct_tag && complete_struct(base_type)));
+      const bool record_result = direct && (return_record_typedef || return_struct_tag);
       if (record_alias && !record_object && !record_result) {
         const bool direct_pointer = kind(pos + 1) == identifier && kind(pos + 2) == l_paren;
         if (return_record_typedef && (kind(pos) != star || !struct_referent(base_type, direct_pointer)))
@@ -2841,6 +2847,8 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C va_list parameters currently require a bare parameter in a direct nonvariadic declaration";
       case restricted_callback_pointer: return "restrict cannot qualify a C function pointer";
       case unsupported_callback_signature: return "unsupported C callback signature";
+      case incomplete_record_value_parameter_definition:
+        return "incomplete by-value record parameter in C function definition";
       case unsupported_record_value_parameter_definition:
         return "unsupported by-value record parameter in C function definition";
       case unsupported_callback_parameter_definition:
@@ -2864,8 +2872,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
-        return "C callback call currently requires an int result and fixed int, void pointer, "
-               "record pointer or supported integer structure parameters";
+        return "C callback call currently requires an int or long long result and fixed int, "
+               "long long, void pointer, record pointer or supported integer structure parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
