@@ -1412,9 +1412,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return failure(expected_for_step_target, target_at);
     auto calls = call_context();
     // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
-    // the nominal enum result. Only int-body statements supply store,
+    // the nominal enum result. Only ordinary statements supply store,
     // never a for clause. The call checks its closing boundary.
-    if (first && call_start && store && enum_call)
+    if (int_body && first && call_start && store && enum_call)
       calls.enum_call.emplace(*enum_call);
     if (store) {
       calls.record_store.emplace(*store);
