@@ -75,7 +75,7 @@ struct FunctionDeclarationError {
   std::optional<PrototypeSite> previous;
 };
 
-using LookupPrototypeEnumInteger = std::function_ref<std::optional<ast::QualType>(ast::QualType)>;
+using LookupEnumInteger = std::function_ref<std::optional<ast::QualType>(ast::QualType)>;
 
 // The defining TU checks the record visible at the declaration point.
 using AdmitsRecordParameter = std::function_ref<bool(ast::QualType)>;
@@ -87,7 +87,7 @@ public:
 
   // Keep the written type separate from the composite visible after each declaration.
   std::expected<FunctionDeclarationGroup, FunctionDeclarationError> declare(const FunctionDeclaration& declaration,
-      std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt,
+      std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt,
       std::optional<ast::QualType> va_list_parameter = std::nullopt,
       std::optional<AdmitsRecordParameter> admits_record = std::nullopt);
   void note_use(ast::NameId name, ast::Loc at);
@@ -101,9 +101,12 @@ private:
     // First written enum at each position. Slot zero holds the result.
     std::vector<std::optional<PrototypeSite>> enum_sites{};
     std::optional<ast::Loc> first_use{};
+    // An intervening integer declaration can leave the composite enum
+    // unchanged. Definitions still require matching nominal prototypes.
+    bool mixed_prototypes = false;
   };
   std::unordered_map<ast::NameId, State> groups_;
-  std::set<ast::QualType> declaration_callbacks_, definition_callbacks_;
+  std::set<ast::QualType> checked_callbacks_;
 };
 
 }  // namespace ycxx::c23

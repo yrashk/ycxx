@@ -458,11 +458,15 @@ public:
   // target limits for sizeof and address-constant strides.
   std::optional<ast::Placed> fixed_scalar_placement(QualType type) const {
     auto layout = scalar_placement(*target_, rec(innermost_array_element(type)));
-    if (!layout) return std::nullopt;
+    return layout ? fixed_placement(type, *layout) : std::nullopt;
+  }
+  // Apply the written extents to a known innermost layout. The caller
+  // supplies the source-visible layout for a nominal element type.
+  std::optional<ast::Placed> fixed_placement(QualType type, ast::Placed layout) const {
     for (auto r = rec(type); r.kind == TypeKind::array; r = rec(r.inner)) {
       if (!r.bound) return std::nullopt;
-      layout = ast::array_placed(*layout, r.bound, ast::ptrdiff_max_bytes(*target_));
-      if (layout->overflow) return std::nullopt;
+      layout = ast::array_placed(layout, r.bound, ast::ptrdiff_max_bytes(*target_));
+      if (layout.overflow) return std::nullopt;
     }
     return layout;
   }

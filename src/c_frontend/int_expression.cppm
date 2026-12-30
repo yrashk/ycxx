@@ -4,6 +4,7 @@ export module ycxx.c23.int_expression;
 import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
+import ycxx.c23.function_declarations;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
@@ -63,6 +64,7 @@ enum class IntExpressionProblem {
   unmodifiable_structure_destination,
   incompatible_structure_source,
   incompatible_structure_initializer,
+  unsupported_structure_return_operand,
   unsupported_volatile_structure_initializer,
   unsupported_volatile_structure_copy,
   unsupported_scalar_member_base,
@@ -79,6 +81,7 @@ enum class IntExpressionProblem {
   unsupported_indexed_member,
   expected_member_assignment_operator,
   unsupported_member_assignment_value,
+  unsupported_member_chain,
   unsupported_callback_assignment_value,
   incompatible_callback_assignment_value,
   unsupported_nested_call,
@@ -113,6 +116,12 @@ enum class IntExpressionProblem {
   nonzero_null_pointer_cast,
   nonzero_pointer_assignment,
   unsupported_pointer_assignment,
+  record_store_qualifiers,
+  record_store_target,
+  record_store_operator,
+  record_store_cast,
+  record_store_type,
+  record_store_value,
 };
 
 enum class DirectIntCallProblem {
@@ -197,16 +206,26 @@ struct StructureCopyLimits {
   std::optional<ast::u32> volatile_member;
   bool integer_parameter_shape = false;
 };
+// Supported scalar widths for typed structure calls and callbacks.
+bool admitted_callback_integer(const ast::Interners& in, ast::QualType type);
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
                                const StructureCopyLimits* record);
 struct LookupStructMember {
   std::function_ref<const StructureCopyLimits*(ast::QualType)> complete;
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
+  std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType)> placement;
 };
 
 // A visible int enumerator is a value, with a separate source binding.
 using LookupIntEnumerator = std::function_ref<std::expected<ast::ConstId, IntExpressionProblem>(
     ast::NameId, ast::u32)>;
+
+// The statement parser owns the per-slot history. A written store is
+// not proof that the initialization dominates a subsequent read.
+struct RecordStoreContext {
+  std::vector<bool>* written;
+  std::function_ref<std::optional<ast::QualType>(ast::u32)> lookup_tag;
+};
 
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.
@@ -225,6 +244,8 @@ struct IntCallContext {
   std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt;
   bool enumerator_arguments_only = false;
   std::optional<ast::QualType> va_list_parameter = std::nullopt;
+  std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt;
+  std::optional<RecordStoreContext> record_store = std::nullopt;
 };
 
 // A direct pointer to a nominal record may be passed without access to
