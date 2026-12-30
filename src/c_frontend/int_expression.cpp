@@ -88,7 +88,7 @@ bool record_pointer(const ast::Interners& in, ast::QualType type) {
 // The shared by-value mask holds 32 slots for a direct scalar result.
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
                                const StructureCopyLimits* record) {
-  return record && record->small_int_record && !function.variadic && in.seqs.size(function.params) <= 32 &&
+  return record && record->integer_parameter_shape && !function.variadic && in.seqs.size(function.params) <= 32 &&
          function.ret == ast::builtin(in, ast::Builtin::int_) &&
          sema::Sema::cv_within(ast::cv_of(in.canonical(type)), ast::Cv::const_);
 }
@@ -1492,8 +1492,12 @@ private:
     // int or unsigned int. Read the nominal type before converting.
     // Unevaluated arithmetic needs the same promoted operand type.
     if (!scalar || (unevaluated_ && !member->enum_integer)) return field;
-    const auto value_type = member->enum_integer.value_or(ast::without_cv(type));
-    return IntExpression{convert_int_expression(builder_, field, value_type), value_type};
+    return integer_member_value(field, member->enum_integer);
+  }
+
+  IntExpression integer_member_value(IntExpression field, std::optional<ast::QualType> underlying = {}) {
+    const auto type = underlying.value_or(ast::without_cv(field.type));
+    return {convert_int_expression(builder_, field, type), type};
   }
 
   // N3096 §§6.3.2.1/2, 6.5.2.3/4. Each arrow reads its receiver
@@ -1543,7 +1547,7 @@ private:
     // ordinary unary update path. In (*p).field the existing primary
     // parser builds the dereference and parentheses at their own sites.
     std::optional<u32> update_receiver;
-    bool indexed_member = false;
+    std::optional<FieldUse> indexed_member;
     if (!constant_ && end_ - begin >= 2) {
       const auto tokens = std::span{region_.tokens}.subspan(begin, end_ - begin);
       const auto updating = [&](u32 op) {
@@ -1566,9 +1570,9 @@ private:
         if (compound(1)) return field_path(depth, FieldUse::store);
         // N3096 §§6.5.2.1, 6.5.2.3. Feed the decayed member into
         // the same subscript as a named array or pointer.
-        if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square &&
-            (context == PostfixUse::copy_source || discarded_root_ == begin)) {
-          indexed_member = true;
+        if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square && !prefix_update) {
+          indexed_member = context == PostfixUse::copy_source || discarded_root_ == begin
+              ? FieldUse::indexed_member : FieldUse::scalar;
         } else if (updating(1)) {
           update_receiver = 0;
         } else {
@@ -1585,8 +1589,14 @@ private:
         update_receiver = 2;
       }
     }
-    auto left = indexed_member ? field_path(depth, FieldUse::indexed_member)
+    const bool member_read = indexed_member == FieldUse::scalar;
+    auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
+    if (member_read && left) {
+      sema::Types types(in_, target_);
+      if (!left->array_type || !admitted_integer_object(in_, types.innermost_array_element(*left->array_type)))
+        return failure(IntExpressionProblem::unsupported_identifier_operand);
+    }
     while (left && (kind() == Tk::l_square || step(kind()))) {
       if (step(kind())) {
         const auto at = pos_++;
@@ -1619,6 +1629,18 @@ private:
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
       const auto address = pointer_binary(*left, *right, ast::BinaryOp::add, begin, right_at);
       left = dereference(address, begin, 0);
+      // N3096 §§6.3.2.1, 6.5.2.1. Preserve the row stride through
+      // array decay. Only the final integer undergoes lvalue conversion.
+      if (member_read) {
+        if (left->array_type) {
+          // A grouped row could otherwise bypass the member store checks.
+          if (kind() != Tk::l_square)
+            return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+          continue;
+        }
+        if (unevaluated_) return left;
+        return integer_member_value(*left);
+      }
       // N3096 §§6.5.2.1, 6.5.16.1. Use the ordinary subscript lvalue
       // and assignment conversion, evaluating the index just once.
       if (indexed_member && !record) {
