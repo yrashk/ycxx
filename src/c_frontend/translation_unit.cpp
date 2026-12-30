@@ -3057,7 +3057,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
     if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)
-      return "C sizeof currently supports integers, object pointers and fixed array expressions";
+      return "C sizeof currently supports integers, object pointers, complete unqualified structure typedefs and fixed array expressions";
     if (*problem == IntExpressionProblem::unsupported_body_int_cast_type)
       return "unsupported C cast between these types";
     if (*problem == IntExpressionProblem::expected_conditional_colon)
