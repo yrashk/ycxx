@@ -768,10 +768,10 @@ private:
 
   Expression call(u32& depth, DirectName designator, const IntExpression* indirect = nullptr) {
     using enum DirectIntCallProblem;
-    std::optional<ast::NameId> prototype;
+    std::optional<u32> callee_token;
     const auto fail = [&](u32 at, DirectIntCallProblem problem) {
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem,
-                        std::nullopt, std::nullopt, prototype);
+                        std::nullopt, std::nullopt, callee_token);
     };
     const u32 begin = indirect ? pos_ - builder_.width(indirect->node) : pos_;
     if ((constant_ && !unevaluated_) || !calls_ || (!indirect && !calls_->lookup)) {
@@ -847,7 +847,7 @@ private:
     // N3096 §6.5.2.2. Only a resolved direct call has a file-scope
     // prototype to cite for argument diagnostics. Nested calls retain
     // their own callee and callback fields keep their declaration note.
-    if (!indirect) prototype = name;
+    if (!indirect) callee_token = designator.token;
     const auto prior_effects = effects_;
     std::vector<ast::Child> args;
     pos_ = designator.after + 1;
@@ -2472,6 +2472,7 @@ private:
       const bool member_cast = link_store && member && calls_ && calls_->record_store &&
           kind() == Tk::l_paren && end_ - pos_ >= 5 &&
           (region_.tokens[pos_ + 1].kind == Tk::kw_struct ||
+           region_.tokens[pos_ + 1].kind == Tk::kw_const || region_.tokens[pos_ + 1].kind == Tk::kw_volatile ||
            (region_.tokens[pos_ + 1].kind == Tk::identifier && region_.tokens[pos_ + 2].kind == Tk::star));
       if (link_store && (first_store_slot_ || member_cast) && discarded_root_ == stores.back().start) {
         depth = 0;

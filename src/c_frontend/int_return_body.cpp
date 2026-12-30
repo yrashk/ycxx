@@ -339,7 +339,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                           !body_enumerators, va_list_parameter, lookup_enum_integer};
   };
   const auto expression_error = [](IntExpressionError error) {
-    if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token, error.callee};
+    if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token, error.callee_token};
     return IntReturnBodyError{error.token, error.problem, {}, error.prior_token};
   };
   // The parameter names share the outer block. Each inner block records only
@@ -1297,18 +1297,25 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return success(std::pair{builder.add(ast::DeclStmt{builder.list(vars)}, pos - at), pos});
   };
 
-  const auto expression_end = [&](u32 semicolon_at) {
-    while (kind(semicolon_at) != semi && kind(semicolon_at) != r_brace && kind(semicolon_at) != eof) ++semicolon_at;
-    return semicolon_at;
+  const auto expression_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
+    // A compound literal is a valid C operand (N3096 §6.5.2.5).
+    // Until supported, diagnose its opening brace instead of treating
+    // its closing brace as the end of the surrounding statement block.
+    while (kind(at) != semi) {
+      if (kind(at) == l_brace)
+        return std::unexpected(IntReturnBodyError{begin + at, unsupported_statement,
+                                                 "braced operand in C expression is not supported"});
+      if (kind(at) == r_brace || kind(at) == eof) return failure(expected_semicolon, at);
+      ++at;
+    }
+    return at;
   };
   const auto return_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
     // A void return cannot carry even a void expression (N3096 §6.8.6.4/1).
     if (returns_void && kind(at + 1) != semi) return failure(value_in_void_return, at + 1);
     if (!returns_void && kind(at + 1) == semi)
       return failure(returns_record_pointer ? missing_record_pointer_return_value : missing_return_value, at + 1);
-    const auto end_at = expression_end(at + 1);
-    if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
-    return success(end_at);
+    return expression_end(at + 1);
   };
   std::vector<RecordStore> written_record_pointers;
   u32 last_named_label = 0;
@@ -1581,14 +1588,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     if (!label && expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
-      if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);
+      if (!semicolon) return std::unexpected(semicolon.error());
       std::optional<RecordStoreContext> store;
       if (int_body) {
         store.emplace(&written_record_pointers, lookup_tag, nesting == 1 ? at : 0u);
         // Exclude loop back edges and switch dispatch from the straight-line proof.
         if (!enclosing) store->assigned.emplace(assigned_slot);
       }
-      return operation_statement(at, semicolon, store);
+      return operation_statement(at, *semicolon, store);
     }
     if (token == kw_return) {
       const auto semicolon = return_end(at);
