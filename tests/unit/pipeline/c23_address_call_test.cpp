@@ -4060,15 +4060,20 @@ void record_slot_copies() {
            std::ranges::count(generated.body->nodes, ir::Op::copy, &ir::Node::op) == 1;
   };
   check(s.get<pl::Tu>({tu}).object && initializes(), "initialize a local from one const array member element");
-  // A short array still falls outside the supported element types.
+  // #4682. A single index selects a scalar from the short array.
   const std::string scalar = "struct Shelf { short nums[3]; }; "
                              "int f(struct Shelf *q, int i, int v) { q->nums[i] = v; return v; }";
   source(s, file, scalar);
+  check(s.get<pl::Tu>({tu}).object.has_value(), "assignment converts the int to the selected short element type");
+  const std::string matrix = "struct Shelf { short nums[3][2]; }; "
+                             "int f(struct Shelf *q, int i, int v) { q->nums[i][0] = v; return v; }";
+  source(s, file, matrix);
   const auto& rejected = s.get<pl::TuFront>(tu);
   check(rejected.has_errors() && !s.get<pl::Tu>({tu}).object && !rejected.messages.empty() &&
-        rejected.messages.front().offset == scalar.rfind("nums") &&
-        rejected.messages.front().text == "C indexed member access currently requires a fixed array of structures or int",
-        "unsupported scalar array store identifies the selected member");
+        rejected.messages.front().offset == matrix.rfind("nums") &&
+        rejected.messages.front().text ==
+            "C indexed member access currently requires a fixed array of structures or supported integers",
+        "a matrix store remains unsupported at the selected member");
   for (const auto& params : {"const struct Shelf *q", "volatile struct Shelf *q"}) {
     const auto text = initial + std::format("int f({}) {{ struct Item v = {{7}}; q->slots[0] = v; return 0; }}", params);
     source(s, file, text);
@@ -4141,6 +4146,142 @@ void int_array_member_stores() {
            "struct Shelf { int nums[3]; }; int put(volatile struct Shelf *p) { p->nums[1] = 7; return 0; }",
            "struct Shelf { volatile int nums[3]; }; int put(struct Shelf *p) { p->nums[1] = 7; return 0; }"}) {
     pl::Session s;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && !s.get<pl::Tu>({tu}).object, text);
+  }
+}
+
+// #4682. N3096 §§6.3.1.3, 6.5.2.1, 6.5.2.3 and 6.5.16.
+// Changing the element width also changes the computation type for +=.
+void integer_array_member_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/array-store/use.c";
+  constexpr auto header = "/array-store/packet.h";
+  const std::string root = "#include \"packet.h\"\n"
+      "int put(struct Packet *p, int i, int v) { p->bytes[i++] = v & 511; return i; }\n"
+      "int add(struct Packet *p, int i, int v) { p->bytes[i++] += v; return i; }\n";
+  const std::string narrow = "struct Packet { int before; unsigned char bytes[5]; int after; };\n";
+  const std::string wide = "struct Packet { int before[4]; unsigned long bytes[5]; int after; };\n";
+  const std::string frozen = "struct Packet { int before; const unsigned char bytes[5]; int after; };\n";
+  const auto inspect = [](pl::Session& s, bool byte, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto element = ast::builtin(in, byte ? ast::Builtin::unsigned_char : ast::Builtin::unsigned_long);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!cpp) {
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+          return false;
+        const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+        if (store.op != (i ? ast::AssignOp::add : ast::AssignOp::assign) || store.info.type != element ||
+            store.info.category != ast::ValueCategory::prvalue || store.computation != (i && byte ? integer : element) ||
+            !tree.is<ast::Unary>(store.lhs.id)) return false;
+        const auto slot = tree.get<ast::Unary>(store.lhs.id);
+        if (slot.op != ast::UnaryOp::deref || slot.info.type != element ||
+            slot.info.category != ast::ValueCategory::lvalue || !tree.is<ast::Binary>(slot.operand.id)) return false;
+        const auto add = tree.get<ast::Binary>(slot.operand.id);
+        if (add.op != ast::BinaryOp::add || !tree.is<ast::Unary>(add.rhs.id) ||
+            tree.get<ast::Unary>(add.rhs.id).op != ast::UnaryOp::post_inc) return false;
+        if (!i) {
+          if (!tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+          const auto cast = tree.get<ast::ImplicitConversion>(store.rhs.id);
+          if (cast.conversion != ast::ConversionKind::integral || cast.info.type != element ||
+              !tree.is<ast::Binary>(cast.operand.id) || tree.get<ast::Binary>(cast.operand.id).info.type != integer)
+            return false;
+        }
+      }
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      if (std::ranges::count(graph.nodes, ir::Op::ptr_add, &ir::Node::op) != 1 ||
+          std::ranges::count(graph.nodes, ir::Op::add, &ir::Node::op) != 1 + i) return false;
+      unsigned reads = 0, writes = 0;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(n).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto args = graph.operands_of(n);
+        const auto addr = graph.value(args[1]);
+        if (addr.param || graph.node(ir::NodeId(addr.def)).op != ir::Op::ptr_add) continue;
+        if (op == ir::Op::load) {
+          if (graph.value(graph.results_of(n).back()).type != ir::Ty::of(element)) return false;
+          ++reads;
+        } else {
+          if (reads != i || graph.value(args.back()).type != ir::Ty::of(element)) return false;
+          ++writes;
+        }
+      }
+      if (reads != i || writes != 1) return false;
+      if (!byte) continue;
+      const auto& lowered = s.get<pl::Lower>(key);
+      if (!lowered.body) return false;
+      const auto& body = lowered.body->f;
+      unsigned bytes = 0;
+      for (ast::u32 n = 0; n < body.nodes.size(); ++n) {
+        if (body.nodes[n].op != l2::Op::store) continue;
+        const auto value = body.operands_of(ir::NodeId(n)).back();
+        if (body.type(value) != l2::Type::i8) continue;
+        if (body.value(value).param) return false;
+        const auto cast = ir::NodeId(body.value(value).def);
+        if (body.node(cast).op != l2::Op::trunc || body.type(body.operands_of(cast).front()) != l2::Type::i32)
+          return false;
+        ++bytes;
+      }
+      if (bytes != 1) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&narrow, &wide, &frozen, &wide, &narrow}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &frozen)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find('='), "const byte destination at the assignment operator");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout == &narrow, false),
+                  "one index update, one correctly sized store and an element read only for +=");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "width, layout, qualification and repair match cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/array-store/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), narrow);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, true, true), "C++ writes the same byte after narrowing");
+    }
+  }
+  pl::Session s;
+  source(s, file, narrow + "int f(int i) { struct Packet a = {}; a.bytes[i] = 511; return a.bytes[i]; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "dot assignment narrows the value before the next byte read");
+  for (const auto text : {
+           "struct P { unsigned char b[2]; }; int f(const struct P *p) { p->b[0] += 1; return 0; }",
+           "struct P { volatile unsigned char b[2]; }; int f(struct P *p) { p->b[0] = 1; return 0; }",
+           "struct P { unsigned long b[2]; }; int f(volatile struct P *p) { p->b[0] += 1; return 0; }"}) {
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
     check(front.has_errors() && !front.messages.empty() && !s.get<pl::Tu>({tu}).object, text);
@@ -10525,6 +10666,7 @@ int main(int argc, char** argv) {
     indexed_record_copy(true);
     record_slot_copies();
     int_array_member_stores();
+    integer_array_member_stores();
     integer_array_member_reads();
     record_copy_initializers();
     named_record_assignments();
