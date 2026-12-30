@@ -125,7 +125,7 @@ static std::expected<ast::ConstId, IntReturnBodyError> integer_prefix(
 std::expected<ArrayDesignator, IntReturnBodyError> array_designator(
     ast::Interners& in, const ast::Target& target, const pp::Region& region, ast::ItemId item,
     ast::u32& pos, ast::u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext& scope,
-    ast::u64 count, ast::u64 limit, bool rows, IntReturnBodyProblem too_large) {
+    ast::u64 count, ast::u64 limit, lex::Tk continuation, IntReturnBodyProblem too_large) {
   using enum IntReturnBodyProblem;
   const auto at = ++pos;
   const auto index = integer_prefix(in, target, region, item, pos, end, resolve, scope,
@@ -140,7 +140,7 @@ std::expected<ArrayDesignator, IntReturnBodyError> array_designator(
   if (bits.hi || bits.lo >= limit || bits.lo >= std::numeric_limits<ast::u32>::max())
     return std::unexpected(IntReturnBodyError{at, too_large});
   ++pos;
-  if (rows && pos < end && region.tokens[pos].kind == lex::Tk::l_square)
+  if (continuation != lex::Tk::eof && pos < end && region.tokens[pos].kind == continuation)
     return ArrayDesignator{ast::u32(bits.lo), true};
   if (pos >= end || region.tokens[pos].kind != lex::Tk::equal)
     return std::unexpected(IntReturnBodyError{pos, expected_array_designator_equal});
@@ -740,7 +740,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           const auto limit = is_static ? ast::max_array_bytes(target, statics->compatibility) / bytes
                                        : remaining_elements;
           const auto selected = array_designator(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
-              call_context(), count, limit, rows, is_static ? dense_static_array_initializer_too_large
+              call_context(), count, limit, rows ? l_square : eof, is_static ? dense_static_array_initializer_too_large
                                                        : unsupported_local_declarator);
           if (!selected) return std::unexpected(selected.error());
           pos = absolute - begin;

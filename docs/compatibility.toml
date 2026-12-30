@@ -5661,3 +5661,17 @@ gcc_observed = "On Apple arm64, Homebrew GCC 16.2.0 linked with Clang 23.1.5 fai
 clang_observed = "The corresponding Clang 23.1.5 caller and callee passed on Apple arm64. Clang 23.1.6 targeting Apple arm64 used offsets 8, 16, 24 and 40 after the ninth int in the independent layout probe."
 limits = "The mixed result alone does not establish which offset GCC uses. Track independent measurements and any required ABI selection under #4656. Only the four GCC and Clang mixed stack cases have an expected failure on Darwin arm64."
 evidence = ["tests/own/c23/declarations/array-record-parameters/packed-caller.run.c", "tests/own/c23/declarations/array-record-parameters/packed-check.run.c", "tests/own/c23/declarations/array-record-parameters/packed-caller-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-check-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-local.run.c", "tests/own/c23/declarations/array-record-parameters/packed-local-control.run.cpp"]
+
+[[divergence]]
+id = "c23-overridden-static-record-element"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "N3096 §6.7.10 and N3220 §6.7.11/5, #4686"
+probe = "Initialize a file-scope structure array element from a mutable int object and replace that element with {} in the same list. Compile with -std=c23 -pedantic-errors at -O0 and -O2."
+spec = "Check the constant-expression constraint on every initializer, including the replaced clause."
+gcc = "Reject the earlier nonconstant initializer."
+clang = "YCXX checks the earlier clause. Matching Clang requires separating static expression validation from evaluation of the surviving clauses."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux rejects the mutable object read at both optimization levels."
+clang_observed = "Clang 23.1.6 on x86-64 Linux emits the object at both levels. An overridden incompatible pointer is still rejected."
+limits = "Fixed arrays of non-union structures in a file-scope structure. The observed disagreement concerns the constant-expression constraint only. Track Clang compatibility under #3421."
+evidence = ["tests/own/c23/initialization/nested-static-members/overridden-value.reject.c", "tests/own/c23/initialization/nested-static-members/overridden-pointer.reject.c", "https://github.com/yrashk/ycxx/issues/4686"]

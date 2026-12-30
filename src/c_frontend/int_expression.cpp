@@ -1188,7 +1188,7 @@ private:
     return array_decay(object, type);
   }
 
-  enum class PrimaryUse { ordinary, designate_slot, indexed_receiver };
+  enum class PrimaryUse { ordinary, designate_slot, field_receiver };
 
   Expression primary(u32& depth, PrimaryUse use = PrimaryUse::ordinary) {
     using enum IntExpressionProblem;
@@ -1337,8 +1337,8 @@ private:
           if (ast::is_array(in_, object->info.type))
             return array_identifier(builder_.add(*object, 1), object->info.type);
           // A file-scope record can supply the same dot designator as a
-          // local. Its indexed member, not the record, will undergo decay.
-          const bool receiver = use == PrimaryUse::indexed_receiver && pos_ + 1 < end_ &&
+          // local. Convert only the selected member, including array decay.
+          const bool receiver = use == PrimaryUse::field_receiver && pos_ + 1 < end_ &&
                                 region_.tokens[pos_ + 1].kind == Tk::period &&
                                 in_.types.is<ast::TClass>(in_.canonical(object->info.type));
           if (!receiver && !admitted_scalar_object(in_, object->info.type))
@@ -1526,7 +1526,8 @@ private:
     return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
   }
 
-  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update, indexed_member, indexed_read };
+  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update,
+                        indexed_member, indexed_read, indirect_store };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
@@ -1597,7 +1598,13 @@ private:
     // element of a field lvalue. Never treat an array as a callee.
     const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::indexed_member) &&
                        kind() != Tk::l_paren && ast::is_array(in_, type);
-    if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
+    // N3096 §§6.3.2.1, 6.5.3.2. Read the pointer, not the structure.
+    // The ordinary dereference retains pointee const for the store check.
+    if (use == FieldUse::indirect_store) {
+      if (kind() != Tk::equal || member->field.bit_width || sema::Types::is_volatile(type) ||
+          !ast::is_pointer(in_, type) || !admitted_integer_object(in_, ast::pointee_of(in_, type)))
+        return reject(unsupported_indirect_store_member);
+    } else if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
       if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none)
@@ -1633,7 +1640,10 @@ private:
       const bool negated = negated_name_ == begin && kind() != Tk::l_paren &&
                            ast::is_pointer(in_, type) && !callback_pointer(type);
       if (negated && sema::Types::is_volatile(type)) return reject(volatile_negated_pointer_member);
-      const bool link = kind() != Tk::l_paren && (negated || record_pointer(in_, type));
+      // N3096 §6.5.9. Defer object pointer equality and null conversion
+      // to the binary expression, just as for a named pointer.
+      const bool compared = use == FieldUse::comparison && ast::is_pointer(in_, type);
+      const bool link = kind() != Tk::l_paren && (negated || compared || record_pointer(in_, type));
       if (sema::Types::is_volatile(type) || (!link && !callback_pointer(type)))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_callback_member_type);
     } else if (use == FieldUse::link || use == FieldUse::link_value) {
@@ -1698,7 +1708,8 @@ private:
   Expression field_path(u32& depth, FieldUse use, u32 receiver_offset = 0) {
     const auto begin = pos_;
     const auto saved = std::exchange(record_operand_site_, begin + receiver_offset);
-    auto value = primary(depth, use == FieldUse::indexed_read ? PrimaryUse::indexed_receiver : PrimaryUse::ordinary);
+    const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar || use == FieldUse::comparison;
+    auto value = primary(depth, read ? PrimaryUse::field_receiver : PrimaryUse::ordinary);
     record_operand_site_ = saved;
     if (!value && use == FieldUse::link_value) return value;
     if (!value) return failure_at(begin, member_base_problem(use));
@@ -1815,6 +1826,8 @@ private:
         // element lvalue, without loading the record or replaying the index.
         if (record) {
           if (kind() != Tk::period) return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+          if (begin && discarded_root_ == begin - 1 && region_.tokens[begin - 1].kind == Tk::star)
+            return field_member(*left, begin, depth, FieldUse::indirect_store);
           const auto use = comparison_site_ == begin ? FieldUse::comparison : FieldUse::scalar;
           auto field = field_suffix(left, begin, depth, use);
           if (field && field->array_type) return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
