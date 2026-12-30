@@ -1688,7 +1688,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
     const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
                                           storage, definition, nothrow, gnu_purity, asm_label},
-                                         LookupPrototypeEnumInteger{enum_integer}, va_list_parameter, AdmitsRecordParameter{admits_record});
+                                         LookupEnumInteger{enum_integer}, va_list_parameter, AdmitsRecordParameter{admits_record});
     if (!group) {
       const auto& error = group.error();
       const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
@@ -1792,7 +1792,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              remaining_table_bytes, source_item, warn, declare_extern},
                                           LookupStructMember{complete_struct, lookup_member}, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalStruct{local_struct, nested_record},
-                                          enum_integer(function.ret));
+                                          LookupEnumInteger{enum_integer});
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
             problem && *problem == IntReturnBodyProblem::unknown_local_struct_tag) {

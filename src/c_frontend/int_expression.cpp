@@ -1217,7 +1217,14 @@ private:
         ++pos_;
         const auto type = calls_ && !calls_->locals.empty() ? calls_->locals[*index].type
                                                             : ast::builtin(in_, ast::Builtin::int_);
-        return int_local_designator(builder_, type, *index);
+        const auto local = int_local_designator(builder_, type, *index);
+        if (!in_.types.is<ast::TEnum>(type)) return local;
+        // N3096 §§6.3.1.1, 6.3.2.1. Like an enum field, read the
+        // nominal object before converting to its compatible integer.
+        if (calls_->lookup_enum_integer)
+          if (const auto integer = (*calls_->lookup_enum_integer)(ast::without_cv(type)))
+            return integer_object_value(local, integer);
+        return failure_at(pos_ - 1, unsupported_identifier_operand);
       }
       case Tk::int_lit: {
         const auto& literal = region_.literal(region_.tokens[pos_]);
@@ -1516,12 +1523,12 @@ private:
     // int or unsigned int. Read the nominal type before converting.
     // Unevaluated arithmetic needs the same promoted operand type.
     if (!scalar || (unevaluated_ && !member->enum_integer)) return field;
-    return integer_member_value(field, member->enum_integer);
+    return integer_object_value(field, member->enum_integer);
   }
 
-  IntExpression integer_member_value(IntExpression field, std::optional<ast::QualType> underlying = {}) {
-    const auto type = underlying.value_or(ast::without_cv(field.type));
-    return {convert_int_expression(builder_, field, type), type};
+  IntExpression integer_object_value(IntExpression object, std::optional<ast::QualType> underlying = {}) {
+    const auto type = underlying.value_or(ast::without_cv(object.type));
+    return {convert_int_expression(builder_, object, type), type};
   }
 
   // N3096 §§6.3.2.1/2, 6.5.2.3/4. Each arrow reads its receiver
@@ -1663,7 +1670,7 @@ private:
           continue;
         }
         if (unevaluated_) return left;
-        return integer_member_value(*left);
+        return integer_object_value(*left);
       }
       // N3096 §§6.5.2.1, 6.5.16.1–2. Pass the subscript lvalue to
       // ScalarAssign so a compound operation evaluates its index once.

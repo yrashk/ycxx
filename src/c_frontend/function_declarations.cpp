@@ -26,7 +26,7 @@ bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_vo
 enum class PrototypeUse { declaration, definition, callback, callback_declaration };
 
 bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse use,
-                         std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt,
+                         std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt,
                          std::set<ast::QualType>* checked_callbacks = nullptr,
                          std::optional<ast::QualType> va_list_parameter = std::nullopt,
                          std::optional<AdmitsRecordParameter> admits_record = std::nullopt) {
@@ -109,7 +109,7 @@ ast::Linkage file_scope_linkage(ast::DeclKind kind, ast::Storage storage, ast::L
 }
 
 std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunctions::declare(
-    const FunctionDeclaration& declaration, std::optional<LookupPrototypeEnumInteger> lookup_enum_integer,
+    const FunctionDeclaration& declaration, std::optional<LookupEnumInteger> lookup_enum_integer,
     std::optional<ast::QualType> va_list_parameter, std::optional<AdmitsRecordParameter> admits_record) {
   using enum FunctionDeclarationProblem;
   auto failure = [&](FunctionDeclarationProblem problem, std::optional<PrototypeSite> previous = std::nullopt) {
