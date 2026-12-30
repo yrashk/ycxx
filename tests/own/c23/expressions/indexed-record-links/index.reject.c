@@ -4,6 +4,6 @@ int bad(int *index) {
     struct Chain chain = {};
     return chain.entries[index].next == 0;
 }
-//! error[ycxx]@5:26
+//! error[ycxx]@5:25
 //! error[gcc]@5:25
 //! error[clang]@5:25

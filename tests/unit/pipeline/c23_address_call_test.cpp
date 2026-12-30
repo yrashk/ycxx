@@ -3943,7 +3943,7 @@ void indexed_record_link_equality() {
       "int fresh(int i) { struct List local = {}; return local.items[i++].next == 0; }\n";
   const std::string initial = "struct Entry { struct Entry *next; int key; };\n"
                               "struct List { struct Entry items[2]; int count; };\n";
-  const std::string moved = "struct Entry { int keys[3]; struct Entry *next; };\n"
+  const std::string moved = "struct Entry { int a; int b; int key; struct Entry *next; };\n"
                             "struct List { int count; struct Entry items[2]; };\n";
   const auto missing = std::string(moved).replace(moved.find("next"), 4, "prev");
   const auto inspect = [&](pl::Session& s, const std::string& layout) {
@@ -3964,7 +3964,7 @@ void indexed_record_link_equality() {
         const auto address = graph.value(graph.operands_of(n)[1]);
         if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::ptr_member) continue;
         const auto path = graph.imms_of(ir::NodeId(address.def));
-        if (path.size() != 3 || path[2] != ir::encode({ir::Step::field, layout == moved ? 1u : 0u})) return false;
+        if (path.size() != 3 || path[2] != ir::encode({ir::Step::field, layout == moved ? 3u : 0u})) return false;
         ++links;
       }
       if (links != 1) return false;
@@ -4005,7 +4005,7 @@ void indexed_record_link_equality() {
   }
   pl::Session s;
   const auto unstable = std::string(moved).insert(moved.find("next"), "volatile ");
-  const auto text = unstable + "static struct List saved; int f(void) { return saved.items[0].next != 0; }";
+  const auto text = unstable + "int f(struct List *saved) { return saved->items[0].next != 0; }";
   source(s, file, text);
   const auto& front = s.get<pl::TuFront>(tu);
   check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
