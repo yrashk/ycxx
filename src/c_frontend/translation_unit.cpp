@@ -1829,8 +1829,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             return failure(sema.error().token, conflicting_tag_kind, prior);
         }
         auto previous = sema.error().prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
-        if (!previous && sema.error().callee) {
-          if (const auto prior = functions.lookup(*sema.error().callee)) previous = prior->first.at;
+        if (!previous && sema.error().callee_token) {
+          if (const auto prior = functions.lookup(name_at(*sema.error().callee_token))) previous = prior->first.at;
         }
         return failure(sema.error().token, sema.error(), previous);
       }

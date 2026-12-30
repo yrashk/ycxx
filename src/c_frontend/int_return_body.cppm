@@ -130,7 +130,7 @@ struct IntReturnBodyError {
   std::variant<IntReturnBodyProblem, IntExpressionProblem, DirectIntCallProblem> problem;
   std::string detail{};
   std::optional<ast::u32> prior_token = std::nullopt;
-  std::optional<ast::NameId> callee = std::nullopt;
+  std::optional<ast::u32> callee_token = std::nullopt;
 };
 
 // Charge two dense handle sequences and any target bytes not already
