@@ -905,8 +905,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           if (kind(token) == plus || kind(token) == minus) ++token;
           const bool literal = kind(token) == int_lit;
           const bool single = token == range->begin;
-          const bool named = single && kind(token) == identifier &&
-              (callback || (!pointer && !hidden(name_at(token))));
+          // N3096 §§6.2.1, 6.3.2.1, 6.7.10. A nonvolatile integer
+          // read has no side effects. Let automatic_initializer handle
+          // the actual read, self-reference check and assignment conversion.
+          const auto named_clause = [&](ast::NameId operand) {
+            if (callback) return true;
+            if (pointer) return false;
+            if (const auto index = find_local(operand))
+              return operand == name || admitted_integer_object(in, locals[*index].type);
+            return !hidden(operand);
+          };
+          const bool named = single && kind(token) == identifier && named_clause(name_at(token));
           if (token + 1 != range->end ||
               !(literal || named || (single && pointer && kind(token) == kw_nullptr)))
             return failure(unsupported_local_initializer, pos);
