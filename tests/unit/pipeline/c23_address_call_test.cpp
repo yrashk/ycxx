@@ -6443,12 +6443,20 @@ void chained_member_stores() {
     for (auto marker : {ir::Op::useq__begin, ir::Op::useq__next, ir::Op::useq__end})
       if (std::ranges::count(body.nodes, marker, &ir::Node::op) != 1) return false;
     const auto end = boundary(ir::Op::useq__end);
-    // The outer operand evaluations are unsequenced. Both finish before the outer store.
-    const auto outer_address = body.value(body.operands_of(*stores[0])[1]).def;
-    const auto inner_address = body.value(body.operands_of(*stores[1])[1]).def;
-    return begin < outer_address && outer_address < next && next < inner_address &&
-           inner_address < std::to_underlying(*stores[1]) && std::to_underlying(*stores[1]) < end &&
-           end < std::to_underlying(*stores[0]);
+    // Canonical IR may place a pure ptr_member next to its consuming
+    // store. The receiver loads carry the two operands' sequencing.
+    std::array<ir::NodeId, 2> loads;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto address = ir::NodeId(body.value(body.operands_of(*stores[i])[1]).def);
+      const auto base = body.operands_of(address);
+      if (base.size() != 1 || body.value(base.front()).param) return false;
+      loads[i] = ir::NodeId(body.value(base.front()).def);
+      if (body.node(loads[i]).op != ir::Op::load) return false;
+    }
+    return body.operands_of(loads[0])[1] == body.operands_of(loads[1])[1] &&
+           begin < std::to_underlying(loads[0]) && std::to_underlying(loads[0]) < next &&
+           next < std::to_underlying(loads[1]) && loads[1] < *stores[1] &&
+           std::to_underlying(*stores[1]) < end && end < std::to_underlying(*stores[0]);
   };
 
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
