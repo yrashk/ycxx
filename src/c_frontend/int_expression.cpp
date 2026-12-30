@@ -1857,8 +1857,10 @@ private:
           // already decayed. Its element pointer goes through the usual
           // assignment checks, including qualification and compatibility.
           if (row_assignment_site_ == begin && pos_ == end_) return left;
-          // A grouped row could otherwise bypass the member store checks.
-          if (kind() != Tk::l_square)
+          // N3096 §§6.3.2.1, 6.5.3.4. sizeof recovers the full row
+          // type through grouping. Still check any further postfix operators.
+          // Evaluated grouped rows must not bypass the member store checks.
+          if (!unevaluated_ && kind() != Tk::l_square)
             return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
           continue;
         }

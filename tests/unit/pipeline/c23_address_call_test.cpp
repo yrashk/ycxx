@@ -5061,6 +5061,131 @@ void integer_matrix_row_assignment() {
   }
 }
 
+// #4697. N3096 §§6.3.2.1, 6.5.2.1–3 and 6.5.3.4.
+void matrix_row_size_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/row-size/grid.h";
+  const std::string initial = "struct Grid { short rows[2][3]; };\n";
+  const std::string taller = "struct Grid { short rows[5][3]; };\n";
+  const std::string wider = "struct Grid { short rows[5][7]; };\n";
+  const std::string sink = "void consume(void *, unsigned long);\n";
+  const auto program = [](std::string_view row) {
+    return std::format("#include \"grid.h\"\nint measure(struct Grid *r, void *out, int i) {{ "
+                       "consume(out, sizeof({})); return i; }}", row);
+  };
+  const auto plain = program("r->rows[0]");
+  const auto grouped = program("((r->rows[i++]))");
+  const std::string assigned =
+      "#include \"grid.h\"\nvoid send(struct Grid *r) { short *p; p = r->rows[0]; consume(p, sizeof(r->rows[0])); }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& text,
+                           unsigned bytes, bool converted) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto consumer = std::ranges::find(unit.entities, std::string_view("consume"), &pl::Entity::name);
+    if (unit.functions.size() != 1 || consumer == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts[0].id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts[0].id).expr;
+    if (!tree.is<ast::Call>(expr.id)) return false;
+    const auto call = tree.get<ast::Call>(expr.id);
+    const auto args = tree.children(call.args);
+    if (call.function != consumer->id || args.size() != 2) return false;
+    const auto size_type = ast::builtin(in, target.size_type);
+    const auto formal = converted ? ast::builtin(in, ast::Builtin::int_) : size_type;
+    auto operand = args[1].id;
+    if (converted) {
+      if (!tree.is<ast::ImplicitConversion>(operand)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(operand);
+      if (cast.conversion != ast::ConversionKind::integral || cast.info.type != formal) return false;
+      operand = cast.operand.id;
+    }
+    if (!tree.is<ast::Literal>(operand)) return false;
+    const auto size = tree.get<ast::Literal>(operand);
+    const auto base = fn.body_offset + stmts[0].at + expr.at + args[1].at;
+    if (size.info.type != size_type || size.value != ast::int_value(in, target, size_type, bytes) ||
+        s.byte_offset(tu, {fn.item, base}) != text.find("sizeof") ||
+        s.byte_offset(tu, {fn.item, base + tree.width(args[1].id) - 1}) != text.find("); return") - 1)
+      return false;
+
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    // Only out and the returned i are read. Neither the receiver nor the index is evaluated.
+    if (count(ir::Op::call) != 1 || count(ir::Op::load) != 2 || count(ir::Op::add) ||
+        count(ir::Op::ptr_member) || count(ir::Op::ptr_add) || count(ir::Op::useq__begin)) return false;
+    const auto node = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+    const auto inputs = graph.operands_of(node);
+    if (inputs.size() != 3 || graph.value(inputs[2]).param ||
+        graph.value(inputs[2]).type != ir::Ty::of(formal)) return false;
+    auto definition = ir::NodeId(graph.value(inputs[2]).def);
+    if (converted) {
+      const auto source = graph.operands_of(definition);
+      if (graph.node(definition).op != ir::Op::iconv || source.size() != 1 ||
+          graph.value(source.front()).type != ir::Ty::of(size_type) || graph.value(source.front()).param) return false;
+      definition = ir::NodeId(graph.value(source.front()).def);
+    }
+    const auto imms = graph.imms_of(definition);
+    return graph.node(definition).op == ir::Op::const_ && imms.size() == 1 &&
+        static_cast<ast::ConstId>(imms.front()) == size.value;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = profile;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      const auto install = [&](pl::Session& s, const std::string& text, const std::string& declarations) {
+        s.db().set<pp::FileContent>(pp::path_id(header), declarations);
+        s.set_source(tu, "/row-size/use.c", text, "use.o", {}, config);
+      };
+      pl::Session warm;
+      install(warm, assigned, initial + sink);
+      check(object(warm).has_value(), "a row decays in the pointer assignment and keeps its bound under sizeof");
+      const auto verify = [&](const std::string& text, const std::string& layout, unsigned bytes,
+                              bool converted = false) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          install(*s, text, layout + (converted ? "void consume(void *, int);\n" : sink));
+          check(object(*s) && inspect(*s, *target, text, bytes, converted), text);
+        }
+        check(object(warm) == object(cold), "the edited row size agrees with a fresh compilation");
+      };
+      verify(plain, initial, 6);
+      verify(grouped, initial, 6);
+      const auto before = object(warm);
+      verify(grouped, taller, 6);
+      verify(grouped, wider, 14);
+      check(before && before != object(warm), "changing the inner bound changes the forwarded byte count");
+      verify(grouped, wider, 14, true);
+      const auto reject = [&](const std::string& text, const std::string& layout, std::string_view token) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          install(*s, text, layout + sink);
+          const auto& front = s->get<pl::TuFront>(tu);
+          check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                front.messages.front().offset == text.rfind(token), text);
+        }
+      };
+      reject(grouped, "struct Grid { short other[5][7]; };\n", "rows");
+      reject(program("r->rows[missing]"), initial, "missing");
+      reject(program("r->rows[r]"), initial, "[r]");
+      verify(grouped, initial, 6);
+      check(before && object(warm) == before, "repair restores the original unevaluated row argument");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), initial + sink);
+      cpp.set_source(tu, "/row-size/use.cpp", grouped, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ accepts the grouped row with an unevaluated increment");
+    }
+  }
+}
+
 // #4594. N3096 §§6.2.1, 6.2.4, 6.3.2.1, 6.5.2.1, 6.5.16.1 and 6.7.10.
 // The initializer reads the selected object once. Each declaration starts
 // a distinct lifetime, while only the last copy is an assignment.
@@ -13909,6 +14034,7 @@ int main(int argc, char** argv) {
     indexed_member_addresses();
     integer_array_member_reads();
     integer_matrix_row_assignment();
+    matrix_row_size_arguments();
     record_copy_initializers();
     named_record_assignments();
     integer_record_parameters();
