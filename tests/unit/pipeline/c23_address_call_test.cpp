@@ -6752,6 +6752,291 @@ void callback_pointer_results() {
   }
 }
 
+// #4047. N3096 §§6.3.2.3, 6.5.4 and 6.5.16.1. Adapt 40367c13d
+// to the shared C scalar assignment and wide argument conversions.
+void first_record_pointer_call_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-record-call-store/store.c";
+  constexpr auto header = "/c23-record-call-store/layout.h";
+  const std::string layout =
+      "typedef struct Entry { unsigned char tag; unsigned long serial; unsigned short count; } Entry;\n"
+      "typedef Entry Record;\n"
+      "typedef struct Other { unsigned char tag; unsigned long serial; unsigned short count; } Other;\n"
+      "typedef void *(*Acquire)(void *, unsigned long, unsigned long);\n"
+      "struct Provider { int marker; Acquire allocate; void *context; unsigned long stamp; };\n";
+  auto edited = layout;
+  edited.replace(edited.find("unsigned short count"), std::string_view("unsigned short count").size(),
+                 "unsigned long history[4]");
+  edited.replace(edited.find("Acquire allocate; void *context;"), std::string_view("Acquire allocate; void *context;").size(),
+                 "void *context; Acquire allocate;");
+  constexpr std::string_view callback = "provider->allocate(provider->context, 1, sizeof(Record))";
+  constexpr std::string_view direct = "acquire(provider->context, 1, sizeof(Record))";
+  const auto program = [](std::string_view local, std::string_view statements,
+                          std::string_view parameters = "struct Provider *provider, int change",
+                          std::string_view result = "41") {
+    return std::format("#include \"layout.h\"\nvoid *acquire(void *, unsigned long, unsigned long);\n"
+                       "int store({}) {{ {} {} return {}; }}\n", parameters, local, statements, result);
+  };
+  struct Recipe {
+    std::string text;
+    std::string_view cast;
+    ast::u32 cast_tokens;
+    bool named;
+    bool guarded;
+  };
+  const std::array cases{
+      Recipe{program("Record *pending;", std::format("pending = {};", callback)),
+             "", 0, false, false},
+      Recipe{program("Record *pending;", std::format("if (change) {{ provider->stamp = 71UL; }} pending = (Record *){};",
+                                                     callback)),
+             "(Record *)", 4, false, true},
+      Recipe{program("Record *pending;", std::format("pending = (struct Entry *){};", direct)),
+             "(struct Entry *)", 5, true, false},
+      Recipe{program("Record *pending;", std::format("pending = {};", direct)),
+             "", 0, true, false},
+  };
+  const auto object = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+  const auto put_layout = [&](pl::Session& session, std::string_view records) {
+    session.db().set<pp::FileContent>(pp::path_id(header), std::string(records));
+  };
+
+  const auto inspect = [&](pl::Session& session, const ast::Target& target, const Recipe& sample,
+                           std::string_view records, bool rearranged) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto fn = std::ranges::find(unit.entities, std::string_view("store"), &pl::Entity::name);
+    if (fn == unit.entities.end()) return false;
+    const auto def = std::ranges::find(unit.functions, fn->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (def == unit.functions.end() || !tree.is<ast::Compound>(def->body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(def->body.tree).stmts);
+    if (stmts.size() != (sample.guarded ? 4u : 3u) || !tree.is<ast::DeclStmt>(stmts.front().id) ||
+        !tree.is<ast::ExprStmt>(stmts[stmts.size() - 2].id) || !tree.is<ast::Return>(stmts.back().id) ||
+        (sample.guarded && !tree.is<ast::If>(stmts[1].id))) return false;
+    const auto declarations = tree.children(tree.get<ast::DeclStmt>(stmts.front().id).decls);
+    const auto locals = in.seqs.elements(def->body.locals);
+    if (declarations.size() != 1 || locals.size() != 3 || locals[2].decl != declarations.front().id ||
+        !tree.is<ast::LocalVar>(locals[2].decl) || in.names.spelling(locals[2].name) != "pending" ||
+        !(locals[2].flags & ast::local_flag::indeterminate)) return false;
+    const auto binding = tree.get<ast::LocalVar>(locals[2].decl);
+    const auto pointer = in.canonical(locals[2].type);
+    if (binding.local != 2 || binding.init.id != ast::NodeId::none || !ast::is_pointer(in, pointer) ||
+        ast::cv_of(pointer) != ast::Cv::none) return false;
+    const auto pointee = in.canonical(ast::pointee_of(in, pointer));
+    if (!in.types.is<ast::TClass>(pointee) || ast::cv_of(pointee) != ast::Cv::none) return false;
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto nominal = in.types.get<ast::TClass>(pointee).entity;
+    const auto tag = std::ranges::find_if(front.declared, [&](const auto& declared) {
+      return declared.first == nominal && session.byte_offset(tu, declared.second) == records.find("Entry {");
+    });
+    if (tag == front.declared.end()) return false;
+
+    const auto ast_at = [&](ast::u32 offset) { return session.byte_offset(tu, {def->item, def->body_offset + offset}); };
+    const auto declaration_at = stmts.front().at + declarations.front().at;
+    const auto declared = sample.text.find("Record *pending;");
+    if (ast_at(declaration_at) != declared ||
+        ast_at(declaration_at + tree.width(locals[2].decl) - 1) != sample.text.find(';', declared)) return false;
+    const auto statement = stmts[stmts.size() - 2];
+    const auto expression = tree.get<ast::ExprStmt>(statement.id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expression.id)) return false;
+    const auto discarded = tree.get<ast::ImplicitConversion>(expression.id);
+    if (discarded.conversion != ast::ConversionKind::to_void || discarded.info.type != ast::builtin(in, ast::Builtin::void_) ||
+        discarded.info.category != ast::ValueCategory::prvalue || !tree.is<ast::ScalarAssign>(discarded.operand.id)) return false;
+    const auto assign = tree.get<ast::ScalarAssign>(discarded.operand.id);
+    if (assign.op != ast::AssignOp::assign || assign.info.category != ast::ValueCategory::prvalue ||
+        in.canonical(assign.info.type) != pointer || in.canonical(assign.computation) != pointer ||
+        !tree.is<ast::LocalRef>(assign.lhs.id) || !tree.is<ast::ImplicitConversion>(assign.rhs.id)) return false;
+    const auto destination = tree.get<ast::LocalRef>(assign.lhs.id);
+    const auto convert = tree.get<ast::ImplicitConversion>(assign.rhs.id);
+    if (destination.local != binding.local || destination.info.category != ast::ValueCategory::lvalue ||
+        in.canonical(destination.info.type) != pointer || in.canonical(convert.info.type) != pointer ||
+        convert.conversion != ast::ConversionKind::pointer || convert.info.category != ast::ValueCategory::prvalue ||
+        convert.operand.at != sample.cast_tokens || !tree.is<ast::Call>(convert.operand.id)) return false;
+    const auto call = tree.get<ast::Call>(convert.operand.id);
+    const auto void_pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto int_type = ast::builtin(in, ast::Builtin::int_);
+    const auto ulong = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto acquire = std::ranges::find(unit.entities, std::string_view("acquire"), &pl::Entity::name);
+    const auto args = tree.children(call.args);
+    if (in.canonical(call.info.type) != void_pointer || args.size() != 3 ||
+        (sample.named ? acquire == unit.entities.end() || call.function != acquire->id : call.function != ast::EntityId::none) ||
+        !tree.is<ast::Literal>(args[2].id) || !tree.is<ast::ImplicitConversion>(args[1].id)) return false;
+    const auto size = tree.get<ast::Literal>(args[2].id);
+    const auto count = tree.get<ast::ImplicitConversion>(args[1].id);
+    if (size.info.type != ulong || size.value != ast::int_value(in, target, ulong, rearranged ? 48 : 24) ||
+        count.conversion != ast::ConversionKind::integral || count.info.type != ulong ||
+        !tree.is<ast::Literal>(count.operand.id) || tree.get<ast::Literal>(count.operand.id).info.type != int_type)
+      return false;
+
+    const auto assignment_at = statement.at + expression.at + discarded.operand.at;
+    const auto call_at = assignment_at + assign.rhs.at + convert.operand.at;
+    const auto written_call = sample.text.rfind(sample.named ? "acquire(" : "provider->allocate(");
+    const auto written_size = sample.text.find("sizeof(Record)");
+    if (ast_at(assignment_at + assign.lhs.at) != sample.text.find("pending =") ||
+        ast_at(assignment_at + assign.rhs.at) != (sample.cast.empty() ? written_call : sample.text.find(sample.cast)) ||
+        ast_at(call_at) != written_call || ast_at(call_at + tree.width(convert.operand.id) - 1) != sample.text.rfind(");") ||
+        ast_at(statement.at + tree.width(statement.id) - 1) != sample.text.rfind(");") + 1 ||
+        ast_at(call_at + args[2].at) != written_size || tree.width(args[2].id) != 4 ||
+        ast_at(call_at + args[2].at + 3) != sample.text.find(')', written_size)) return false;
+    const auto context_field = rearranged ? 1u : 2u;
+    const auto callback_field = rearranged ? 2u : 1u;
+    const auto check_member = [&](ast::Child occurrence, std::string_view name, ast::u32 field) {
+      if (!tree.is<ast::ImplicitConversion>(occurrence.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(occurrence.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(read.operand.id))
+        return false;
+      const auto member = tree.get<ast::Member>(read.operand.id);
+      const auto use = sample.text.find(std::format("provider->{}", name)) + std::string_view("provider->").size();
+      const auto resolved = session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+      return member.arrow && member.field == field && member.member != ast::EntityId::none &&
+          ast_at(call_at + occurrence.at + 2) == use && resolved && resolved->path == header &&
+          resolved->offset == records.find(std::format("{};", name));
+    };
+    if (!check_member(args[0], "context", context_field) ||
+        (!sample.named && !check_member(call.callee, "allocate", callback_field))) return false;
+
+    const auto& generated = session.get<pl::FunctionIr>({tu, fn->id});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    const auto op = sample.named ? ir::Op::call : ir::Op::call_ind;
+    if (std::ranges::count(body.nodes, op, &ir::Node::op) != 1 ||
+        std::ranges::count(body.nodes, sample.named ? ir::Op::call_ind : ir::Op::call, &ir::Node::op) != 0)
+      return false;
+    const auto call_position = std::ranges::find(body.nodes, op, &ir::Node::op);
+    const auto before = [&](ir::Op marker) {
+      return std::ranges::find_last(body.nodes.begin(), call_position, marker, &ir::Node::op).begin();
+    };
+    const auto begin = before(ir::Op::useq__begin);
+    const auto next = before(ir::Op::useq__next);
+    const auto end = std::ranges::find(call_position, body.nodes.end(), ir::Op::useq__end, &ir::Node::op);
+    if (!(begin < next && next < call_position && end != body.nodes.end())) return false;
+    const auto call_node = ir::NodeId(static_cast<ast::u32>(call_position - body.nodes.begin()));
+    const auto call_values = body.results_of(call_node);
+    if (call_values.size() != 2 || body.value(call_values.back()).type != ir::Ty::of(void_pointer)) return false;
+    std::optional<ir::ValueId> slot;
+    for (std::uint32_t i = 0; i < body.nodes.size(); ++i) {
+      const auto node = ir::NodeId(i);
+      if (body.node(node).op != ir::Op::alloc) continue;
+      const auto imms = body.imms_of(node);
+      if (imms.empty() || imms.front() != std::to_underlying(pointer)) continue;
+      if (slot || imms.size() < 3 || imms[1] != std::to_underlying(ir::Storage::automatic) ||
+          (imms[2] & 0xffu) != std::to_underlying(ir::Init::indeterminate) || body.results_of(node).size() != 2) return false;
+      slot = body.results_of(node).back();
+    }
+    if (!slot) return false;
+    unsigned store_count = 0;
+    for (std::uint32_t i = 0; i < body.nodes.size(); ++i) {
+      const auto node = ir::NodeId(i);
+      const auto operands = body.operands_of(node);
+      if (std::ranges::find(operands, *slot) == operands.end()) continue;
+      switch (body.node(node).op) {
+        case ir::Op::obj__begin:
+        case ir::Op::obj__end:
+        case ir::Op::dealloc:
+          break;
+        case ir::Op::store: {
+          if (operands.size() != 3 || body.nodes.begin() + i <= end || operands[1] != *slot ||
+              body.value(operands[2]).type != ir::Ty::of(pointer)) return false;
+          const auto cast = ir::NodeId(body.value(operands[2]).def);
+          const auto input = body.operands_of(cast);
+          if (body.node(cast).op != ir::Op::ptr_cast || input.size() != 1 || input.front() != call_values.back())
+            return false;
+          ++store_count;
+          break;
+        }
+        default:
+          return false;
+      }
+    }
+    return store_count == 1;
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = profile;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "first-store.o", {}, config);
+      };
+      pl::Session warm;
+      for (const auto& sample : cases) {
+        put_layout(warm, layout);
+        install(warm, sample.text);
+        const auto initial = object(warm);
+        check(initial && inspect(warm, *target, sample, layout, false),
+              "the discarded first assignment stores one converted call result into the previously indeterminate slot");
+        put_layout(warm, edited);
+        pl::Session cold;
+        put_layout(cold, edited);
+        install(cold, sample.text);
+        const auto moved = object(warm);
+        check(initial && moved && moved != initial && moved == object(cold) &&
+              inspect(warm, *target, sample, edited, true) && inspect(cold, *target, sample, edited, true),
+              "header edits update receiver fields, sizeof and the actual slot store identically cold and resident");
+        put_layout(warm, layout);
+        check(initial && object(warm) == initial && inspect(warm, *target, sample, layout, false),
+              "repair restores the written offsets and original object");
+      }
+
+      const auto reject = [&](const std::string& text, std::string_view at, std::string_view diagnostic) {
+        install(warm, text);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        check(front.has_errors() && front.messages.size() == 1 && !object(warm) &&
+              front.messages.front().offset == text.rfind(at) && front.messages.front().text == diagnostic, text);
+      };
+      const auto reject_at = [&](const std::string& text, std::string_view site) {
+        install(warm, text);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        const auto first = text.rfind(site);
+        check(front.has_errors() && !front.messages.empty() && !object(warm) && first != std::string::npos &&
+              front.messages.front().offset >= first && front.messages.front().offset < first + site.size(), text);
+      };
+      constexpr auto modifiable = "C record pointer first assignment requires a nonvolatile modifiable pointer to a struct";
+      constexpr auto first = "C record pointer first assignment requires an uninitialized automatic local";
+      constexpr auto same = "C record pointer assignment cast requires the same pointer type as the local";
+      const auto set = std::format("pending = {};", callback);
+      for (const auto* decl : {"Record *const pending;", "Record *volatile pending;", "volatile Record *pending;"})
+        reject(program(decl, set), "pending =", modifiable);
+      reject(program("Record *pending;", set + " " + set), "pending =", first);
+      reject(program("Record *pending;", std::format("pending += {};", callback)),
+             "+=", "C record pointer first assignment requires '='");
+      reject(program("Record *pending;", std::format("pending = (Other *){};", callback)), "Other *", same);
+      reject(program("Record *pending;", std::format("pending = (const Record *){};", callback)), "const Record", same);
+      reject(program("Record *pending;", std::format("pending = (Entry *){};", callback),
+                     "struct Provider *provider, int Entry"),
+             "Entry *", "C record pointer assignment cast requires a visible struct pointer type");
+      constexpr auto needs_call = "C record pointer first assignment requires a void pointer call";
+      reject(program("Record *pending;", "pending = nullptr;"), "nullptr", needs_call);
+      for (auto callee : {"acquire", "provider->allocate"}) {
+        const auto call = std::format("{}(provider->context, change++, sizeof(Record))", callee);
+        reject(program("Record *pending;", "pending = " + call + ";"), call, needs_call);
+      }
+      reject_at(program("Record *pending;", "pending = missing->allocate(provider->context, 1, sizeof(Record));"),
+                "missing->allocate");
+      reject_at(program("Record *pending;", set, "struct Provider *provider, int change", "pending->serial"),
+                "pending->serial");
+      reject_at(program("", set, "struct Provider *provider, Record *pending"), "pending =");
+      reject_at(program("Record *pending = nullptr;", set), "pending =");
+      reject_at(program("Record *pending;", "for (" + set + " 0; ) {}"), set);
+      const auto comma = std::format("pending = {}, change = 1;", callback);
+      reject_at(program("Record *pending;", comma), comma);
+
+      auto wrong_result = layout;
+      wrong_result.insert(wrong_result.find("void *(*Acquire)"), "const ");
+      put_layout(warm, wrong_result);
+      reject_at(cases.front().text, "provider->allocate(");
+      put_layout(warm, layout);
+      const auto& repaired = cases.front();
+      install(warm, repaired.text);
+      check(object(warm) && inspect(warm, *target, repaired, layout, false),
+            "repair reinstates the exact declaration and first store after rejected sources and headers");
+    }
+  }
+}
+
 // #4043. N3096 §§6.3.2.1 and 6.5.2.2–3. Adapt 9e0e61957 and
 // 64bcb0d08 to the shared direct and indirect call checks.
 void pointer_member_arguments() {
@@ -9965,6 +10250,7 @@ int main(int argc, char** argv) {
     pointer_member_arguments();
     record_size_call_arguments();
     callback_pointer_results();
+    first_record_pointer_call_stores();
     resident_null();
     resident_null_header();
     address_cancellation();
