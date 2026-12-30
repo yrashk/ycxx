@@ -437,6 +437,8 @@ void enum_call_returning_guards() {
     return records;
   };
   const auto edited = replacing(layout, "ExpectedResponse = -13", "ExpectedResponse = 29");
+  const auto moved = replacing(layout, "Reply fetch_response(Payload);\nResponse fetch_response(int);",
+                                        "Response fetch_response(int);\nReply fetch_response(Payload);");
   const auto unsigned_result = replacing(layout, "ResponseLow = -31, ResponseMatch = -13",
                                                  "ResponseLow = 31, ResponseMatch = 13");
   const auto program = [](std::string_view condition, std::string_view parameters = "int code") {
@@ -455,6 +457,21 @@ void enum_call_returning_guards() {
     const auto& enums = session.get<pl::TuFront>(tu).shapes.enums;
     const auto found = std::ranges::find(enums, in.types.get<ast::TEnum>(result).entity, [](const auto& shape) { return shape.entity; });
     return found == enums.end() ? std::nullopt : std::optional{found->underlying};
+  };
+  const auto navigation_matches = [&](pl::Session& session, std::string_view text, std::string_view records) {
+    const auto definition = [&](std::size_t offset) {
+      return session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(offset)});
+    };
+    const auto points_to = [&](std::size_t use, std::size_t declaration) {
+      const auto location = definition(use);
+      return location && location->path == header && location->offset == declaration;
+    };
+    constexpr std::string_view callee = "fetch_response";
+    const auto use = text.find(callee);
+    const auto first = records.find(callee);
+    return points_to(use, first) && points_to(use + callee.size() - 1, first) &&
+           !definition(use + callee.size()) &&
+           points_to(text.find("ExpectedResponse"), records.find("ExpectedResponse"));
   };
   const auto inspect = [&](pl::Session& session, const ast::Target& target, const std::string& text,
                            std::string_view records, bool eq, int wanted) {
@@ -512,16 +529,7 @@ void enum_call_returning_guards() {
     const auto enumerator = text.find("ExpectedResponse");
     if (at(comparison.lhs.at) != use || at(comparison.lhs.at + formal.front().at) != text.find("code)", use) ||
         at(comparison.lhs.at + tree.width(invocation) - 1) != text.find(')', use) ||
-        at(comparison.rhs.at) != enumerator) return false;
-    const auto definition = [&](std::size_t offset) {
-      return session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(offset)});
-    };
-    const auto declared = definition(use);
-    const auto enumerator_decl = definition(enumerator);
-    if (!declared || declared->path != header ||
-        (declared->offset != records.find("fetch_response") && declared->offset != records.rfind("fetch_response")) ||
-        !enumerator_decl || enumerator_decl->path != header ||
-        enumerator_decl->offset != records.find("ExpectedResponse")) return false;
+        at(comparison.rhs.at) != enumerator || !navigation_matches(session, text, records)) return false;
 
     const auto& generated = session.get<pl::FunctionIr>({tu, entry->id});
     if (!generated.body || !ir::verify(*generated.body)) return false;
@@ -575,6 +583,18 @@ void enum_call_returning_guards() {
         const auto initial = object(warm);
         check(initial && inspect(warm, *target, text, layout, eq, -13),
               "one nominal enum result is promoted once to compare with an independent signed int enumerator");
+        {
+          put_header(warm, moved);
+          pl::Session moved_cold;
+          put_header(moved_cold, moved);
+          install(moved_cold, text);
+          check(moved.find("fetch_response") != layout.find("fetch_response") &&
+                navigation_matches(warm, text, moved) && navigation_matches(moved_cold, text, moved),
+                "reordering compatible header prototypes moves the first call definition in cold and resident queries");
+        }
+        put_header(warm, layout);
+        check(navigation_matches(warm, text, layout),
+              "restoring the header restores navigation to the original first declaration and enumerator");
         put_header(warm, edited);
         pl::Session cold;
         put_header(cold, edited);
@@ -697,6 +717,26 @@ void enum_call_returning_guards() {
   }
 }
 
+// #4069. [temp.over] The integer argument selects the specialization
+// even though an unrelated pointer overload has the same spelling.
+void cpp_specialization_definition() {
+  constexpr auto file = "/c23-enum-call/control.cpp";
+  const std::string text =
+      "int fetch_response(int *);\n"
+      "template<class T> T fetch_response(T value) { return value; }\n"
+      "int probe(int code) { return fetch_response(code); }\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  config.target = &ycxx::ast::x86_64_linux;
+  pl::Session session;
+  session.set_source(tu, file, text, "control.o", {}, config);
+  const auto use = static_cast<ycxx::ast::u32>(text.rfind("fetch_response"));
+  const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), use});
+  check(!session.get<pl::TuFront>(tu).has_errors() && site && site->path == file &&
+        site->offset == text.find("fetch_response(T value)"),
+        "a C++ specialization call resolves to the selected function template");
+}
+
 void write_fixture(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -754,6 +794,7 @@ int main(int argc, char** argv) {
                     "case 0 ? 1 : (2 << 3): n += 3; break; default: ; } return n; }");
     complete_struct_typedef_sizeof();
     enum_call_returning_guards();
+    cpp_specialization_definition();
     resident_cases();
     automatic_storage();
     hosted_main_fallthrough();

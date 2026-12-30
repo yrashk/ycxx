@@ -16,6 +16,7 @@ import ycxx.ir.lower;
 import ycxx.obj;
 import ycxx.pp;
 import ycxx.items;
+import ycxx.lex;
 import ycxx.sema;
 import ycxx.parse;
 import :back;
@@ -4559,26 +4560,39 @@ engine::query_task<std::optional<FileOffset>> DefinitionAt::run(engine::Ctx& cx,
     });
   }
   if (named == EntityId::none) co_return std::nullopt;
-  // A function template's specialization is declared as its template.
-  const sema::World& world = *universe().world_for(*source.config.target);
   auto d = std::ranges::find(front.declared, named, &std::pair<EntityId, ast::Loc>::first);
-  if (d == front.declared.end())
-    if (EntityId templ = world.entities.rec(named).templ; templ != EntityId::none) {
-      named = templ;
+  // C declaration groups already supply the first identifier's exact
+  // token, including for a nominal prototype without a World record.
+  // Only C++ needs the specialization fallback and declarator scan.
+  const bool c = lex::source_language(source.config.standard) == lex::SourceLanguage::c;
+  auto name = region.name(region.tokens[*tok]);
+  if (!c) {
+    const auto& entities = universe().world_for(*source.config.target)->entities;
+    const auto* record = entities.find(named);
+    if (d == front.declared.end() && record && record->templ != EntityId::none) {
+      named = record->templ;
+      record = entities.find(named);
       d = std::ranges::find(front.declared, named, &std::pair<EntityId, ast::Loc>::first);
     }
+    if (!record) co_return std::nullopt;
+    name = in.names.spelling(record->name);
+  }
   if (d == front.declared.end()) co_return std::nullopt;
-  // Where it is first declared: its declarator's token in its item, moved to the declared name
-  // (`*p` and `(*f)()` start before it), then that token's site.
-  const std::string_view name = in.names.spelling(world.entities.rec(named).name);
   for (const items::Item& it : items.items) {
     if (in.items.add<ast::ItemId>(it.id) != d->second.item) continue;
     std::size_t t = std::min<std::size_t>(it.begin + d->second.offset, region.locs.size() - 1);
-    for (std::size_t u = t; u < it.end && u + 1 < region.tokens.size(); ++u)
-      if (region.tokens[u].kind == lex::Tk::identifier && region.name(region.tokens[u]) == name) {
-        t = u;
-        break;
-      }
+    const auto matches = [&](std::size_t u) {
+      return u < it.end && u + 1 < region.tokens.size() && region.tokens[u].kind == lex::Tk::identifier &&
+             region.name(region.tokens[u]) == name;
+    };
+    if (c && !matches(t)) co_return std::nullopt;
+    // A C++ declarator may start before its name, as in *p and (*f)().
+    if (!c)
+      for (std::size_t u = t; u < it.end && u + 1 < region.tokens.size(); ++u)
+        if (matches(u)) {
+          t = u;
+          break;
+        }
     const pp::TokLoc l = region.site(t);
     if (region.files[l.file].starts_with('<')) co_return std::nullopt;
     co_return FileOffset{absolute(region.files[l.file]), l.offset};
