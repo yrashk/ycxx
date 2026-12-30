@@ -945,6 +945,7 @@ private:
             case E::unsupported_comparison_member_type:
             case E::unsupported_callback_member_base:
             case E::unknown_callback_member:
+            case E::volatile_negated_pointer_member:
             case E::unsupported_callback_member_type:
             case E::unsupported_callback_null_cast:
             case E::nonzero_callback_null_cast:
@@ -1599,9 +1600,13 @@ private:
       if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
-      // Negation and indirect calls share member lookup. Only a
-      // callback can precede an argument list.
-      const bool link = kind() != Tk::l_paren && record_pointer(in_, type);
+      // N3096 §§6.3.2.1/2, 6.5.3.3. Logical negation reads the
+      // pointer once, regardless of the pointee's completeness.
+      // Keep call and equality admission separate from the truth test.
+      const bool negated = negated_name_ == begin && kind() != Tk::l_paren &&
+                           ast::is_pointer(in_, type) && !callback_pointer(type);
+      if (negated && sema::Types::is_volatile(type)) return reject(volatile_negated_pointer_member);
+      const bool link = kind() != Tk::l_paren && (negated || record_pointer(in_, type));
       if (sema::Types::is_volatile(type) || (!link && !callback_pointer(type)))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_callback_member_type);
     } else if (use == FieldUse::link || use == FieldUse::link_value) {

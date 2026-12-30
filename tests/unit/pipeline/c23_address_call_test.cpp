@@ -9931,6 +9931,134 @@ void callback_member_calls() {
   }
 }
 
+// #4066. N3096 §§6.3.2.1, 6.5.2.3, 6.5.3.3 and 6.5.14.
+// Adapt f750e6f3b and 216c36d11. The pointer is read, its pointee is not.
+void object_pointer_member_negation() {
+  namespace ast = ycxx::ast;
+  constexpr auto file = "/c23-object-member-truth/guard.c";
+  constexpr auto header = "/c23-object-member-truth/records.h";
+  const std::string records =
+      "struct Pending;\n"
+      "struct Stream { int marker; const volatile struct Pending *const state; };\n";
+  const std::string program =
+      "#include \"records.h\"\n"
+      "int guard(const struct Stream *const stream) { if (!(stream->state)) return 43; return -5; }\n";
+  const auto install = [&](pl::Session& session, const std::string& layout, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), layout);
+    source(session, file, text);
+  };
+  const auto inspect = [&](pl::Session& session) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.functions.size() != 1) return false;
+    const auto& function = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(function.body.tree)) return false;
+    const auto statements = tree.children(tree.get<ast::Compound>(function.body.tree).stmts);
+    if (statements.size() != 2 || !tree.is<ast::If>(statements.front().id)) return false;
+    const auto branch = tree.get<ast::If>(statements.front().id);
+    if (!tree.is<ast::Return>(branch.then_.id) || !tree.is<ast::Return>(statements.back().id)) return false;
+
+    auto expression = branch.condition;
+    const auto boolean = ast::builtin(in, ast::Builtin::bool_);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto convert = [&](ast::ConversionKind kind, ast::QualType type) {
+      if (!tree.is<ast::ImplicitConversion>(expression.id)) return false;
+      const auto node = tree.get<ast::ImplicitConversion>(expression.id);
+      if (node.conversion != kind || node.info.type != type) return false;
+      expression = {node.operand.id, expression.at + node.operand.at};
+      return true;
+    };
+    if (!convert(ast::ConversionKind::boolean, boolean) || !convert(ast::ConversionKind::integral, integer) ||
+        !tree.is<ast::Unary>(expression.id)) return false;
+    const auto bang = expression.at;
+    const auto negate = tree.get<ast::Unary>(expression.id);
+    if (negate.op != ast::UnaryOp::not_ || negate.info.type != boolean) return false;
+    expression = {negate.operand.id, expression.at + negate.operand.at};
+    if (!convert(ast::ConversionKind::boolean, boolean) || !tree.is<ast::ImplicitConversion>(expression.id))
+      return false;
+    const auto read = tree.get<ast::ImplicitConversion>(expression.id);
+    const auto pointer = in.canonical(read.info.type);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || ast::cv_of(pointer) != ast::Cv::none ||
+        !ast::is_pointer(in, pointer) || !tree.is<ast::Paren>(read.operand.id)) return false;
+    const auto pointee = in.canonical(ast::pointee_of(in, pointer));
+    if (!in.types.is<ast::TClass>(pointee) || ast::cv_of(pointee) != ast::Cv::const_volatile)
+      return false;
+
+    const auto group_at = expression.at + read.operand.at;
+    const auto group = tree.get<ast::Paren>(read.operand.id);
+    if (!tree.is<ast::Member>(group.operand.id)) return false;
+    const auto member = tree.get<ast::Member>(group.operand.id);
+    const auto qualified = in.canonical(member.info.type);
+    if (!member.arrow || member.field != 1 || member.info.category != ast::ValueCategory::lvalue ||
+        ast::cv_of(qualified) != ast::Cv::const_ || ast::without_cv(qualified) != pointer ||
+        in.canonical(group.info.type) != qualified || !tree.is<ast::ImplicitConversion>(member.object.id)) return false;
+    const auto object = tree.get<ast::ImplicitConversion>(member.object.id);
+    if (object.conversion != ast::ConversionKind::lvalue_to_rvalue || !ast::is_pointer(in, object.info.type) ||
+        !tree.is<ast::LocalRef>(object.operand.id))
+      return false;
+    const auto receiver = tree.get<ast::LocalRef>(object.operand.id);
+    if (receiver.local != 0 || ast::cv_of(in.canonical(receiver.info.type)) != ast::Cv::const_ ||
+        ast::cv_of(in.canonical(ast::pointee_of(in, object.info.type))) != ast::Cv::const_) return false;
+
+    const auto at = [&](std::uint32_t offset) {
+      return session.byte_offset(tu, {function.item, function.body_offset + statements.front().at + offset});
+    };
+    const auto use = program.find("stream->state");
+    const auto member_at = group_at + group.operand.at;
+    const auto name = static_cast<ast::u32>(use + std::string_view("stream->").size());
+    const auto definition = session.get<pl::DefinitionAt>({tu, pp::path_id(file), name});
+    return at(bang) == program.find('!') && at(group_at) == use - 1 && at(member_at) == use &&
+           at(member_at + 2) == name && definition && definition->path == header &&
+           definition->offset == records.find("state;");
+  };
+  pl::Session warm;
+  install(warm, records, program);
+  const auto initial = object_bytes(warm);
+  check(initial && inspect(warm),
+        "member negation preserves pointee qualification and the field declaration and yields C int");
+  const auto reject = [&](const std::string& layout, const std::string& text, std::string_view name,
+                          std::string_view message, bool declaration) {
+    const auto rejected = [&](pl::Session& session) {
+      install(session, layout, text);
+      const auto& front = session.get<pl::TuFront>(tu);
+      if (!front.has_errors() || front.messages.size() != 1 || object_bytes(session)) return false;
+      const auto& error = front.messages.front();
+      if (error.offset != text.rfind(name) || error.text != message) return false;
+      if (!declaration) return true;
+      const auto at = layout.find("state;");
+      return error.notes.size() == 1 && error.notes.front().source && error.notes.front().source->file == header &&
+             error.notes.front().source->first.line == 2 &&
+             error.notes.front().source->first.column == at - layout.rfind('\n', at);
+    };
+    pl::Session cold;
+    check(rejected(warm) && rejected(cold), text);
+  };
+  auto unstable = records;
+  unstable.insert(unstable.find("state;"), "volatile ");
+  reject(unstable, program, "state", "C pointer member negation currently requires a nonvolatile pointer field", true);
+  auto missing = program;
+  missing.replace(missing.find("state"), 5, "absent");
+  reject(records, missing, "absent", "no such C record member", false);
+  const std::string call =
+      "#include \"records.h\"\n"
+      "int guard(const struct Stream *stream) { return stream->state(0); }";
+  reject(records, call, "state", "C callback access requires a nonvolatile function pointer member", true);
+  install(warm, records, program);
+  pl::Session fresh;
+  install(fresh, records, program);
+  check(initial && object_bytes(warm) == initial && object_bytes(fresh) == initial && inspect(warm) && inspect(fresh),
+        "repair restores the qualified member and original object cold and resident");
+
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  config.target = &ast::x86_64_linux;
+  pl::Session cpp;
+  cpp.db().set<pp::FileContent>(pp::path_id(header), records);
+  cpp.set_source(tu, "/c23-object-member-truth/guard.cpp", program, "guard.o", {}, config);
+  check(object_bytes(cpp).has_value(), "C++ accepts the same grouped pointer test without completing Pending");
+}
+
 // #3886 and #4023. Adapt 32b15dcdb with const-aware inspection from 48c242bb8.
 void callback_member_null_comparisons() {
   namespace ast = ycxx::ast;
@@ -9964,7 +10092,9 @@ void callback_member_null_comparisons() {
       "int clear_missing(StateHandle state) { return state->clear == 0; }\n"
       "int raw_null(StateHandle state) { return state->open == ((void *)0); }\n"
       "int alias_null(StateHandle state) { return (VoidPtr)0 != state->clear; }\n"
-      "int grouped(const StateRecord *state) { if (!((state->open))) return 1; return 0; }\n";
+      "int grouped(const StateRecord *state) { if (!((state->open))) return 1; return 0; }\n"
+      "int no_payload(ConstStateHandle state) { if (!state || !state->payload) return 1; return 0; }\n"
+      "int missing_any(StateHandle state) { if (!state || !state->open || !state->payload) return 1; return 0; }\n";
   // N3096 §§6.5.2.3p4, 6.5.9p4–6 and N3220 §§6.5.3.4p4, 6.5.10p4–6.
   const auto function = [](pl::Session& session, std::string_view name) -> const pl::FunctionDef* {
     const auto& unit = session.get<pl::TuUnit>(tu);
@@ -10028,8 +10158,8 @@ void callback_member_null_comparisons() {
         {tu, pp::path_id(file), static_cast<std::uint32_t>(member_use + std::string_view("state->").size())});
     return field_site != front.declared.end() && resolves && resolves->path == header && resolves->offset == declaring_byte;
   };
-  const auto guard_l1 = [&](pl::Session& session, std::uint32_t field) {
-    const auto* definition = function(session, "first_missing");
+  const auto guard_l1 = [&](pl::Session& session, std::string_view name, std::uint32_t field) {
+    const auto* definition = function(session, name);
     if (!definition) return false;
     const auto& generated = session.get<pl::FunctionIr>({tu, definition->entity});
     if (!generated.body || !ir::verify(*generated.body)) return false;
@@ -10051,7 +10181,7 @@ void callback_member_null_comparisons() {
   };
   const auto matches = [&](pl::Session& session, const std::string& text, std::uint32_t first, std::uint32_t second) {
     const auto grouped = session.get<pl::DefinitionAt>(
-        {tu, pp::path_id(file), static_cast<ast::u32>(program.rfind("state->open") + 7)});
+        {tu, pp::path_id(file), static_cast<ast::u32>(program.find("state->open", program.find("int grouped(")) + 7)});
     return grouped && grouped->path == header && grouped->offset == text.find("open;") &&
            inspect(session, text, {"qualified_open", "open", first, ast::Cv::const_, ast::BinaryOp::ne, true}) &&
            inspect(session, text, {"open_missing", "open", first, ast::Cv::none, ast::BinaryOp::eq, false}) &&
@@ -10059,7 +10189,7 @@ void callback_member_null_comparisons() {
            inspect(session, text, {"clear_missing", "clear", second, ast::Cv::none, ast::BinaryOp::eq, false}) &&
            inspect(session, text, {"raw_null", "open", first, ast::Cv::none, ast::BinaryOp::eq, false}) &&
            inspect(session, text, {"alias_null", "clear", second, ast::Cv::none, ast::BinaryOp::ne, true}) &&
-           guard_l1(session, first);
+           guard_l1(session, "first_missing", first) && guard_l1(session, "no_payload", 3);
   };
   const auto set_header = [&](pl::Session& session, const std::string& text) {
     session.db().set<pp::FileContent>(pp::path_id(header), text);
@@ -10171,7 +10301,7 @@ void callback_member_null_comparisons() {
       check(resident.get<pl::Tu>({tu}).object.has_value(), "negate an ordinary int next to callback fields");
       const auto payload = comparison_source("!state->payload");
       install(resident, payload);
-      rejects(payload, "payload", wrong_field, 7, 11);
+      check(resident.get<pl::Tu>({tu}).object.has_value(), "negate a void pointer next to callback fields");
       const auto negated = comparison_source("!state->open");
       install(resident, negated);
       const auto valid_guard = resident.get<pl::Tu>({tu}).object;
@@ -12801,6 +12931,7 @@ int main(int argc, char** argv) {
     incoming_record_store();
     record_link_initializers();
     nested_record_links();
+    object_pointer_member_negation();
     callback_member_null_comparisons();
     tagless_pointer_results();
     record_result_locals();

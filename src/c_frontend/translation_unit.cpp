@@ -3005,6 +3005,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_callback_member_base:
         return "C callback access requires a visible complete structure object or a pointer to one";
       case unknown_callback_member: return "no such C record member";
+      case volatile_negated_pointer_member:
+        return "C pointer member negation currently requires a nonvolatile pointer field";
       case unsupported_callback_member_type: return "C callback access requires a nonvolatile function pointer member";
       case unsupported_callback_null_cast:
         return "C typed callback null needs a visible unqualified function pointer typedef";
