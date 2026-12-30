@@ -4115,8 +4115,12 @@ void integer_record_parameters() {
           const auto& native = s->get<pl::Tu>({tu});
           if (layout == &five || layout == &forward) {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
-                  front.messages.front().offset == root.find("Event e") && front.messages.front().notes.size() == 1 &&
+                  front.messages.front().offset == root.find("Event e") &&
+                  (front.messages.front().text == "incomplete by-value record parameter in C function definition") ==
+                      (layout == &forward) &&
+                  front.messages.front().notes.size() == 1 &&
                   front.messages.front().notes.front().source && front.messages.front().notes.front().source->file == header &&
+                  front.messages.front().notes.front().source->first.line == 1 &&
                   front.messages.front().notes.front().source->first.column == forward.find("Event;") + 1,
                   "definition requires validated parameter layout and points back to the visible tag");
           } else {
@@ -6617,6 +6621,80 @@ void pointer_member_arguments() {
   }
 }
 
+// #4663. N3096 §§6.5.2.2, 6.5.16.1 and 6.8.6.4.
+// Change the callback width and the ABI of the record independently.
+void wide_record_callbacks() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/score/use.c";
+  constexpr auto header = "/score/types.h";
+  const std::string root = "#include \"types.h\"\n"
+      "Score apply(struct Block b, int i, Score seed, Visitor cb) { return cb(b, i++, seed); }\n";
+  const auto types = [](const char* score, unsigned lanes, const char* tail) {
+    return std::format("typedef {} Score; struct Block {{ int lane[{}]; }};\n"
+                       "typedef Score (*Visitor)(struct Block, int, {});\n", score, lanes, tail);
+  };
+  const auto initial = types("int", 2, "Score");
+  const auto wide = types("long long", 2, "Score");
+  const auto large = types("long long", 6, "Score");
+  const auto missing = types("long long", 6, "Score, int");
+  const auto inspect = [](pl::Session& s, bool widened) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto& nodes = graph.nodes;
+    const auto count = [&](ir::Op op) { return std::ranges::count(nodes, op, &ir::Node::op); };
+    if (graph.byval_params != 1 || count(ir::Op::call_ind) != 1 || count(ir::Op::add) != 1 ||
+        count(ir::Op::copy) != 1) return false;
+    const auto copy = std::ranges::find(nodes, ir::Op::copy, &ir::Node::op);
+    const auto call = std::ranges::find(nodes, ir::Op::call_ind, &ir::Node::op);
+    if (copy >= call) return false;
+    const auto id = ir::NodeId(call - nodes.begin());
+    const auto operands = graph.operands_of(ir::NodeId(copy - nodes.begin()));
+    const auto inputs = graph.operands_of(id);
+    const auto results = graph.results_of(id);
+    const auto index = ir::Ty::of(ast::builtin(s.interners(), ast::Builtin::int_));
+    const auto score = widened ? ir::Ty::of(ast::builtin(s.interners(), ast::Builtin::long_long)) : index;
+    return inputs.size() == 5 && results.size() == 2 && operands.size() >= 3 &&
+           operands[1] != operands[2] && inputs[2] == operands[1] && graph.value(inputs[3]).type == index &&
+           graph.value(inputs[4]).type == score && graph.value(results[1]).type == score;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&initial, &wide, &large, &missing, &large, &wide, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &missing)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.rfind(");"), "an added formal identifies the closing parenthesis");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, layout != &initial),
+                  "one copy and index update feed the indirect call with matching score argument and result");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "score edits, record layout changes and signature repair match a cold compile");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/score/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), large);
+      check(cpp.get<pl::Tu>({tu}).object && inspect(cpp, true), "C++ passes the same record copy and wide score");
+    }
+  }
+}
+
 // #4585. N3096 §§6.2.1, 6.3.2.1, 6.5.2.2 and 6.9.1.
 // The local callback must hide the incompatible file-scope function.
 void callback_parameter_calls() {
@@ -7276,8 +7354,8 @@ void callback_member_calls() {
       auto changed = grouped;
       changed.insert(changed.find("int middle"), "unsigned ");
       install_layout(warm, changed);
-      rejects(original, "selected", "C callback call currently requires an int result and fixed int, "
-                                    "void pointer, record pointer or supported integer structure parameters",
+      rejects(original, "selected", "C callback call currently requires an int or long long result and fixed int, "
+                                    "long long, void pointer, record pointer or supported integer structure parameters",
               "selected)", changed);
       install_layout(warm, grouped);
       check(first && object(warm) == first && inspect(warm, *target, grouped, 1),
@@ -7287,8 +7365,8 @@ void callback_member_calls() {
         auto wrong = layout;
         wrong.replace(wrong.find("Evaluate const selected"), std::string_view("Evaluate").size(), replacement);
         install_layout(warm, wrong);
-        rejects(original, "selected", "C callback call currently requires an int result and fixed int, "
-                                    "void pointer, record pointer or supported integer structure parameters",
+        rejects(original, "selected", "C callback call currently requires an int or long long result and fixed int, "
+                                    "long long, void pointer, record pointer or supported integer structure parameters",
                 "selected;", wrong);
       }
 
@@ -9525,6 +9603,69 @@ void pointer_return_abi() {
   }
 }
 
+// #4662. N3096 §§6.7.6.3 and 6.9.1. Only the definition needs a layout.
+void resident_incomplete_record_results() {
+  namespace ast = ycxx::ast;
+  constexpr auto file = "/summary/use.c";
+  constexpr auto header = "/summary/layout.h";
+  const std::string declarations =
+      "struct Block;\n"
+      "struct Block summary(struct Block block, int delta);\n"
+      "struct Block *first(void), second(void);\n";
+  const auto root = declarations + "#include \"layout.h\"\n"
+      "struct Block summary(struct Block block, int delta) { return block; }\n";
+  const std::string small = "struct Block { int code; };\n";
+  const std::string wide = "struct Block { int values[6]; };\n";
+  const std::string absent = "\n";
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, declarations, "use.o", {}, config);
+      const auto& empty = warm.get<pl::Tu>({tu}).object;
+      check(empty && empty->symbols.empty() && warm.get<pl::TuUnit>(tu).functions.empty(),
+            "incomplete result prototypes produce no functions or symbols");
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&small, &wide, &absent, &wide, &small}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &absent) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.rfind("Block block") &&
+                  front.messages.front().text == "incomplete by-value record parameter in C function definition" &&
+                  front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+                  front.messages.front().notes.front().source->file == file &&
+                  front.messages.front().notes.front().source->first.line == 1 &&
+                  front.messages.front().notes.front().source->first.column == root.find("Block;") + 1,
+                  "the incomplete definition points back to the forward tag, not the prototype");
+          } else {
+            const auto& unit = s->get<pl::TuUnit>(tu);
+            check(!front.has_errors() && native.object && unit.functions.size() == 1 &&
+                  std::ranges::none_of(native.object->symbols, [](const auto& symbol) {
+                    const auto name = symbol.name_view();
+                    return name == "first" || name == "_first" || name == "second" || name == "_second";
+                  }), "only the completed definition contributes a function");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "changing, removing and restoring the result layout matches a cold compile");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/summary/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), small);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ permits a prototype before completion");
+    }
+  }
+}
+
 void resident_pointer_results() {
   namespace ast = ycxx::ast;
   constexpr auto file = "/c23-address/label.c";
@@ -9721,6 +9862,7 @@ int main(int argc, char** argv) {
     integer_member_store_sequences();
     guarded_member_stores();
     callback_member_stores();
+    wide_record_callbacks();
     callback_parameter_calls();
     callback_element_addresses();
     automatic_callback_dispatch();
@@ -9753,6 +9895,7 @@ int main(int argc, char** argv) {
     pointer_order();
     pointer_short_circuit();
     pointer_return_abi();
+    resident_incomplete_record_results();
     resident_pointer_results();
     resident_asm_labels();
   }

@@ -41,6 +41,12 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   const auto direct_record = [&](ast::QualType component) {
     return direct_declaration && in.types.is<ast::TClass>(in.canonical(component));
   };
+  // N3096 §6.9.1. Definitions require a visible, supported layout
+  // for both the result object and each incoming structure.
+  const auto definition_record = [&](ast::QualType component) {
+    return use == PrototypeUse::definition && in.types.is<ast::TClass>(component) &&
+           admits_record && (*admits_record)(component);
+  };
   const auto direct_enum = [&](ast::QualType component) {
     return direct_declaration && in.types.is<ast::TEnum>(component) && lookup_enum_integer &&
            (*lookup_enum_integer)(component).has_value();
@@ -60,7 +66,8 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   };
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
       fn.noexcept_ != ast::bool_value(in, false) ||
-      (!direct_record(fn.ret) && !direct_enum(fn.ret) && !supported_type(in, fn.ret, true, !callback) &&
+      (!direct_record(fn.ret) && !definition_record(fn.ret) && !direct_enum(fn.ret) &&
+       !supported_type(in, fn.ret, true, !callback) &&
        !(direct_declaration && direct_callback(fn.ret))))
     return false;
   // A callback typedef can also take an opaque record pointer. It
@@ -77,8 +84,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     if (record_parameters && !callback && record_double_pointer(in, parameter)) return true;
     if (direct_record(parameter) || direct_enum(parameter)) return true;
     if (use == PrototypeUse::callback_declaration && in.types.is<ast::TClass>(parameter)) return true;
-    if (use == PrototypeUse::definition && in.types.is<ast::TClass>(parameter))
-      return admits_record && (*admits_record)(parameter);
+    if (definition_record(parameter)) return true;
     return direct_callback(parameter);
   });
 }

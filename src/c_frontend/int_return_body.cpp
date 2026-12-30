@@ -206,9 +206,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto params = in.seqs.elements(function.params);
   const bool returns_void = ast::is_void(in, function.ret);
   const bool returns_record_pointer = record_pointer(in, function.ret);
+  const bool returns_record = in.types.is<ast::TClass>(function.ret) && lookup_member &&
+      admitted_record_parameter(in, function, function.ret, lookup_member->complete(function.ret));
   if (function.linkage != ast::LangLinkage::c || function.variadic ||
       params.size() != prototype.parameters.size() ||
-      (!returns_void && !returns_record_pointer && !admitted_integer_value(in, ast::without_cv(function.ret)) &&
+      (!returns_void && !returns_record_pointer && !returns_record &&
+       !admitted_integer_value(in, ast::without_cv(function.ret)) &&
        !admitted_call_pointer(in, function.ret)))
     return failure(unsupported_function_type, 0);
   std::vector<ast::LocalRec> locals;
@@ -233,7 +236,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     // N3096 §§6.7.6.3, 6.9.1. A named callback is a pointer object.
     // Its signature was checked with the prototype. Preserve the slot's cv.
-    const bool callback_parameter = param.name && (returns_void || ast::builtin_of(in, function.ret) == ast::Builtin::int_) &&
+    const bool callback_parameter = param.name &&
+        (returns_void || admitted_callback_integer(in, ast::without_cv(function.ret))) &&
         ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type)) &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     const bool record_value = in.types.is<ast::TClass>(type) && lookup_member &&
@@ -1518,7 +1522,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       // Early returns use the ordinary statement and lifetime paths.
       // Keep a final return until other non-fallthrough forms are verified.
-      if (outer && returns_record_pointer &&
+      if (outer && (returns_record_pointer || returns_record) &&
           (children.empty() || ast::kind_of(children.back().id) != ast::Nodes::index_of<ast::Return>()))
         return failure(unsupported_statement, next);
       // Bindings end at the closing brace. The shared Compound ends each
