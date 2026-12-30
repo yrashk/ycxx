@@ -580,11 +580,14 @@ private:
     // N3096 §§6.5.2.1, 6.5.3.2, 6.5.9. For &name[index] look
     // through one subscript before checking operand precedence. Leave
     // index analysis and evaluation to the ordinary postfix path.
-    if (address && cursor == site + 2 && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square) {
+    const auto skip_subscript = [&] {
       const auto close = expression_end(std::span(region_.tokens).first(end_), cursor + 1, Tk::r_square, false);
-      if (close == end_ || region_.tokens[close].kind != Tk::r_square) return std::nullopt;
+      if (close == end_ || region_.tokens[close].kind != Tk::r_square) return false;
       cursor = close + 1;
-    }
+      return true;
+    };
+    if (address && cursor == site + 2 && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square &&
+        !skip_subscript()) return std::nullopt;
     // Equality and truth tests can follow a bounded arrow chain.
     // Equality permits a typed null, (Alias)0. A cast's
     // opening parenthesis belongs to the type, not to a group.
@@ -593,6 +596,13 @@ private:
          (use == NameUse::equality && region_.tokens[cursor].kind == Tk::period)) &&
         region_.tokens[cursor + 1].kind == Tk::identifier) {
       cursor += 2;
+      // For table.rows[i].next the comparison applies to the final
+      // field. Leave the index and the field lookup to postfix().
+      if (use == NameUse::equality && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square) {
+        if (!skip_subscript() || end_ - cursor < 2 || region_.tokens[cursor].kind != Tk::period ||
+            region_.tokens[cursor + 1].kind != Tk::identifier) return std::nullopt;
+        cursor += 2;
+      }
       while (end_ - cursor >= 2 &&
              region_.tokens[cursor].kind == Tk::arrow && region_.tokens[cursor + 1].kind == Tk::identifier) {
         // Let field_member diagnose the first excessive step.
@@ -1649,7 +1659,8 @@ private:
         // element lvalue, without loading the record or replaying the index.
         if (record) {
           if (kind() != Tk::period) return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
-          auto field = field_suffix(left, begin, depth, FieldUse::scalar);
+          const auto use = comparison_site_ == begin ? FieldUse::comparison : FieldUse::scalar;
+          auto field = field_suffix(left, begin, depth, use);
           if (field && field->array_type) return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
           return field;
         }
