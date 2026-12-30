@@ -10546,25 +10546,32 @@ void function_scope_labels() {
         const auto edges = graph.succs_of(graph.terminator(block));
         if (edges.size() != 1) return false;
         const auto target = edges.front().target;
-        if (graph.node(graph.terminator(target)).op == ir::Op::ret) {
-          ++exits;
-          if (i) {
-            // The outward edge must end the nested object's lifetime before the jump.
-            const auto nodes = graph.nodes_of(block);
-            const auto find = [&](ir::Op op) {
-              return std::ranges::find(nodes, op, [&](auto n) { return graph.node(n).op; });
-            };
-            const auto end = find(ir::Op::obj__end);
-            const auto release = find(ir::Op::dealloc);
-            if (end == nodes.end() || release == nodes.end() || *end >= *release ||
-                graph.operands_of(*end)[1] != graph.operands_of(*release)[1]) return false;
-          }
-        } else {
+        const auto tail = graph.terminator(target);
+        if (graph.node(tail).op == ir::Op::cond_br) {
           const auto body = graph.nodes_of(target);
-          if (i || graph.node(graph.terminator(target)).op != ir::Op::cond_br ||
-              std::ranges::count(body, ir::Op::sub, [&](auto n) { return graph.node(n).op; }) != 1) return false;
+          if (i || std::ranges::count(body, ir::Op::sub, [&](auto n) { return graph.node(n).op; }) != 1)
+            return false;
           ++repeats;
+          continue;
         }
+        // A forward jump may need an intermediate block before the label.
+        // Only the outward transfer leaves the scope of saved.
+        if (graph.node(tail).op == ir::Op::br) {
+          const auto continuation = graph.succs_of(tail);
+          if (graph.node(tail).flags || continuation.size() != 1 ||
+              graph.node(graph.terminator(continuation.front().target)).op != ir::Op::ret) return false;
+          const auto nodes = graph.nodes_of(target);
+          if (i) {
+            if (nodes.size() != 3 || graph.node(nodes[0]).op != ir::Op::obj__end ||
+                graph.node(nodes[1]).op != ir::Op::dealloc) return false;
+            const auto slot = graph.operands_of(nodes[0])[1];
+            const auto storage = graph.value(slot);
+            if (graph.operands_of(nodes[1])[1] != slot || storage.param ||
+                graph.node(ir::NodeId(storage.def)).op != ir::Op::alloc ||
+                graph.node(ir::NodeId(storage.def)).block != node.block) return false;
+          } else if (nodes.size() != 1) return false;
+        } else if (i || graph.node(tail).op != ir::Op::ret) return false;
+        ++exits;
       }
       if (exits != 1 || repeats != (i ? 0u : 1u)) return false;
     }
