@@ -4831,6 +4831,49 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
             "retain macro spelling and invocation and the declaration site of each result alias");
     }
 
+    // #4662. N3096 §§6.7.6.3 and 6.9.1. The pointer belongs to first alone.
+    constexpr std::string_view opaque =
+        "struct A; struct A lookup(void); struct A *first(void), second(void);";
+    const auto declarations = pp::preprocess(session, opaque, file);
+    const auto pending = analyze(declarations.region);
+    const auto opaque_results = [&] {
+      if (!declarations.diags.empty() || !pending || pending->functions.size() != 3) return false;
+      const auto& functions = pending->functions;
+      const auto type = functions.front().declaration.type;
+      if (!in.types.is<ast::TFunction>(type) || functions.back().declaration.type != type) return false;
+      const auto record = in.types.get<ast::TFunction>(type).ret;
+      if (!in.types.is<ast::TClass>(record) || !in.types.is<ast::TFunction>(functions[1].declaration.type) ||
+          in.types.get<ast::TFunction>(functions[1].declaration.type).ret != ast::pointer_to(in, record)) return false;
+      for (const auto& fn : functions) {
+        if (fn.definition || !fn.return_struct_tag ||
+            declarations.region.site(fn.return_struct_tag->declaration_token).offset != opaque.find("A")) return false;
+      }
+      return declarations.region.site(functions.back().return_struct_tag->use_token).offset == opaque.rfind("A");
+    };
+    check(opaque_results(), "an incomplete tag supports both value and pointer results in one declaration");
+
+    constexpr std::string_view completed =
+        "struct Block; struct Block summary(struct Block block, int delta); "
+        "typedef struct Block Packet; Packet summary(Packet, int); "
+        "struct Block { int code; }; struct Block summary(struct Block block, int delta) { return block; }";
+    const auto sequence = pp::preprocess(session, completed, file);
+    const auto resolved = analyze(sequence.region);
+    const auto same_group = [&] {
+      if (!sequence.diags.empty() || !resolved || resolved->functions.size() != 3) return false;
+      const auto& functions = resolved->functions;
+      const auto record = std::ranges::find_if(resolved->records, [](const auto& r) { return !r.members.empty(); });
+      if (record == resolved->records.end() || functions.front().definition || functions[1].definition ||
+          !functions.back().definition || !functions.front().return_struct_tag || !functions[1].return_record_typedef)
+        return false;
+      const auto signature = ast::function_type(in, record->type,
+          std::array{record->type, ast::builtin(in, ast::Builtin::int_)}, {.linkage = ast::LangLinkage::c});
+      return std::ranges::all_of(functions, [&](const auto& fn) {
+        return fn.declaration.type == signature && fn.group.identity == functions.front().group.identity &&
+               fn.declaration.entity == functions.front().declaration.entity;
+      });
+    };
+    check(same_group(), "the raw prototype, opaque alias and completed definition share the same C signature");
+
     // #4643. N3096 §§6.2.7, 6.3.2.1, 6.7.6.3, 6.8.6.4 and 6.9.1.
     // A parameter keeps its written const until the return reads its value.
     for (auto field : {"int code", "int lane[2]", "int lane[5]", "int lane[6]", "int lane[8]"}) {
@@ -4893,6 +4936,8 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
       reject_result(definition(32), "Block first");
     }
 
+    reject_result("struct Block; struct Block make(void); struct Block make(void) { return 0; }", "make");
+    reject_result("struct Block; struct Block make(void); int f(void) { return make(); }", "make");
     reject_result(block + "struct Other { int code; }; struct Block f(struct Other b) { return b; }", "b;");
     reject_result(block + "struct Block f(struct Block b) { return 17; }", "17");
     reject_result(block + "struct Block f(volatile struct Block b) { return b; }", "Block b");
@@ -15459,14 +15504,6 @@ int main() {
         return problem == c23::TranslationUnitProblem::unknown_return_struct_tag;
       }, 5);
   reject.operator()<c23::TranslationUnitProblem, true>(
-      "struct A; struct A lookup(void);", "lookup", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_record_return_type;
-      });
-  reject.operator()<c23::TranslationUnitProblem, true>(
-      "struct A; struct A *first(void), second(void);", "second", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_record_return_type;
-      });
-  reject.operator()<c23::TranslationUnitProblem, true>(
       "struct A; struct A **lookup(void);", "*", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_declarator;
       }, 6);
@@ -15483,6 +15520,9 @@ int main() {
         return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
       });
   for (const std::string_view text : {
+           "struct A; struct B; struct A lookup(void); struct B lookup(void);",
+           "struct A; typedef struct B T; struct A lookup(void); T lookup(void);",
+           "struct A; struct A lookup(void); struct A *lookup(void);",
            "struct A; struct B; struct A *lookup(void); struct B *lookup(void);",
            "struct A; struct A const *lookup(void); struct A *lookup(void);",
            "typedef struct A *Result; Result lookup(void); volatile struct A *lookup(void);"}) {

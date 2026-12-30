@@ -9313,6 +9313,64 @@ void pointer_return_abi() {
   }
 }
 
+// #4662. N3096 §§6.7.6.3 and 6.9.1. Only the definition needs a layout.
+void resident_incomplete_record_results() {
+  namespace ast = ycxx::ast;
+  constexpr auto file = "/summary/use.c";
+  constexpr auto header = "/summary/layout.h";
+  const std::string declarations =
+      "struct Block;\n"
+      "struct Block summary(struct Block block, int delta);\n"
+      "struct Block *first(void), second(void);\n";
+  const auto root = declarations + "#include \"layout.h\"\n"
+      "struct Block summary(struct Block block, int delta) { return block; }\n";
+  const std::string small = "struct Block { int code; };\n";
+  const std::string wide = "struct Block { int values[6]; };\n";
+  const std::string absent = "\n";
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, declarations, "use.o", {}, config);
+      const auto& empty = warm.get<pl::Tu>({tu}).object;
+      check(empty && empty->symbols.empty() && warm.get<pl::TuUnit>(tu).functions.empty(),
+            "incomplete result prototypes produce no functions or symbols");
+      warm.set_source(tu, file, root, "use.o", {}, config);
+      for (auto layout : {&small, &wide, &absent, &wide, &small}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "use.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &absent) {
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.rfind("Block block"),
+                  "removing completion diagnoses the parameter tag in the definition");
+          } else {
+            const auto& unit = s->get<pl::TuUnit>(tu);
+            check(!front.has_errors() && native.object && unit.functions.size() == 1 &&
+                  std::ranges::none_of(native.object->symbols, [](const auto& symbol) {
+                    const auto name = symbol.name_view();
+                    return name == "first" || name == "_first" || name == "second" || name == "_second";
+                  }), "only the completed definition contributes a function");
+          }
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "changing, removing and restoring the result layout matches a cold compile");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/summary/use.cpp", root, "use.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), small);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ permits a prototype before completion");
+    }
+  }
+}
+
 void resident_pointer_results() {
   namespace ast = ycxx::ast;
   constexpr auto file = "/c23-address/label.c";
@@ -9539,6 +9597,7 @@ int main(int argc, char** argv) {
     pointer_order();
     pointer_short_circuit();
     pointer_return_abi();
+    resident_incomplete_record_results();
     resident_pointer_results();
     resident_asm_labels();
   }
