@@ -149,7 +149,7 @@ bool prepare_static_row(ast::Interners& in, const ast::Target& target, ast::Comp
                         ast::u64& remaining, ast::QualType row, ast::u64 leaf_bytes);
 
 // N3096 §§6.6 and 6.7.10. Leave a following designator for the
-// selected row. Only the final index consumes the equals sign.
+// selected subaggregate. Only the final index consumes the equals sign.
 struct ArrayDesignator {
   ast::u32 index;
   bool chained;
@@ -158,7 +158,7 @@ struct ArrayDesignator {
 std::expected<ArrayDesignator, IntReturnBodyError> array_designator(
     ast::Interners& in, const ast::Target& target, const pp::Region& region, ast::ItemId item,
     ast::u32& pos, ast::u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext& scope,
-    ast::u64 count, ast::u64 limit, bool rows, IntReturnBodyProblem too_large);
+    ast::u64 count, ast::u64 limit, lex::Tk continuation, IntReturnBodyProblem too_large);
 
 // A braced row starts afresh. An elided row inherits prior cells.
 std::vector<ast::ConstId> initial_row_values(ast::Interners& in, bool braced, ast::ConstId prior);

@@ -5709,6 +5709,131 @@ std::optional<std::size_t> data_referent(const ycxx::obj::object& object, const 
   return reloc->symbol;
 }
 
+// #4686. N3096 §§6.6 and 6.7.10, N3220 §§6.6 and 6.7.11.
+// The next clause can advance within a row, across rows, or out of the array.
+void static_row_member_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const std::string prefix = "#include \"table.h\"\nextern int gate;\nstruct Table table = { 5, ";
+  const auto install = [&](pl::Session& session, unsigned count, const std::string& text) {
+    const auto file = config.standard == ycxx::lex::SourceStandard::c23 ? "/rows/table.c" : "/rows/table.cpp";
+    session.set_source(tu, file, text, "table.o", {}, config);
+    const auto header = std::format(
+        "struct Row {{ int *link; unsigned key; unsigned flags; }};\n"
+        "struct Table {{ unsigned first; struct Row rows[{}]; unsigned last; }};\n", count);
+    session.db().set<pp::FileContent>(pp::path_id("/rows/table.h"), header);
+  };
+  struct Row {
+    bool linked;
+    std::uint8_t key;
+    std::uint8_t flags;
+  };
+  const auto inspect = [&](pl::Session& session, unsigned count, Row first, Row second) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    const auto tail = 8 + 16 * count;
+    const Probe::Value layout{{16, 8, 0, 8, 12}, {tail + 8, 8, 0, 8, tail}};
+    if (unit.front_failed || !object || session.get<Probe>(tu) != layout) return false;
+    const auto gate = std::ranges::find(unit.entities, std::string_view("gate"), &pl::Entity::name);
+    const auto table = std::ranges::find(unit.entities, std::string_view("table"), &pl::Entity::name);
+    if (gate == unit.entities.end() || table == unit.entities.end()) return false;
+    const auto var = std::ranges::find(unit.variables, table->id, &pl::Variable::entity);
+    if (var == unit.variables.end() || var->dynamic || var->guarded) return false;
+    auto& in = session.interners();
+    const auto& shapes = session.get<pl::UnitShapes>(tu).classes;
+    const auto row = in.intern_type(ast::TClass{shapes.front().entity});
+    const auto owner = in.intern_type(ast::TClass{shapes.back().entity});
+    const auto type = ast::array_of(in, target, row, ast::int_value(in, target, target.size_type, count));
+    const auto word = [&](unsigned value) {
+      return ast::int_value(in, target, ast::builtin(in, ast::Builtin::unsigned_int), value);
+    };
+    const auto aggregate = [&](ast::QualType q, const std::vector<ast::ConstId>& elems) {
+      return in.intern_value(ast::VAggregate{q, in.intern_seq(std::span<const ast::ConstId>(elems))});
+    };
+    const auto address = in.intern_value(ast::VLvalue{in.intern_value(ast::VEntity{gate->id}),
+                                                      in.intern_seq(std::span<const ast::u32>{}), 0});
+    const auto null = in.intern_value(ast::VNullptr{});
+    std::vector<ast::ConstId> rows;
+    std::vector<std::uint8_t> bytes(tail + 8);
+    bytes[0] = 5;
+    bytes[tail] = 19;
+    for (unsigned i = 0; i < count; ++i) {
+      const auto item = i == 0 ? first : i == 1 ? second : Row{};
+      rows.push_back(aggregate(row, {item.linked ? address : null, word(item.key), word(item.flags)}));
+      bytes[8 + 16 * i + 8] = item.key;
+      bytes[8 + 16 * i + 12] = item.flags;
+    }
+    if (var->type != owner || var->init != aggregate(owner, {word(5), aggregate(type, rows), word(19)}))
+      return false;
+    const bool elf = target.object_format == ast::ObjectFormat::elf;
+    const auto symbol = std::ranges::find_if(object->symbols, [&](const auto& sym) {
+      return sym.name_view() == (elf ? "table" : "_table");
+    });
+    if (symbol == object->symbols.end() || !symbol->section || *symbol->section >= object->sections.size() ||
+        symbol->offset != 0 || (elf && symbol->object_size != bytes.size())) return false;
+    const auto& data = object->sections[*symbol->section];
+    if (data.bytes != bytes || data.relocs.size() != unsigned(first.linked) + unsigned(second.linked)) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      if (!(i == 0 ? first : second).linked) continue;
+      const auto ref = data_referent(*object, data, 8 + 16 * i, 0);
+      if (!ref || object->symbols[*ref].defined() || object->symbols[*ref].name_view() != (elf ? "gate" : "_gate"))
+        return false;
+    }
+    return true;
+  };
+  pl::Session warm;
+  const auto valid = [&](unsigned count, const std::string& text, Row first, Row second) {
+    pl::Session cold;
+    install(warm, count, text);
+    install(cold, count, text);
+    check(inspect(warm, count, first, second) && inspect(cold, count, first, second) &&
+          warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, text);
+  };
+  const auto original = prefix + ".rows[0 + 1].key = 7U, 11U, .rows[0] = { .key = 3, .link = &gate }, .last = 19 };";
+  constexpr Row linked{true, 3, 0};
+  constexpr Row pair{false, 7, 11};
+  valid(2, original, linked, pair);
+  const auto before = warm.get<pl::Tu>({tu}).object;
+  valid(3, original, linked, pair);
+  check(before && warm.get<pl::Tu>({tu}).object != before, "a longer array moves the trailing word");
+  valid(2, prefix + ".rows[0].key = 3, 4, &gate, 7, 11, 19 };", {false, 3, 4}, {true, 7, 11});
+  valid(2, prefix + "{ [1] = { .flags = 11 }, [0] = { &gate, 3 } }, 19 };", linked, {false, 0, 11});
+  const auto seeded = prefix + ".rows = { { &gate, 1, 4 }, { &gate, 7, 11 } }, ";
+  valid(2, seeded + ".rows[0].key = 3, .last = 19 };", {true, 3, 4}, {true, 7, 11});
+  valid(2, seeded + ".rows[0] = { .key = 3 }, .last = 19 };", {false, 3, 0}, {true, 7, 11});
+  valid(2, seeded + ".rows = { [1].key = 7, 11 }, 19 };", {}, pair);
+  valid(2, seeded + ".rows = {}, 19 };", {}, {});
+  valid(2, seeded + ".rows[1] = {}, 19 };", {true, 1, 4}, {});
+  const auto reject = [&](unsigned count, const std::string& text, std::string_view marker) {
+    pl::Session cold;
+    for (auto* session : {&warm, &cold}) {
+      install(*session, count, text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      check(front.has_errors() && !front.messages.empty() &&
+            front.messages.front().offset == text.find(marker) && !session->get<pl::Tu>({tu}).object, text);
+    }
+  };
+  reject(2, prefix + ".rows[2].key = 3, .rows = {} };", "2]");
+  reject(2, prefix + ".rows[0].missing = 3, .rows = {} };", "missing");
+  reject(2, prefix + ".rows[0].link = 42, .rows[0] = {} };", "42");
+  reject(2, prefix + ".rows = { [1].flags = 3, 77 }, 19 };", "77");
+  valid(3, original, linked, pair);
+  reject(1, original, "0 + 1");
+  valid(2, original, linked, pair);
+  check(before && warm.get<pl::Tu>({tu}).object == before, "repair restores the original relocation and layout");
+
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  install(cpp, 2, prefix + "{ { &gate, 3, 0 }, { nullptr, 7, 11 } }, 19 };");
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts the equivalent positional initializer");
+  install(cpp, 2, original);
+  check(cpp.get<pl::TuFront>(tu).has_errors() && !cpp.get<pl::Tu>({tu}).object,
+        "C++ rejects nested C array designators");
+}
+
 std::optional<std::size_t> pointer_referent(const ycxx::obj::object& object, bool elf, std::string_view name,
                                             ycxx::obj::binding binding, std::int64_t addend = 0) {
   namespace obj = ycxx::obj;
@@ -8791,6 +8916,7 @@ int main() {
       extern_record_edits(*target, mode);
       static_record_edits(*target, mode);
       static_array_field_edits(*target, mode);
+      static_row_member_edits(*target, mode);
       static_pointer_initializers(*target, mode);
       parameter_bound_edits(*target, mode);
       nested_pointer_edits(*target, mode);

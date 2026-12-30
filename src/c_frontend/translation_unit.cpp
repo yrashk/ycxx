@@ -518,6 +518,29 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return 0;
     return element_bytes(element);
   };
+  const auto file_designator = [&](u32& next, ast::u64 count, ast::u64 limit, lex::Tk continuation)
+      -> std::expected<ArrayDesignator, TranslationUnitError> {
+    auto scope = file_scope;
+    if (continuation == period) scope.lookup_enumerator.emplace(initializer_enumerator);
+    const auto selected = array_designator(in, target, region, source_item, next, u32(tokens.size() - 1),
+        std::nullopt, scope, count, limit, continuation, IntReturnBodyProblem::dense_static_array_initializer_too_large);
+    if (selected) return *selected;
+    const auto& error = selected.error();
+    const auto* problem = std::get_if<IntReturnBodyProblem>(&error.problem);
+    if (problem) {
+      using P = IntReturnBodyProblem;
+      switch (*problem) {
+        case P::expected_array_designator_close: return failure(error.token, expected_array_designator_close);
+        case P::expected_array_designator_equal: return failure(error.token, expected_array_designator_equal);
+        case P::negative_array_designator: return failure(error.token, negative_array_designator);
+        case P::array_designator_out_of_bounds: return failure(error.token, array_designator_out_of_bounds);
+        case P::dense_static_array_initializer_too_large: return failure(error.token, dense_array_initializer_too_large);
+        default: break;
+      }
+    }
+    return failure(error.token, expected_array_designator_index);
+  };
+
   const auto static_array_list = [&](this auto&& parse, FileScopeIntObject& object, u32 name_token, u32& next,
                                      ast::QualType type, bool nested, ast::ConstId prior)
       -> std::expected<ast::ConstId, TranslationUnitError> {
@@ -575,24 +598,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto index_at = designated ? next + 1 : open;
       if (designated) {
         const auto limit = count ? count : ast::max_array_bytes(target, compatibility) / bytes;
-        const auto selected = array_designator(in, target, region, source_item, next, u32(tokens.size() - 1),
-            std::nullopt, file_scope, count, limit, rows, IntReturnBodyProblem::dense_static_array_initializer_too_large);
-        if (!selected) {
-          const auto& error = selected.error();
-          const auto* problem = std::get_if<IntReturnBodyProblem>(&error.problem);
-          if (problem) {
-            using P = IntReturnBodyProblem;
-            switch (*problem) {
-              case P::expected_array_designator_close: return failure(error.token, expected_array_designator_close);
-              case P::expected_array_designator_equal: return failure(error.token, expected_array_designator_equal);
-              case P::negative_array_designator: return failure(error.token, negative_array_designator);
-              case P::array_designator_out_of_bounds: return failure(error.token, array_designator_out_of_bounds);
-              case P::dense_static_array_initializer_too_large: return failure(error.token, dense_array_initializer_too_large);
-              default: break;
-            }
-          }
-          return failure(error.token, expected_array_designator_index);
-        }
+        const auto selected = file_designator(next, count, limit, rows ? l_square : eof);
+        if (!selected) return std::unexpected(selected.error());
         cursor = selected->index;
         chained = selected->chained;
       }
@@ -1852,7 +1859,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §6.7.10. The enclosing object already pays for the
   // complete target image. Bound the dense slots before allocating
   // them, including the fields visited for every record element.
-  const auto zero_array_member = [&](ast::QualType type, u32 at, u32 declaration)
+  struct RecordRows {
+    const CompleteRecord* record;
+    ast::u64 count;
+    std::vector<ast::ConstId> zero;
+    std::map<ast::u64, ast::ConstId> writes;
+  };
+  const auto prepare_array_member = [&](ast::QualType type, u32 at, u32 declaration,
+                                        std::map<std::size_t, RecordRows>& arrays, std::size_t index)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     const auto array = types.rec(type);
     const auto element = in.canonical(array.inner);
@@ -1879,9 +1893,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(at, unsupported_object_initializer, ast::Loc{source_item, field.name_token});
       values.push_back(static_scalar_zero(in, target, leaf));
     }
-    const auto zero = sema::Values(in, types).aggregate(ast::without_cv(element), values);
-    elements.assign(array.bound, zero);
-    return complete_static_array(in, target, type, elements);
+    if (values.empty()) return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+    arrays.emplace(index, RecordRows{&found->second, array.bound, std::move(values), {}});
+    return ast::ConstId::none;
   };
 
   // N3096 §§6.6, 6.7.10. A designator changes the current member.
@@ -1900,10 +1914,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     remaining_table_bytes -= record.placement.size;
     std::vector<ast::ConstId> values;
     values.reserve(members.size());
+    std::map<std::size_t, RecordRows> arrays;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
       if (types.is_array(field)) {
-        const auto zero = zero_array_member(field, next, member.name_token);
+        const auto zero = prepare_array_member(field, next, member.name_token, arrays, values.size());
         if (!zero) return std::unexpected(zero.error());
         values.push_back(*zero);
         continue;
@@ -1912,38 +1927,141 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
       values.push_back(static_scalar_zero(in, target, field));
     }
-    ++next;
-    std::size_t cursor = 0;
-    while (kind(next) != r_brace) {
-      if (kind(next) == period) {
-        if (kind(++next) != identifier) return failure(next, expected_initializer_member);
-        const auto member = record.ordinals.find(name_at(next));
-        if (member == record.ordinals.end()) return failure(next, unknown_initializer_member);
-        cursor = member->second;
-        if (kind(++next) != equal) return failure(next, expected_designator_equal);
-        ++next;
-      }
-      if (cursor >= members.size()) return failure(next, excess_record_initializer_elements);
+    const auto scalar = [&](ast::QualType field) -> std::expected<ast::ConstId, TranslationUnitError> {
       const auto range = scalar_initializer_range(tokens, next);
       if (!range) return failure(range.error(), unsupported_object_initializer);
       if (range->next == next) return failure(next, unsupported_object_initializer);
-      const auto field = in.canonical(members[cursor].type);
-      if (types.is_array(field)) {
-        // Only an empty clause is admitted, so even a repeated
-        // designator retains the already constructed typed zero.
-        if (!range->empty_braces()) return failure(next, unsupported_object_initializer);
-      } else {
-        const auto value = file_scalar(field, *range, false);
-        if (!value) return std::unexpected(value.error());
-        values[cursor] = *value;
-      }
-      ++cursor;
+      // The existing scalar array member subset accepts only {}.
+      if (types.is_array(field) && !range->empty_braces()) return failure(next, unsupported_object_initializer);
       next = range->next;
-      if (kind(next) == r_brace) break;
-      if (kind(next) != comma) return failure(next, unsupported_object_initializer);
+      if (types.is_array(field)) return ast::ConstId::none;
+      return file_scalar(field, *range, false);
+    };
+
+    // N3096 §6.7.10/17–24, N3220 §6.7.11. Each brace pair has
+    // its own current object. A designator resets to this level,
+    // even after the last positional clause. Without braces continue
+    // at the next leaf, climbing only as far as the enclosing list.
+    enum class Level { member, element, field };
+    struct Cursor {
+      Level level;
+      std::size_t member = 0;
+      ast::u64 element = 0;
+      std::size_t field = 0;
+    };
+    const auto select_member = [&](const CompleteRecord& owner, std::size_t& index)
+        -> std::expected<void, TranslationUnitError> {
+      if (kind(++next) != identifier) return failure(next, expected_initializer_member);
+      const auto selected = owner.ordinals.find(name_at(next));
+      if (selected == owner.ordinals.end()) return failure(next, unknown_initializer_member);
+      index = selected->second;
       ++next;
+      return {};
+    };
+    const auto list = [&](this auto&& parse, Cursor start) -> std::expected<void, TranslationUnitError> {
+      auto cursor = start;
+      ++next;  // opening brace
+      while (kind(next) != r_brace) {
+        const bool designated = kind(next) == period || kind(next) == l_square;
+        if (designated) {
+          cursor = start;
+          if (cursor.level == Level::member) {
+            if (kind(next) != period) return failure(next, expected_initializer_member);
+            const auto named = select_member(record, cursor.member);
+            if (!named) return named;
+          }
+        }
+        if (cursor.member >= members.size()) return failure(next, excess_record_initializer_elements);
+        const auto field = in.canonical(members[cursor.member].type);
+        const auto found_array = arrays.find(cursor.member);
+        auto* rows = found_array == arrays.end() ? nullptr : &found_array->second;
+        if (designated) {
+          bool needs_equal = true;
+          if (cursor.level == Level::element || (cursor.level == Level::member && kind(next) == l_square)) {
+            if (!rows || kind(next) != l_square) return failure(next, expected_array_designator_index);
+            const auto selected = file_designator(next, rows->count, rows->count, period);
+            if (!selected) return std::unexpected(selected.error());
+            cursor.element = selected->index;
+            cursor.level = selected->chained ? Level::field : Level::element;
+            needs_equal = selected->chained;
+          }
+          if (cursor.level == Level::field) {
+            if (kind(next) != period) return failure(next, expected_initializer_member);
+            const auto named = select_member(*rows->record, cursor.field);
+            if (!named) return named;
+          }
+          if (needs_equal) {
+            if (kind(next) != equal) return failure(next, expected_designator_equal);
+            ++next;
+          }
+        }
+        if (rows && cursor.level == Level::member && kind(next) == l_brace) {
+          rows->writes.clear();
+          const auto nested = parse({Level::element, cursor.member});
+          if (!nested) return nested;
+          ++cursor.member;
+        } else if (rows) {
+          if (cursor.level == Level::member) cursor.level = Level::element;
+          if (cursor.element >= rows->count) return failure(next, excess_array_initializer_elements);
+          const auto width = rows->zero.size();
+          const auto first = cursor.element * width;
+          if (cursor.level == Level::element && kind(next) == l_brace) {
+            // Whole-row replacement drops omitted values and their
+            // relocations. A single-field override keeps its siblings.
+            rows->writes.erase(rows->writes.lower_bound(first), rows->writes.lower_bound(first + width));
+            const auto nested = parse({Level::field, cursor.member, cursor.element});
+            if (!nested) return nested;
+            ++cursor.element;
+          } else {
+            cursor.level = Level::field;
+            if (cursor.field >= width) return failure(next, excess_record_initializer_elements);
+            const auto& leaf = result.records[rows->record->index].members[cursor.field];
+            const auto value = scalar(in.canonical(leaf.type));
+            if (!value) return std::unexpected(value.error());
+            rows->writes[first + cursor.field] = *value;
+            if (++cursor.field == width && start.level != Level::field) {
+              cursor.field = 0;
+              ++cursor.element;
+              cursor.level = Level::element;
+            }
+          }
+          if (cursor.element == rows->count && start.level == Level::member)
+            cursor = {Level::member, cursor.member + 1};
+        } else {
+          const auto value = scalar(field);
+          if (!value) return std::unexpected(value.error());
+          if (!types.is_array(field)) values[cursor.member] = *value;
+          ++cursor.member;
+        }
+        if (kind(next) == r_brace) break;
+        if (kind(next) != comma) return failure(next, unsupported_object_initializer);
+        ++next;
+      }
+      ++next;
+      return {};
+    };
+    const auto parsed = list({Level::member});
+    if (!parsed) return std::unexpected(parsed.error());
+    if (!declarator_end(next)) return failure(next, unsupported_object_initializer);
+    // Materialize the final rows once. Repeated brace resets visit only
+    // explicit writes, never the entire unwritten tail of the array.
+    for (const auto& [index, rows] : arrays) {
+      const auto field = in.canonical(members[index].type);
+      const auto element = ast::without_cv(in.canonical(types.rec(field).inner));
+      const auto zero = sema::Values(in, types).aggregate(element, rows.zero);
+      std::vector<ast::ConstId> elements(rows.count, zero);
+      const auto width = rows.zero.size();
+      for (auto it = rows.writes.begin(); it != rows.writes.end();) {
+        const auto row = it->first / width;
+        auto cells = rows.zero;
+        do {
+          cells[it->first % width] = it->second;
+          ++it;
+        } while (it != rows.writes.end() && it->first / width == row);
+        elements[row] = sema::Values(in, types).aggregate(element, cells);
+      }
+      values[index] = complete_static_array(in, target, field, elements);
     }
-    if (!declarator_end(++next)) return failure(next, unsupported_object_initializer);
     return sema::Values(in, types).aggregate(type, values);
   };
 
