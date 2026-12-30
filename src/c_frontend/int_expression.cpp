@@ -1772,7 +1772,7 @@ private:
     // used for member lookup, without evaluating a record operand.
     const auto element = types.innermost_array_element(type);
     std::optional<ast::Placed> layout;
-    if (types.is_class(element) && calls_ && calls_->lookup_member && bounds.empty() &&
+    if (types.is_class(element) && calls_ && calls_->lookup_member &&
         !grouped_pointer && ast::cv_of(element) == ast::Cv::none) {
       const auto record = calls_->lookup_member->placement(element);
       if (!record) return failure_at(operand_at, record.error());
