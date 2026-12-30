@@ -5174,7 +5174,8 @@ void matrix_row_size_arguments() {
       };
       reject(grouped, "struct Grid { short other[5][7]; };\n", "rows");
       reject(program("r->rows[missing]"), initial, "missing");
-      reject(program("r->rows[r]"), initial, "[r]");
+      reject(program("r->rows[r]"), initial, "r]");
+      reject(program("r->rows[out]"), initial, "[out]");
       verify(grouped, initial, 6);
       check(before && object(warm) == before, "repair restores the original unevaluated row argument");
       config.standard = ycxx::lex::SourceStandard::cxx26;
