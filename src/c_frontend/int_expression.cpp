@@ -1479,9 +1479,11 @@ private:
         return reject(unsupported_indexed_member);
       const auto element = types.rec(type).inner;
       if (!types.is_class(element)) {
-        if (ast::builtin_of(in_, element) != ast::Builtin::int_ || !types.fixed_scalar_placement(type))
-          return reject(unsupported_indexed_member);
+        // N3096 §§6.5.2.1, 6.5.16. The same integer family as a
+        // scalar subscript. Preserve const for the lvalue check below.
         if (sema::Types::is_volatile(element)) return reject(unsupported_assignment_member_type);
+        if (!admitted_integer_object(in_, element) || !types.fixed_scalar_placement(type))
+          return reject(unsupported_indexed_member);
       }
     } else if (use == FieldUse::update) {
       if (member->field.bit_width || ast::cv_of(type) != ast::Cv::none || builtin != ast::Builtin::int_)
