@@ -565,7 +565,9 @@ private:
                         (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>() ||
                          record_slot(value));
       const bool address = unary && builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
-      if (!record_pointer(in_, value.type) || (!read && !address))
+      // N3096 §6.3.2.1/3. A decayed array already supplies a pointer
+      // value. Check its element type and qualifiers below as for &a[0].
+      if (!record_pointer(in_, value.type) || (!read && !address && !value.array_type))
         return failure_at(at, unsupported_pointer_assignment);
     } else if (member) {
       return failure_at(at, unsupported_member_assignment_value);
@@ -1229,8 +1231,9 @@ private:
               const auto element = sema::Types(in_, target_).rec(type).inner;
               if (in_.types.is<ast::TClass>(in_.canonical(element))) {
                 const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
-                const bool argument = record_operand_site_ == pos_ && (next == Tk::comma || next == Tk::r_paren);
-                if ((!unevaluated_ && !argument && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
+                const bool operand = record_operand_site_ == pos_ &&
+                                     (pos_ + 1 == end_ || next == Tk::comma || next == Tk::r_paren);
+                if ((!unevaluated_ && !operand && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
                     !calls_->lookup_member->complete(element))
                   return failure(unsupported_identifier_operand);
                 ++pos_;
