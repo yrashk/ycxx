@@ -6309,6 +6309,253 @@ void integer_member_store_sequences() {
   }
 }
 
+// #4067. N3096 §§6.5, 6.5.16 and 6.5.16.1. Adapt a80c83529 to
+// the shared scalar assignment path and the current target profiles.
+void chained_member_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  static_assert(ast::relation<ast::ScalarAssign>(0, 1) == ast::Relation::unsequenced &&
+                ast::relation<ast::ScalarAssign>(1, 0) == ast::Relation::unsequenced);
+  static_assert(ast::relation<ast::Assign>(0, 1) == ast::Relation::after &&
+                ast::relation<ast::Assign>(1, 0) == ast::Relation::before);
+  constexpr auto file = "/c23-chain/store.c";
+  constexpr auto header = "/c23-chain/tally.h";
+  constexpr std::string_view layout =
+      "typedef struct Tally {\n"
+      "  unsigned long wide;\n  unsigned int small;\n  int third;\n"
+      "  const int locked;\n  volatile unsigned int watched;\n"
+      "  unsigned int packed : 3;\n  char *label;\n"
+      "} Tally;\ntypedef Tally *TallyRef;\n";
+  const auto program = [](std::string_view statement, std::string_view params = "TallyRef const state") {
+    return std::format("#include \"tally.h\"\nint reset_tally({}) {{ {} return 73; }}\n", params, statement);
+  };
+  const auto original = program("state->wide = state->small = 4294967297UL;");
+  const auto edited = "\n" + program("state->wide = state->small = 4294967363UL;");
+  constexpr std::uint64_t original_value = 4294967297, edited_value = 4294967363;
+  const auto inspect = [&](pl::Session& session, std::string_view text, std::uint64_t value) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entity = std::ranges::find(unit.entities, std::string_view("reset_tally"), &pl::Entity::name);
+    if (entity == unit.entities.end()) return false;
+    const auto fn = std::ranges::find(unit.functions, entity->id, &pl::FunctionDef::entity);
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (fn == unit.functions.end() || !tree.is<ast::Compound>(fn->body.tree)) return false;
+    const auto statements = tree.children(tree.get<ast::Compound>(fn->body.tree).stmts);
+    if (statements.size() != 2 || !tree.is<ast::ExprStmt>(statements[0].id) || !tree.is<ast::Return>(statements[1].id))
+      return false;
+    const auto expr = tree.get<ast::ExprStmt>(statements[0].id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discarded = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discarded.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discarded.operand.id))
+      return false;
+    const auto outer = tree.get<ast::ScalarAssign>(discarded.operand.id);
+    const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto small = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto conversion_from = [&](ast::Child child, ast::QualType to) -> std::optional<ast::Child> {
+      if (!tree.is<ast::ImplicitConversion>(child.id)) return std::nullopt;
+      const auto step = tree.get<ast::ImplicitConversion>(child.id);
+      if (step.conversion != ast::ConversionKind::integral || step.info.type != to) return std::nullopt;
+      return ast::Child{step.operand.id, child.at + step.operand.at};
+    };
+    const auto inner_child = conversion_from(outer.rhs, wide);
+    if (!inner_child || !tree.is<ast::ScalarAssign>(inner_child->id)) return false;
+    const auto inner = tree.get<ast::ScalarAssign>(inner_child->id);
+    if (outer.op != ast::AssignOp::assign || inner.op != ast::AssignOp::assign ||
+        outer.computation != wide || inner.computation != small ||
+        outer.info.category != ast::ValueCategory::prvalue || outer.info.type != wide ||
+        inner.info.category != ast::ValueCategory::prvalue || inner.info.type != small) return false;
+    const auto literal_child = conversion_from(inner.rhs, small);
+    if (!literal_child || !tree.is<ast::Literal>(literal_child->id)) return false;
+    const auto literal = tree.get<ast::Literal>(literal_child->id);
+    if (literal.info.type != wide || ast::int_bits(in, literal.value) != ast::Bits128{value, 0}) return false;
+
+    const auto at = [&](ast::u32 offset) {
+      return session.byte_offset(tu, {fn->item, fn->body_offset + offset});
+    };
+    const auto outer_at = statements[0].at + expr.at + discarded.operand.at;
+    const auto inner_at = outer_at + inner_child->at;
+    const auto check_field = [&](ast::Child child, ast::u32 start, std::string_view name,
+                                 ast::QualType type, ast::u32 ordinal) {
+      if (!tree.is<ast::Member>(child.id)) return false;
+      const auto member = tree.get<ast::Member>(child.id);
+      if (!member.arrow || member.field != ordinal || member.info.type != type ||
+          member.info.category != ast::ValueCategory::lvalue || tree.width(child.id) != 3 ||
+          !tree.is<ast::ImplicitConversion>(member.object.id)) return false;
+      const auto base = tree.get<ast::ImplicitConversion>(member.object.id);
+      if (base.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(base.operand.id) ||
+          tree.get<ast::LocalRef>(base.operand.id).local != 0) return false;
+      const auto written = text.find(std::format("state->{}", name));
+      const auto field = at(start + child.at + 2);
+      const auto definition = session.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(field)});
+      return at(start) == written && at(start + child.at) == written && field == written + 7 &&
+          definition && definition->path == header && definition->offset == layout.find(name);
+    };
+    const auto written_literal = text.find(std::to_string(value));
+    if (!check_field(outer.lhs, outer_at, "wide", wide, 0) || !check_field(inner.lhs, inner_at, "small", small, 1) ||
+        at(outer_at + 3) != text.find('=', text.find("state->wide")) ||
+        at(inner_at + 3) != text.find('=', text.find("state->small")) ||
+        at(inner_at + literal_child->at) != written_literal ||
+        at(outer_at + tree.width(discarded.operand.id) - 1) != written_literal ||
+        at(inner_at + tree.width(inner_child->id) - 1) != written_literal ||
+        at(statements[0].at + tree.width(statements[0].id) - 1) != text.find(';', written_literal)) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, entity->id});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    std::array<std::optional<ir::NodeId>, 2> stores;
+    for (const auto node : body.nodes_of(ir::BlockId{0})) {
+      const auto op = body.node(node).op;
+      if (op != ir::Op::store && op != ir::Op::load) continue;
+      const auto operands = body.operands_of(node);
+      const auto& address = body.value(operands[1]);
+      if (address.param || body.node(ir::NodeId(address.def)).op != ir::Op::ptr_member) continue;
+      const auto path = body.imms_of(ir::NodeId(address.def));
+      if (op != ir::Op::store || path.size() != 3 || path[1] != 1) return false;
+      const ast::u32 ordinal = path[2] == ir::encode({ir::Step::field, 0}) ? 0u : 1u;
+      if (path[2] != ir::encode({ir::Step::field, ordinal}) || stores[ordinal]) return false;
+      stores[ordinal] = node;
+    }
+    if (!stores[0] || !stores[1]) return false;
+    const auto outer_value = body.operands_of(*stores[0]).back();
+    const auto inner_value = body.operands_of(*stores[1]).back();
+    const auto outer_conversion = ir::NodeId(body.value(outer_value).def);
+    const auto inner_conversion = ir::NodeId(body.value(inner_value).def);
+    if (body.value(outer_value).type != ir::Ty::of(wide) || body.value(inner_value).type != ir::Ty::of(small) ||
+        body.node(outer_conversion).op != ir::Op::iconv || body.node(inner_conversion).op != ir::Op::iconv ||
+        body.operands_of(outer_conversion).size() != 1 ||
+        body.operands_of(outer_conversion).front() != inner_value ||
+        body.operands_of(inner_conversion).size() != 1) return false;
+    const auto original_constant = body.operands_of(inner_conversion).front();
+    const auto definition = ir::NodeId(body.value(original_constant).def);
+    if (body.value(original_constant).type != ir::Ty::of(wide) || body.node(definition).op != ir::Op::const_ ||
+        body.imms_of(definition).size() != 1 ||
+        body.imms_of(definition).front() != std::to_underlying(literal.value)) return false;
+    if (std::ranges::count_if(body.nodes_of(ir::BlockId{0}), [&](ir::NodeId node) {
+          const auto immediates = body.imms_of(node);
+          return body.node(node).op == ir::Op::const_ && immediates.size() == 1 &&
+                 immediates.front() == std::to_underlying(literal.value);
+        }) != 1) return false;
+    const auto boundary = [&](ir::Op op) {
+      return std::ranges::find(body.nodes, op, &ir::Node::op) - body.nodes.begin();
+    };
+    const auto begin = boundary(ir::Op::useq__begin);
+    const auto next = boundary(ir::Op::useq__next);
+    for (auto marker : {ir::Op::useq__begin, ir::Op::useq__next, ir::Op::useq__end})
+      if (std::ranges::count(body.nodes, marker, &ir::Node::op) != 1) return false;
+    const auto end = boundary(ir::Op::useq__end);
+    // The outer operand evaluations are unsequenced. Both finish before the outer store.
+    const auto outer_address = body.value(body.operands_of(*stores[0])[1]).def;
+    const auto inner_address = body.value(body.operands_of(*stores[1])[1]).def;
+    return begin < outer_address && outer_address < next && next < inner_address &&
+           inner_address < std::to_underlying(*stores[1]) && std::to_underlying(*stores[1]) < end &&
+           end < std::to_underlying(*stores[0]);
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      const auto install = [&](pl::Session& session, std::string text, std::string_view fields = {}) {
+        session.db().set<pp::FileContent>(pp::path_id(header), std::string(fields.empty() ? layout : fields));
+        session.set_source(tu, file, std::move(text), "chain.o", {}, config);
+      };
+      const auto object = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+      pl::Session warm, cold;
+      install(warm, original);
+      const auto before = object(warm);
+      check(before && inspect(warm, original, original_value),
+            "C chained assignment preserves both member spans, prvalues, conversions and separate stores");
+      install(warm, edited);
+      install(cold, edited);
+      const auto after = object(warm);
+      check(before && after && before != after && after == object(cold) &&
+            inspect(warm, edited, edited_value) && inspect(cold, edited, edited_value),
+            "an LP64 literal edit updates both converted stores and source sites cold and resident");
+      const auto local = program("int x = 1; int y = 2; x = y = state->wide = state->small = 0;");
+      install(warm, local);
+      check(object(warm).has_value(), "local assignments consume the outer member assignment value");
+      const auto reject = [&](std::string_view statement, std::string_view at,
+                              std::string_view params = "TallyRef const state") {
+        const auto text = program(statement, params);
+        install(warm, text);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(at) &&
+              !object(warm), statement);
+      };
+      reject("state->wide = other->small = 1;", "other->", "TallyRef state, TallyRef other");
+      reject("state->small = state->small = 1;", "small");
+      reject("state->wide = state->locked = 1;", "locked");
+      reject("state->wide = state->watched = 1;", "watched");
+      reject("state->wide = state->packed = 1;", "packed");
+      reject("state->wide = state->label = 0;", "label");
+      reject("state->wide = state->small = state->third = 1;", "state->third");
+      reject("state->wide = (state++)->small = 1;", "state++");
+      reject("state->wide = state->small = n;", "n;", "TallyRef state, int n");
+      reject("state->wide = state->small = n++;", "n++", "TallyRef state, int n");
+      const std::string overlap =
+          "union Overlap { unsigned long wide; unsigned int small; };\n"
+          "int reset_tally(union Overlap *state) { state->wide = state->small = 1; return 73; }\n";
+      install(warm, overlap);
+      const auto& union_diagnostic = warm.get<pl::TuFront>(tu);
+      check(union_diagnostic.has_errors() && !union_diagnostic.messages.empty() &&
+            union_diagnostic.messages.front().offset == overlap.rfind("union Overlap") && !object(warm),
+            "overlapping union members remain outside the accepted receiver declaration");
+
+      const auto excluded = [&](const std::string& fields, std::string_view statement, std::string_view member) {
+        const auto text = program(statement);
+        install(warm, text, fields);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(member) &&
+              !object(warm), statement);
+      };
+      const std::string enumeration = "typedef enum { Off, On } Mode; struct Tally { int plain; Mode mode; }; "
+                                      "typedef struct Tally *TallyRef;\n";
+      excluded(enumeration, "state->plain = state->mode = 0;", "mode");
+      excluded(enumeration, "state->mode = state->plain = 0;", "mode");
+      if (mode == ast::Compatibility::gcc) {
+        std::string atomic(layout);
+        atomic.replace(layout.find("int third;"), std::string_view("int third;").size(), "_Atomic(int) third;");
+        atomic += "int f(TallyRef state) { state->wide = state->third = 1; return 0; }";
+        install(warm, atomic);
+        const auto& front = warm.get<pl::TuFront>(tu);
+        check(front.has_errors() && !object(warm) && !front.messages.empty() &&
+              (front.messages.front().offset == atomic.find("_Atomic") ||
+               front.messages.front().offset == atomic.rfind("third")),
+              "reject an atomic member at its declaration or its use in a chain");
+      }
+      install(warm, original);
+      check(before && object(warm) == before && inspect(warm, original, original_value),
+            "repair restores the original located assignments and target object");
+
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/c23-chain/store.cpp",
+          "struct Tally { unsigned long wide; unsigned int small; }; "
+          "int f(Tally *p) { p->wide = p->small = 0; return 73; }", "chain.o", {}, config);
+      const auto ordered = [&] {
+        const auto& unit = cpp.get<pl::TuUnit>(tu);
+        if (unit.front_failed || unit.functions.size() != 1) return false;
+        const auto& lowered = cpp.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+        if (!lowered.body || !ir::verify(*lowered.body)) return false;
+        const auto& graph = *lowered.body;
+        unsigned selected = 0;
+        for (auto node : graph.nodes_of(ir::BlockId{0})) {
+          if (graph.node(node).op == ir::Op::useq__begin) return false;
+          if (graph.node(node).op != ir::Op::ptr_member) continue;
+          const auto path = graph.imms_of(node);
+          if (selected >= 2 || path.size() != 3 || path[2] != ir::encode({ir::Step::field, 1u - selected}))
+            return false;
+          ++selected;
+        }
+        return selected == 2;
+      };
+      check(object(cpp) && ordered(), "C++ sequences the nested member assignment before the outer destination");
+    }
+  }
+}
+
 // #4025. N3096 §§6.8.2–4. Adapt 7d343a33b to the shared statement and
 // scalar assignment representation. Both paths continue after the guarded store.
 void guarded_member_stores() {
@@ -10083,6 +10330,7 @@ int main(int argc, char** argv) {
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
+    chained_member_stores();
     guarded_member_stores();
     callback_member_stores();
     wide_record_callbacks();
