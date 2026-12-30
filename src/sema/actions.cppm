@@ -716,6 +716,14 @@ struct WrittenTemplateArgument {
   u32 end;
 };
 
+// [stmt.label], N3096 §§6.2.1, 6.2.3. Ordinary lookup never participates.
+// C uses a fresh table per function. C++ additionally partitions a table
+// by local scope for nested functions such as lambda call operators.
+template<class Point>
+auto find_label(std::vector<Point>& labels, NameId name, EntityId scope = EntityId::none) {
+  return std::ranges::find_if(labels, [&](const Point& l) { return l.scope == scope && l.name == name; });
+}
+
 class Sema {
 public:
   Sema(World& w, ast::Builder& b, Questions& q, std::vector<engine::Diagnostic>& diags, ast::ItemId item,
@@ -4970,16 +4978,14 @@ public:
   // checked when the body ends (`check_labels`).
   void define_label(NameId name, u32 at_, bool maybe_unused) {
     const EntityId scope = local_scope();
-    if (std::ranges::any_of(labels_, [&](const LabelPoint& l) { return l.scope == scope && l.name == name; }))
+    if (find_label(labels_, name, scope) != labels_.end())
       diag(at_, Diag::redefined_label, name);
     else labels_.push_back({name, at_, initialized_in_scope(), scope, maybe_unused});
   }
   void use_label(NameId name, u32 at_) { gotos_.push_back({name, at_, initialized_in_scope(), local_scope()}); }
   void check_labels() {
     for (const LabelPoint& g : gotos_) {
-      auto l = std::ranges::find_if(labels_, [&](const LabelPoint& label) {
-        return label.scope == g.scope && label.name == g.name;
-      });
+      auto l = find_label(labels_, g.name, g.scope);
       if (l == labels_.end()) {
         diag(g.at, Diag::undeclared_label, g.name);
       } else {

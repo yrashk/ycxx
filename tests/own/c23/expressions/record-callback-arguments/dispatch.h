@@ -20,3 +20,16 @@ int fold(Visit visit, struct Block block, int seed) {
     if (block.lane[0] != 2 || block.lane[5] != -13) return -1;
     return seed;
 }
+
+// Only one argument accesses slot. Check the stored value in the next statement.
+int step(Visit visit, struct Block block, int slot) {
+    int result = visit(block, slot++, -17);
+    if (slot != 3 || result != 1) return 1;
+    result = visit(block, -19, ++slot);
+    if (slot != 4 || result != 2) return 2;
+    result = visit(block, slot--, -23);
+    if (slot != 3 || result != 3) return 3;
+    result = visit(block, -29, --slot);
+    if (slot != 2 || result != 4) return 4;
+    return 0;
+}

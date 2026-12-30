@@ -26,7 +26,7 @@ bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_vo
 enum class PrototypeUse { declaration, definition, callback, callback_declaration };
 
 bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse use,
-                         std::optional<LookupPrototypeEnumInteger> lookup_enum_integer = std::nullopt,
+                         std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt,
                          std::set<ast::QualType>* checked_callbacks = nullptr,
                          std::optional<ast::QualType> va_list_parameter = std::nullopt,
                          std::optional<AdmitsRecordParameter> admits_record = std::nullopt) {
@@ -52,15 +52,15 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
            (*lookup_enum_integer)(component).has_value();
   };
   // N3096 §§6.7.6.1, 6.7.6.3. Direct functions can accept pointers to
-  // first-order C prototypes. Only declarations can return them. Check the
-  // signature once per TU and use. Forming a callback type in a
-  // declaration does not establish support for its use in a definition.
+  // first-order C prototypes. Only declarations can return them.
+  // Even in a definition the parameter is a pointer, not a call.
+  // Validate its signature once. Check record completion and the
+  // supported ABI shape at each call in source order.
   const auto direct_callback = [&](ast::QualType component) {
     if (callback || !ast::is_pointer(in, component)) return false;
     const auto pointee = in.canonical(ast::pointee_of(in, component));
     if (checked_callbacks && checked_callbacks->contains(pointee)) return true;
-    const auto nested = direct_declaration ? PrototypeUse::callback_declaration : PrototypeUse::callback;
-    if (!supported_prototype(in, pointee, nested)) return false;
+    if (!supported_callback_declaration(in, pointee)) return false;
     if (checked_callbacks) checked_callbacks->insert(pointee);
     return true;
   };
@@ -109,7 +109,7 @@ ast::Linkage file_scope_linkage(ast::DeclKind kind, ast::Storage storage, ast::L
 }
 
 std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunctions::declare(
-    const FunctionDeclaration& declaration, std::optional<LookupPrototypeEnumInteger> lookup_enum_integer,
+    const FunctionDeclaration& declaration, std::optional<LookupEnumInteger> lookup_enum_integer,
     std::optional<ast::QualType> va_list_parameter, std::optional<AdmitsRecordParameter> admits_record) {
   using enum FunctionDeclarationProblem;
   auto failure = [&](FunctionDeclarationProblem problem, std::optional<PrototypeSite> previous = std::nullopt) {
@@ -130,8 +130,7 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   const bool enum_parameter = std::ranges::any_of(params, enumeration);
   const bool enum_component = enumeration(incoming.ret) || enum_parameter;
   if (enum_parameter && declaration.definition) return failure(unsupported_enum_prototype_definition);
-  auto& checked = declaration.definition ? definition_callbacks_ : declaration_callbacks_;
-  if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked, va_list_parameter, admits_record))
+  if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_, va_list_parameter, admits_record))
     return failure(unsupported_type);
   const auto storage = declaration.storage;
   if (storage != ast::Storage::none && storage != ast::Storage::extern_ && storage != ast::Storage::static_)

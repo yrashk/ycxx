@@ -403,10 +403,13 @@ void complete_struct_typedef_sizeof() {
              "typedef struct Waiting Waiting;\n"
              "static_assert(sizeof(Waiting) > 0);\n",
            }) {
+        const std::string_view expected = invalid.contains("static_assert")
+            ? "invalid C integer constant expression in static assertion"
+            : "C sizeof requires a complete object type";
         install(warm, invalid);
         const auto& front = warm.get<pl::TuFront>(tu);
         check(front.has_errors() && front.messages.size() == 1 &&
-              front.messages.front().text == "C sizeof requires a complete object type" &&
+              front.messages.front().text == expected &&
               front.messages.front().offset == invalid.rfind("Waiting") &&
               !warm.get<pl::Tu>({tu}).object,
               "an incomplete operand remains a visible typedef and fails at its written use");

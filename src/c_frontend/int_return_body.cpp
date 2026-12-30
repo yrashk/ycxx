@@ -3,6 +3,7 @@ module ycxx.c23.int_return_body;
 import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
+import ycxx.c23.function_declarations;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
 import ycxx.c23.int_expression;
@@ -174,7 +175,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
-    std::optional<LookupLocalStruct> lookup_struct, std::optional<ast::QualType> enum_result_integer) {
+    std::optional<LookupLocalStruct> lookup_struct, std::optional<LookupEnumInteger> lookup_enum_integer) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -205,6 +206,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto function = in.types.get<ast::TFunction>(function_type);
   const auto params = in.seqs.elements(function.params);
   const bool returns_void = ast::is_void(in, function.ret);
+  const auto enum_result_integer = lookup_enum_integer ? (*lookup_enum_integer)(function.ret) : std::nullopt;
   const bool returns_enum = in.types.is<ast::TEnum>(function.ret) && enum_result_integer &&
       (*enum_result_integer == ast::builtin(in, ast::Builtin::int_) ||
        *enum_result_integer == ast::builtin(in, ast::Builtin::unsigned_int));
@@ -241,7 +243,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     // N3096 §§6.7.6.3, 6.9.1. A named callback is a pointer object.
     // Its signature was checked with the prototype. Preserve the slot's cv.
-    const bool callback_parameter = param.name && (returns_void || ast::builtin_of(in, function.ret) == ast::Builtin::int_) &&
+    const bool callback_parameter = param.name &&
+        (returns_void || admitted_callback_integer(in, ast::without_cv(function.ret))) &&
         ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type)) &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     const bool record_value = in.types.is<ast::TClass>(type) && lookup_member &&
@@ -279,7 +282,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
-      if (admitted_scalar_object(in, type)) return *index;
+      if (admitted_scalar_object(in, type) || in.types.is<ast::TEnum>(type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (hides_file_object(operand) || lookup(operand))
@@ -337,7 +340,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
-                          !body_enumerators, va_list_parameter};
+                          !body_enumerators, va_list_parameter, lookup_enum_integer};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token};
@@ -352,12 +355,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     bool switch_entry;
     u32 automatic_elements = 0;
   };
+  // A block token identifies its scope even among siblings. Its last
+  // automatic slot uniquely identifies the prefix of declarations in it.
+  using JumpPath = std::vector<std::pair<u32, u32>>;
+  JumpPath path;
   u32 active_elements = 0;
   // Each direct entry emits fresh storage for each crossed local.
   // Charge arrays by their scalar count to bound both frame and IR
   // growth across all dispatch edges, including nested switches.
   u32 remaining_bypasses = 65536;
   const auto leave_scope = [&](const Scope& scope) {
+    path.pop_back();
     active_elements -= scope.automatic_elements;
     for (const auto& [name, previous] : scope.previous) {
       if (previous) slots.at(name) = *previous;
@@ -368,7 +376,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto alias = visible_typedef(begin + offset);
     if (!alias) return std::nullopt;
     const auto type = in.canonical(*alias);
-    if (!admitted_scalar_object(in, type) && !ast::is_array(in, type))
+    if (!admitted_scalar_object(in, type) && !ast::is_array(in, type) && !in.types.is<ast::TEnum>(type))
       return std::nullopt;
     return alias;
   };
@@ -378,7 +386,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!alias || !in.types.is<ast::TClass>(in.canonical(*alias))) return std::nullopt;
     return alias;
   };
+  const auto identifier_label = [&](u32 at) { return kind(at) == identifier && kind(at + 1) == colon; };
   const auto starts_declaration = [&](u32 at) {
+    if (identifier_label(at)) return false;
     if (kind(at) == kw_volatile) {
       while (kind(at) == kw_const || kind(at) == kw_volatile) ++at;
       return kind(at) == kw_struct || record_alias(at);
@@ -867,7 +877,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         // covers the array, without synthesizing a list per element.
         const sema::Types types(in, target);
         const auto leaf = types.innermost_array_element(type);
-        if (ast::cv_of(leaf) != ast::Cv::none) return failure(unsupported_local_initializer, pos);
+        // N3096 §6.7.10. Empty initialization writes the initial value
+        // even for const elements. Keep their type on the ValueInit so
+        // later decay and assignment still see the qualification.
+        if (ast::cv_of(leaf) != ast::Cv::none && leaf != ast::builtin(in, ast::Builtin::int_, ast::Cv::const_))
+          return failure(unsupported_local_initializer, pos);
         if (in.types.is<ast::TClass>(leaf)) {
           if (!types.rec(type).bound || !lookup_struct || !lookup_struct->nested(leaf))
             return failure(unsupported_local_initializer, pos);
@@ -909,8 +923,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           if (kind(token) == plus || kind(token) == minus) ++token;
           const bool literal = kind(token) == int_lit;
           const bool single = token == range->begin;
-          const bool named = single && kind(token) == identifier &&
-              (callback || (!pointer && !hidden(name_at(token))));
+          // N3096 §§6.2.1, 6.3.2.1, 6.7.10. A nonvolatile integer
+          // read has no side effects. Let automatic_initializer handle
+          // the actual read, self-reference check and assignment conversion.
+          const auto named_clause = [&](ast::NameId operand) {
+            if (callback) return true;
+            if (pointer) return false;
+            if (const auto index = find_local(operand))
+              return operand == name || admitted_integer_object(in, locals[*index].type);
+            return !hidden(operand);
+          };
+          const bool named = single && kind(token) == identifier && named_clause(name_at(token));
           if (token + 1 != range->end ||
               !(literal || named || (single && pointer && kind(token) == kw_nullptr)))
             return failure(unsupported_local_initializer, pos);
@@ -1047,6 +1070,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       auto type = in.canonical(**resolved);
       const auto declarator = pos;
       const auto base = type;
+      // N3096 §§6.7.2.2, 6.7.8, 6.7.10. The typedef identifies the
+      // enum, not its compatible integer. Keep it on the automatic slot
+      // and use the same scalar initializer as for an enum member.
+      const bool enumeration = in.types.is<ast::TEnum>(base);
+      if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !lookup_enum_integer ||
+                          !(*lookup_enum_integer)(ast::without_cv(base)) || kind(pos) != identifier ||
+                          kind(pos + 1) != equal))
+        return failure(unsupported_local_declarator, pos);
       if (!pointer_declarator(in, type, tokens, pos, RowPointers::bind, tagged ? 1u : max_pointer_depth))
         return failure(unsupported_local_declarator, pos);
       if (tagged && kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
@@ -1189,7 +1220,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level for
       // either storage duration. Each clause converts to one scalar.
       const auto leaf = array ? sema::Types(in, target).innermost_array_element(type) : type;
-      if (!tagged && !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
+      if (!tagged && !enumeration && !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). An automatic
       // scalar already has storage for &name. Reads remain unsupported here.
@@ -1219,6 +1250,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         // storage indeterminate, even on a later entry to the same block.
         // N3096 §§6.2.4, 6.8.4.2. A direct jump may skip even an
         // explicit initializer. Only fixed-size objects are admitted.
+        path.back().second = index + 1;
         if (scope.switch_entry) {
           local.flags |= ast::local_flag::bypass_indeterminate;
           const auto cost = array ? before - remaining_elements : 1u;
@@ -1299,7 +1331,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           value.error().problem == IntExpressionProblem::unsupported_identifier_operand) {
         const auto name = name_at(expression_at + 1);
         const auto slot = find_local(name);
-        if (slot ? !ast::is_pointer(in, locals[*slot].type) : file_object(name))
+        // N3096 §6.3.2.1/3. An array decays before unary *. An
+        // unsupported element type does not make its address invalid.
+        if (slot ? !ast::is_pointer(in, locals[*slot].type) && !ast::is_array(in, locals[*slot].type)
+                 : file_object(name))
           return failure(indirection_requires_pointer, expression_at);
         return failure(unsupported_indirection, expression_at + 1);
       }
@@ -1451,9 +1486,33 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     Selection* selection;
     bool in_loop;
   };
+  struct LabelPoint {
+    ast::NameId name;
+    u32 at;
+    JumpPath path;
+    ast::EntityId scope = ast::EntityId::none;
+  };
+  std::vector<LabelPoint> labels, jumps;
+  // Bound linear lookup and the cleanup snapshots kept by native lowering.
+  u32 remaining_snapshots = 65536;
   const auto statement = [&](this auto&& parse, u32 at, u32 nesting, Control* enclosing, Scope* block = nullptr) -> ParsedNode {
     const auto token = kind(at);
     if (token == semi) return std::pair{builder.add(ast::ExprStmt{}, 1), at + 1};
+    // N3096 §§6.8.1, 6.8.6.1. Resolve forward references after the body.
+    const bool label = identifier_label(at);
+    if (label || token == kw_goto) {
+      const auto cost = path.size() + locals.size() + 1;
+      if (cost > remaining_snapshots || labels.size() + jumps.size() >= 1024)
+        return failure(label_budget_exceeded, at);
+      remaining_snapshots -= u32(cost);
+      if (!label) {
+        if (kind(at + 1) != identifier) return failure(expected_goto_label, at + 1);
+        if (kind(at + 2) != semi) return failure(expected_semicolon, at + 2);
+        const auto name = name_at(at + 1);
+        jumps.push_back({name, at + 1, path});
+        return std::pair{builder.add(ast::Goto{name}, 3), at + 3};
+      }
+    }
     if (token == kw_break || token == kw_continue) {
       // N3096 §§6.8.6.2–3. A switch intercepts break but inherits the nearest
       // loop for continue. Shared lowering supplies its exit and continuation targets.
@@ -1463,7 +1522,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto jump = exits ? builder.add(ast::Break{}, 2) : builder.add(ast::Continue{}, 2);
       return std::pair{jump, at + 2};
     }
-    if (expression_start(token)) {
+    if (!label && expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
       if (kind(semicolon) != semi) return failure(expected_semicolon, semicolon);
       return operation_statement(at, semicolon, true);
@@ -1476,35 +1535,46 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return success(std::pair{*result, *semicolon + 1});
     }
     if (token != l_brace && token != kw_if && token != kw_while && token != kw_for && token != kw_do &&
-        token != kw_switch && token != kw_case && token != kw_default)
+        token != kw_switch && token != kw_case && token != kw_default && !label)
       return failure(unsupported_statement, at);
     if (nesting > max_nesting || stack::deep()) return failure(statement_nesting_too_deep, at);
 
     // N3096 §§6.8.1, 6.8.4.2. A label belongs to the closest switch,
     // even within a loop. In a compound it can precede a declaration or }.
-    if (token == kw_case || token == kw_default) {
-      auto* selection = enclosing ? enclosing->selection : nullptr;
-      const bool is_case = token == kw_case;
-      if (!selection) return failure(is_case ? misplaced_case : misplaced_default, at);
-      const auto crossed = active_elements - selection->entry_elements;
-      if (crossed > remaining_bypasses) return failure(case_entry_too_large, at);
-      remaining_bypasses -= crossed;
+    if (label || token == kw_case || token == kw_default) {
       u32 pos = at + 1;
       ast::ConstId value = ast::ConstId::none;
-      if (is_case) {
-        // N3096 §6.8.4.2. Convert to the promoted controlling type.
-        const auto converted = constant_prefix(pos, call_context(int_body), unsupported_case_value,
-                                               expected_case_colon, selection->type);
-        if (!converted) return std::unexpected(converted.error());
-        value = *converted;
-        const auto [prior, inserted] = selection->values.emplace(value, begin + at);
-        if (!inserted) {
-          auto error = failure(duplicate_case, at);
-          error.error().prior_token = prior->second;
+      const bool is_case = token == kw_case;
+      if (label) {
+        const auto name = name_at(at);
+        const auto prior = sema::find_label(labels, name);
+        if (prior != labels.end()) {
+          auto error = failure(duplicate_label, at);
+          error.error().prior_token = begin + prior->at;
           return error;
         }
-      } else if (std::exchange(selection->has_default, true)) {
-        return failure(duplicate_default, at);
+        labels.push_back({name, at, path});
+      } else {
+        auto* selection = enclosing ? enclosing->selection : nullptr;
+        if (!selection) return failure(is_case ? misplaced_case : misplaced_default, at);
+        const auto crossed = active_elements - selection->entry_elements;
+        if (crossed > remaining_bypasses) return failure(case_entry_too_large, at);
+        remaining_bypasses -= crossed;
+        if (is_case) {
+          // N3096 §6.8.4.2. Convert to the promoted controlling type.
+          const auto converted = constant_prefix(pos, call_context(int_body), unsupported_case_value,
+                                                 expected_case_colon, selection->type);
+          if (!converted) return std::unexpected(converted.error());
+          value = *converted;
+          const auto [prior, inserted] = selection->values.emplace(value, begin + at);
+          if (!inserted) {
+            auto error = failure(duplicate_case, at);
+            error.error().prior_token = prior->second;
+            return error;
+          }
+        } else if (std::exchange(selection->has_default, true)) {
+          return failure(duplicate_default, at);
+        }
       }
       if (kind(pos) != colon) return failure(expected_case_colon, pos);
       ++pos;
@@ -1516,12 +1586,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         child = {item->first, pos - at};
         pos = item->second;
       }
-      const auto label = is_case ? builder.add(ast::Case{value, child}, pos - at)
+      const auto node = label ? builder.add(ast::Label{name_at(at), child}, pos - at)
+                       : is_case ? builder.add(ast::Case{value, child}, pos - at)
                                  : builder.add(ast::Default{child}, pos - at);
-      return std::pair{label, pos};
+      return std::pair{node, pos};
     }
     if (token == l_brace) {
       const bool outer = nesting == 0;
+      path.emplace_back(at, 0);
       Scope scope{outer ? 0u : at, !outer, {}, enclosing && enclosing->selection};
       std::vector<ast::Child> children;
       u32 next = at + 1;
@@ -1535,9 +1607,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       // Early returns use the ordinary statement and lifetime paths.
       // Keep a final return until other non-fallthrough forms are verified.
-      if (outer && (returns_record_pointer || returns_record) &&
-          (children.empty() || ast::kind_of(children.back().id) != ast::Nodes::index_of<ast::Return>()))
-        return failure(unsupported_statement, next);
+      if (outer && (returns_record_pointer || returns_record)) {
+        auto tail = children.empty() ? ast::NodeId::none : children.back().id;
+        while (tail != ast::NodeId::none && ast::kind_of(tail) == ast::Nodes::index_of<ast::Label>())
+          tail = builder.get<ast::Label>(tail).stmt.id;
+        if (tail == ast::NodeId::none || ast::kind_of(tail) != ast::Nodes::index_of<ast::Return>())
+          return failure(unsupported_statement, next);
+      }
       // Bindings end at the closing brace. The shared Compound ends each
       // automatic object's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).
       leave_scope(scope);
@@ -1568,6 +1644,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // clauses and the body (N3096 §6.8.5.3, N3220 §6.8.6.4). The shared
       // For ends that scope on loop exit and treats an absent test as true.
       if (kind(at + 1) != l_paren) return failure(expected_for_open_paren, at + 1);
+      path.emplace_back(at, 0);
       Scope scope{at, true, {}, loop_context.selection != nullptr};
       const u32 init_at = at + 2;
       const auto initializer = [&]() -> ParsedNode {
@@ -1654,6 +1731,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto body = statement(0, 0, nullptr);
   if (!body) return std::unexpected(body.error());
   if (tokens.size() != body->second) return failure(unexpected_token_after_body, body->second);
+  for (const auto& jump : jumps) {
+    const auto target = sema::find_label(labels, jump.name);
+    if (target == labels.end()) return failure(undefined_label, jump.at);
+    // N3096 §§6.2.4/6, 6.8/3. A backwards jump across a declaration
+    // in a surviving block reexecutes initialization without ending
+    // storage. Only leave whole blocks until lowering models that case.
+    if (target->path.size() > jump.path.size() ||
+        !std::equal(target->path.begin(), target->path.end(), jump.path.begin()))
+      return failure(unsupported_label_transfer, jump.at);
+  }
   return builder.commit(ast::BodySema{.tree = body->first,
                                       .locals = builder.seq(std::span<const ast::LocalRec>(locals)),
                                       .expansions = builder.seq(std::span<const ast::ExpansionRec>{}),

@@ -4,6 +4,7 @@ export module ycxx.c23.int_expression;
 import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
+import ycxx.c23.function_declarations;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
@@ -77,9 +78,10 @@ enum class IntExpressionProblem {
   unknown_assignment_member,
   unmodifiable_assignment_member,
   unsupported_assignment_member_type,
-  unsupported_record_array_member,
+  unsupported_indexed_member,
   expected_member_assignment_operator,
   unsupported_member_assignment_value,
+  unsupported_member_chain,
   unsupported_callback_assignment_value,
   incompatible_callback_assignment_value,
   unsupported_nested_call,
@@ -204,6 +206,8 @@ struct StructureCopyLimits {
   std::optional<ast::u32> volatile_member;
   bool integer_parameter_shape = false;
 };
+// Supported scalar widths for typed structure calls and callbacks.
+bool admitted_callback_integer(const ast::Interners& in, ast::QualType type);
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
                                const StructureCopyLimits* record);
 struct LookupStructMember {
@@ -240,6 +244,7 @@ struct IntCallContext {
   std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt;
   bool enumerator_arguments_only = false;
   std::optional<ast::QualType> va_list_parameter = std::nullopt;
+  std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt;
   std::optional<RecordStoreContext> record_store = std::nullopt;
 };
 

@@ -643,6 +643,9 @@ class Gen {
       entry.push_back(vty(facts_.pointer_to(rt)));
       result_param_ = uint32_t(entry.size() - 1);  // 1 + its index among the value parameters
     }
+    // The state has no mask bit. Count implicit value parameters before
+    // assigning any by-value argument its bit in the 32-bit entry mask.
+    if (params.size() > 33 - entry.size()) throw Unsupported{"more than 32 parameters"};
     for (const ast::ParamSema& p : params) {
       if (cls(p.type) == TypeClass::record || is_wasm_mp(p.type)) {
         entry.push_back(vty(facts_.pointer_to(p.type)));
@@ -651,7 +654,6 @@ class Gen {
         entry.push_back(vty(p.type));
       }
     }
-    if (entry.size() > 33) throw Unsupported{"more than 32 parameters"};
     enter(b_.add_block(entry));
     // the first declared parameter's block parameter
     uint32_t first = (fn_.this_type ? 2 : 1) + (fn_.vtt_parameter ? 1 : 0) + (result_param_ ? 1 : 0);
