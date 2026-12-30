@@ -343,7 +343,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                           !body_enumerators, va_list_parameter, lookup_enum_integer};
   };
   const auto expression_error = [](IntExpressionError error) {
-    if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token};
+    if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token, error.callee};
     return IntReturnBodyError{error.token, error.problem, {}, error.prior_token};
   };
   // The parameter names share the outer block. Each inner block records only

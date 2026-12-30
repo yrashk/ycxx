@@ -1816,7 +1816,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (const auto prior = conflicting_tag(sema.error().token - 1))
             return failure(sema.error().token, conflicting_tag_kind, prior);
         }
-        const auto previous = sema.error().prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
+        auto previous = sema.error().prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
+        if (!previous && sema.error().callee) {
+          if (const auto prior = functions.lookup(*sema.error().callee)) previous = prior->first.at;
+        }
         return failure(sema.error().token, sema.error(), previous);
       }
       body = FunctionDefinition{*sema, pos, std::move(static_locals)};
