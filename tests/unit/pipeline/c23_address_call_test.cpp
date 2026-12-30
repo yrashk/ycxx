@@ -4486,6 +4486,23 @@ void indexed_record_link_equality() {
   const auto& front = s.get<pl::TuFront>(tu);
   check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
         front.messages.front().offset == text.rfind("next"), "volatile links remain outside ordinary pointer reads");
+
+  // #4667. A long but shallow index must not change how the suffix
+  // after ']' is parsed. Check only the front end, without running a link walk.
+  std::string sum = "0";
+  for (unsigned terms = 1; terms < 128; terms *= 2) sum = "(" + sum + " + " + sum + ")";
+  const std::string declarations =
+      "typedef int (*Step)(int); struct Node { struct Node *next; Step step; }; "
+      "struct Table { struct Node items[2]; }; ";
+  for (const auto& index : {std::string("0"), sum}) {
+    const auto prefix = declarations + "int test(struct Table *p) { return p->items[" + index + "].next->";
+    source(s, file, prefix + "next == 0; }");
+    check(!s.get<pl::TuFront>(tu).has_errors(), prefix + "next == 0");
+    for (auto suffix : {"next + 1 == 0", "step + 1 == 0"}) {
+      source(s, file, prefix + suffix + "; }");
+      check(s.get<pl::TuFront>(tu).has_errors(), prefix + suffix);
+    }
+  }
 }
 
 // #4635. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.6.

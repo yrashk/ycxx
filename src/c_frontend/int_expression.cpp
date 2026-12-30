@@ -624,17 +624,21 @@ private:
          (use == NameUse::equality && region_.tokens[cursor].kind == Tk::period)) &&
         region_.tokens[cursor + 1].kind == Tk::identifier) {
       cursor += 2;
+      u32 fields = 1;
       // For table.rows[i].next the comparison applies to the final
       // field. Leave the index and the field lookup to postfix().
       if (use == NameUse::equality && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square) {
         if (!skip_subscript() || end_ - cursor < 2 || region_.tokens[cursor].kind != Tk::period ||
             region_.tokens[cursor + 1].kind != Tk::identifier) return std::nullopt;
+        ++fields;
         cursor += 2;
       }
+      // Count member selections, never tokens in a skipped index.
+      // A long shallow index must still pass the operand precedence check.
       while (end_ - cursor >= 2 &&
              region_.tokens[cursor].kind == Tk::arrow && region_.tokens[cursor + 1].kind == Tk::identifier) {
         // Let field_member diagnose the first excessive step.
-        if (cursor - site > 2 * max_depth) return DirectName{site, cursor, true};
+        if (++fields > max_depth) return DirectName{site, cursor, true};
         cursor += 2;
       }
     } else if (!address && use == NameUse::equality && groups && end_ - cursor >= 2 &&
