@@ -3,25 +3,24 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
-## Experimental native C23 (#3414, 2026-12-29)
+## Experimental native C23 (#3414, 2026-12-30)
 
-- Seven [structure workloads](tests/own/c23/structures) passed on
-  x86-64 Linux at `69ce9df1e42a3cbd5fc288e08b3dfd64ed0ee580`. The
-  [stable sort](tests/own/c23/structures/sort.c)
-  ([#4631](https://github.com/yrashk/ycxx/issues/4401#issuecomment-8179791734))
-  and [ring buffer](tests/own/c23/structures/ring.c) (#4619) join the
-  intrusive list, callback state machine, hash table, binary tree and
-  tagged-union evaluator. Across eight programs, 42/48 executions,
-  21/24 edit sequences and 36/36 GCC and Clang controls passed.
-  The mixed library passed 48/96 ABI checks, all with a GCC or Clang
-  C provider and a YCXX C++ consumer. At that checkpoint, YCXX stopped at
-  the callback parameter that takes a structure by value. With #4620,
-  compilation reaches the structure return in `summary` (#4643).
-- Direct C prototypes can declare a structure parameter by value
-  through a visible tag or typedef before completion (#3830, #4606).
-  Direct nonvariadic definitions and calls returning `int` support
-  complete named structures with one to four ordinary `int` fields
-  (#4607, #4611). A call can pass a local or parameter by name.
+- All eight [structure workloads](tests/own/c23/structures) passed
+  on x86-64 Linux at `4b4b001a09c1fe360e0aaee143d353a132b1f3df`.
+  The [mixed library](tests/own/c23/structures/mixed) passes a structure
+  from C++ to C, returns an updated copy and invokes a C++ callback.
+  The [workload results](https://github.com/yrashk/ycxx/issues/4401#issuecomment-8211132232)
+  cover 48/48 executions, 24/24 edit sequences, 36/36 peer controls
+  and 96/96 reciprocal ABI checks with GCC and Clang. The mixed edits
+  change both the record layout and the callback signature. Darwin
+  mixed-peer stack cases remain open (#4656).
+- C prototypes accept an incomplete structure parameter by tag or
+  typedef (#3830, #4606). Direct functions and typed callbacks returning
+  `int` or `long long` can take a complete named structure by value
+  (#4607, #4611, #4628, #4642, #4663). Pass a local or parameter by name.
+  Supported structures contain one to four ordinary `int` fields or
+  a single array of one to eight `int` elements. Indexed `+=` statements
+  on fixed `int` array members evaluate the index once (#4644).
 - Automatic arrays of structures accept braced positional rows and
   inferred bounds (#4604). A local structure can copy an indexed row
   (#4594), and callbacks can compare element addresses (#4603).
@@ -49,8 +48,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   adjustment and parameter scope. A declaration can use such a callback
   parameter (#3590) or spell out a grouped function pointer in the
   prototype (#3665). A definition can call a callback parameter named
-  through a typedef when the callback returns `int` and the arguments
-  are simple expressions without side effects (#4585).
+  through a typedef with an `int` or `long long` result. Simple `int`
+  arguments may include prefix or postfix updates (#4585, #4642, #4663).
 - Standalone anonymous C enums admit integer constant expressions and
   implicit successors that fit in `int` (#3582, #3658). Initializers can
   cast to ordinary integer types (#3825). Later initializers and file-scope
@@ -110,8 +109,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   The trace and go-to-definition retain its ordinary declaration,
   including across header edits (#3652).
   A prototype can declare a record result through a typedef before
-  completion. Calls and definitions returning records remain pending
-  (#3818, #3424).
+  completion (#3818). A C definition can return a supported integer
+  structure parameter by value (#4643). Calls with structure results
+  in C expressions remain pending (#3424).
   A direct prototype can return a pointer to a previously declared
   structure. The pointee retains its qualifiers across completion
   of the structure (#3561). A typedef for the same tagged structure
