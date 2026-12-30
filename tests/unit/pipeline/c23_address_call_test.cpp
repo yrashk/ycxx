@@ -9757,7 +9757,12 @@ void opaque_record_call_arguments() {
       config.standard = ycxx::lex::SourceStandard::cxx26;
       pl::Session cpp;
       cpp.db().set<pp::FileContent>(pp::path_id(header), moved);
-      cpp.set_source(tu, "/cast-argument/use.cpp", root, "use.o", {}, config);
+      // [expr.reinterpret.cast] spells the object pointer conversion
+      // explicitly and keeps the same field and call boundaries as C.
+      const auto control = include +
+          "int send(const User *u) { return publish(reinterpret_cast<State *>(u->data)); }\n"
+          "int change(const User *u) { return update((reinterpret_cast<State *>(u->data))->flags); }\n";
+      cpp.set_source(tu, "/cast-argument/use.cpp", control, "use.o", {}, config);
       check(object(cpp).has_value(), "C++ accepts the explicit pointer cast and grouped member read");
     }
   }
