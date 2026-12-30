@@ -1648,7 +1648,7 @@ private:
     return value;
   }
 
-  enum class PostfixUse { ordinary, prefix_update, copy_source };
+  enum class PostfixUse { ordinary, prefix_update, copy_source, address };
 
   Expression postfix(u32& depth, PostfixUse context = PostfixUse::ordinary) {
     const bool prefix_update = context == PostfixUse::prefix_update;
@@ -1758,7 +1758,9 @@ private:
             return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
           continue;
         }
-        if (unevaluated_) return left;
+        // N3096 §6.5.3.2/3. Under & the final subscript designates
+        // the element without reading it, including at one past the end.
+        if (unevaluated_ || context == PostfixUse::address) return left;
         return integer_object_value(*left);
       }
       // N3096 §§6.5.2.1, 6.5.16.1–2. Pass the subscript lvalue to
@@ -2027,9 +2029,10 @@ private:
       // pointer slot. An arrow receiver still needs a readable value.
       if (slot_address == SlotAddress::local) return primary(depth, PrimaryUse::designate_slot);
       if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
-      return kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs)
-                                     : postfix(depth, at != begin && step(region_.tokens[at - 1].kind)
-                                                          ? PostfixUse::prefix_update : PostfixUse::ordinary);
+      if (kind() == Tk::kw_sizeof) return sizeof_type(depth, size_specs);
+      if (addressing) return postfix(depth, PostfixUse::address);
+      return postfix(depth, at != begin && step(region_.tokens[at - 1].kind)
+                                ? PostfixUse::prefix_update : PostfixUse::ordinary);
     };
     const bool measured = at != begin && region_.tokens[at - 1].kind == Tk::kw_sizeof;
     auto operand = measured ? with_void(VoidEnd::sizeof_operand, primary_operand)
