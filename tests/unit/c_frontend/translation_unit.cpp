@@ -15426,6 +15426,51 @@ int main() {
     check(input.diags.empty() && error && has_return_problem(*error, expected) &&
           result.error().at.item == item && input.region.site(result.error().at.offset).offset == text.rfind(site), text);
   };
+  // #4667. N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.1, 6.5.2.3 and 6.5.9.
+  // Both selections name the same link. Reading it retains the pointee's const.
+  {
+    const std::string types = "struct Entry { int key; const struct Entry *next; }; "
+                              "struct List { int count; struct Entry items[2]; }; ";
+    const auto text = types + "static struct List published = {}; "
+        "int saved(int i) { return published.items[i++].next != 0; } "
+        "int fresh(int i) { struct List local = {}; return local.items[i++].next == 0; }";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/indexed-link.c");
+    const auto functions = analyze(input.region, owner);
+    const auto selections = [&] {
+      if (!input.diags.empty() || !functions || functions->size() != 2) return false;
+      const auto& tree = in.ast;
+      auto link = ast::EntityId::none;
+      for (unsigned i = 0; i < 2; ++i) {
+        if (!(*functions)[i].definition) return false;
+        const auto id = returned_expression(in, *(*functions)[i].definition);
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto result = tree.get<ast::ImplicitConversion>(id);
+        if (result.conversion != ast::ConversionKind::integral || result.info.type != ast::builtin(in, ast::Builtin::int_) ||
+            !tree.is<ast::Binary>(result.operand.id)) return false;
+        const auto cmp = tree.get<ast::Binary>(result.operand.id);
+        if (cmp.op != (i ? ast::BinaryOp::eq : ast::BinaryOp::ne) ||
+            !tree.is<ast::ImplicitConversion>(cmp.lhs.id) || !tree.is<ast::ImplicitConversion>(cmp.rhs.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cmp.lhs.id);
+        const auto zero = tree.get<ast::ImplicitConversion>(cmp.rhs.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(read.operand.id) ||
+            zero.conversion != ast::ConversionKind::null_pointer || zero.info.type != read.info.type) return false;
+        const auto member = tree.get<ast::Member>(read.operand.id);
+        if (!i) link = member.member;
+        if (member.arrow || member.field != 1 || link == ast::EntityId::none || member.member != link ||
+            member.info.category != ast::ValueCategory::lvalue || !tree.is<ast::Unary>(member.object.id)) return false;
+        const auto entry = tree.get<ast::Unary>(member.object.id);
+        if (entry.op != ast::UnaryOp::deref || !tree.is<ast::Binary>(entry.operand.id) ||
+            read.info.type != ast::pointer_to(in, ast::with_cv(entry.info.type, ast::Cv::const_))) return false;
+        const auto add = tree.get<ast::Binary>(entry.operand.id);
+        if (add.op != ast::BinaryOp::add || !tree.is<ast::Unary>(add.rhs.id) ||
+            tree.get<ast::Unary>(add.rhs.id).op != ast::UnaryOp::post_inc) return false;
+      }
+      return true;
+    };
+    check(selections(), text);
+    reject_forward(types + "int f(void) { struct List a = {}; return a.items[0].next != 7U; }",
+                   "7U", c23::IntExpressionProblem::invalid_pointer_equality_operand);
+  }
   // #4462. N3096 §§6.5.2.3 and 6.5.16.1. A link may point at
   // an incomplete type, but a further selection needs its definition.
   reject_forward("struct Other; struct Link { struct Link *next; }; "

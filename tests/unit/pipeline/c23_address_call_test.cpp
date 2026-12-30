@@ -3931,6 +3931,87 @@ void indexed_record_member_reads() {
   }
 }
 
+// #4667. N3096 §§6.5.2.1, 6.5.2.3 and 6.5.9.
+void indexed_record_link_equality() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/links/check.c";
+  constexpr auto header = "/links/list.h";
+  const std::string root = "#include \"list.h\"\n"
+      "static struct List saved = {};\n"
+      "int published(int i) { return saved.items[i++].next != 0; }\n"
+      "int fresh(int i) { struct List local = {}; return local.items[i++].next == 0; }\n";
+  const std::string initial = "struct Entry { struct Entry *next; int key; };\n"
+                              "struct List { struct Entry items[2]; int count; };\n";
+  const std::string moved = "struct Entry { int keys[3]; struct Entry *next; };\n"
+                            "struct List { int count; struct Entry items[2]; };\n";
+  const auto missing = std::string(moved).replace(moved.find("next"), 4, "prev");
+  const auto inspect = [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto use = i ? root.rfind("next") : root.find("next");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+      if (!site || site->path != header || site->offset != layout.find("next")) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, unit.functions[i].entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::add) != 1 || count(ir::Op::ptr_add) != 1 || count(ir::Op::copy) != 0) return false;
+      unsigned links = 0;
+      for (auto n : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(n).op != ir::Op::load) continue;
+        const auto address = graph.value(graph.operands_of(n)[1]);
+        if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::ptr_member) continue;
+        const auto path = graph.imms_of(ir::NodeId(address.def));
+        if (path.size() != 3 || path[2] != ir::encode({ir::Step::field, layout == moved ? 1u : 0u})) return false;
+        ++links;
+      }
+      if (links != 1) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "check.o", {}, config);
+      for (auto layout : {&initial, &moved, &missing, &moved, &initial}) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "check.o", {}, config);
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), *layout);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& native = s->get<pl::Tu>({tu});
+          if (layout == &missing)
+            check(front.has_errors() && !native.object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("next"), "the removed link is diagnosed at its use");
+          else
+            check(!front.has_errors() && native.object && inspect(*s, *layout),
+                  "static and automatic links each use the current field, one update and one load");
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+              "link movement, removal and repair match cold compilation");
+      }
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.set_source(tu, "/links/check.cpp", root, "check.o", {}, config);
+      cpp.db().set<pp::FileContent>(pp::path_id(header), moved);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ compares indexed links with zero");
+    }
+  }
+  pl::Session s;
+  const auto unstable = std::string(moved).insert(moved.find("next"), "volatile ");
+  const auto text = unstable + "static struct List saved; int f(void) { return saved.items[0].next != 0; }";
+  source(s, file, text);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == text.rfind("next"), "volatile links remain outside ordinary pointer reads");
+}
+
 // #4635. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.6.
 // The first subscript selects an entire row. Only the second reads a byte.
 void integer_array_member_reads() {
@@ -9772,6 +9853,7 @@ int main(int argc, char** argv) {
     record_slot_copies();
     int_array_member_stores();
     indexed_record_member_reads();
+    indexed_record_link_equality();
     integer_array_member_reads();
     record_copy_initializers();
     integer_record_parameters();
