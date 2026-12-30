@@ -171,7 +171,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
     std::optional<LookupLocalStruct> lookup_struct, std::optional<LookupEnumInteger> lookup_enum_integer,
-    std::optional<LookupEnumGuard> enum_guard) {
+    std::optional<LookupEnumCall> enum_call) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -1411,6 +1411,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (prefix && !grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
       return failure(expected_for_step_target, target_at);
     auto calls = call_context();
+    // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
+    // the nominal enum result. Only int-body statements supply store,
+    // never a for clause. The call checks its closing boundary.
+    if (first && call_start && store && enum_call)
+      calls.enum_call.emplace(*enum_call);
     if (store) {
       calls.record_store.emplace(*store);
       if (store->assigned) calls.assigned_slot.emplace(*store->assigned);
@@ -1529,7 +1534,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (returning_guard) {
       calls.assigned_slot.emplace(assigned_slot);
       calls.returning_guard = true;
-      if (enum_guard) calls.enum_guard.emplace(*enum_guard);
+      if (enum_call) calls.enum_call.emplace(*enum_call);
     }
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);

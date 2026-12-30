@@ -294,7 +294,7 @@ public:
     // N3096 §§6.8.4.1, 6.8.5. An entire controlling expression can
     // be a pointer. A subexpression still needs its own operator.
     if (use == ExpressionUse::scalar_condition) {
-      if (calls_ && calls_->enum_guard) enum_guard_start_ = pos_;
+      if (calls_ && calls_->enum_call) enum_guard_start_ = pos_;
       if (const auto name = direct_name(NameUse::truth); name && name->after == end_)
         comparison_site_ = record_operand_site_ = name->token;
     }
@@ -815,21 +815,23 @@ private:
     // N3096 §§6.2.7, 6.5.2.2. Admit only a direct root call.
     // The composite alone cannot reveal an intervening compatible
     // integer declaration. Ask for the visible group's witness.
-    const bool enum_guard = !indirect && enum_guard_start_ == begin && begin == designator.token &&
-                            in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
-    if (enum_guard) {
-      const auto result = (*calls_->enum_guard)(name, in_.canonical(fn.ret));
+    const bool enum_guard = enum_guard_start_ == begin;
+    const bool enum_call = !indirect && begin == designator.token && calls_->enum_call &&
+                           (enum_guard || discarded_root_ == begin) &&
+                           in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
+    if (enum_call) {
+      const auto result = (*calls_->enum_call)(name, in_.canonical(fn.ret));
       if (result.distinct)
-        return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_guard_prototypes,
+        return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                           std::nullopt, std::nullopt, result.distinct);
-      if (!result.signed_tagless) return failure_at(begin, IntExpressionProblem::unsupported_enum_guard_result);
+      if (!result.signed_tagless) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
     // this store can return a record pointer. Argument calls have
     // different sites and still check their own prototypes.
     const bool record_result = !indirect && record_result_site_ == begin && begin == designator.token &&
                                record_pointer(in_, fn.ret);
-    const bool forwards_records = record_result || enum_guard || admits_record_forwarding(in_, fn.ret);
+    const bool forwards_records = record_result || enum_call || admits_record_forwarding(in_, fn.ret);
     const bool callback_result = admitted_callback_integer(in_, fn.ret) || plain_void_pointer(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
@@ -843,7 +845,7 @@ private:
                  record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
-        (!discarded_void && !enum_guard && !record_result &&
+        (!discarded_void && !enum_call && !record_result &&
          !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
         return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
@@ -912,7 +914,7 @@ private:
             // N3096 §§6.3.2.1, 6.5.2.2. Only a whole argument may
             // use the first-store fact. The ordinary prototype checks
             // below still enforce nominal identity and qualification.
-            if (!indirect && (fn.ret == int_type || enum_guard) && record_pointer(in_, param)) assigned_argument_ = at;
+            if (!indirect && (fn.ret == int_type || enum_call) && record_pointer(in_, param)) assigned_argument_ = at;
           } else if (kind() == Tk::amp && record_pointer(in_, param))
             record_operand_site_ = at;
         }
@@ -1053,7 +1055,8 @@ private:
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
     }
-    if (enum_guard) {
+    if (enum_call && !enum_guard && pos_ != end_) return fail(pos_, unexpected_token_after_call);
+    if (enum_call && enum_guard) {
       const auto op = sema::common_binary_operator(kind());
       if (!op || op->precedence != BinaryPrecedence::equality)
         return failure(IntExpressionProblem::expected_enum_guard_equality);
@@ -1076,7 +1079,7 @@ private:
     // Preserve the nominal result at the ABI boundary. Only the
     // comparison promotes it (N3096 §§6.3.1.1, 6.3.1.8).
     const IntExpression call{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
-    return enum_guard ? integer_object_value(call, int_type) : call;
+    return enum_call && enum_guard ? integer_object_value(call, int_type) : call;
   }
 
   std::expected<ast::QualType, IntExpressionError> generic_type() {

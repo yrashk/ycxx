@@ -1018,6 +1018,7 @@ tests = [
   "enum-prototype-results/unsigned-integer-first.accept.c",
   "expressions/callback-dispatch/nominal.reject.c",
   "expressions/callback-element-addresses/distinct.reject.c",
+  "expressions/discard-enum-call/discard-enum-call.run.c",
   "expressions/enum-call-guard/enum-guard.run.c",
   "expressions/enum-call-local-guard/guard.run.c",
   "expressions/event-calls/distinct.reject.c",
@@ -1609,6 +1610,7 @@ title = "void"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/discard-enum-call/discard-enum-call.run.c",
   "expressions/discard-parameter/argument.reject.c",
   "expressions/discard-parameter/arithmetic.reject.c",
   "expressions/discard-parameter/calls.run.c",
@@ -2294,6 +2296,7 @@ tests = [
   "expressions/callback-pointer-return/discard.reject.c",
   "expressions/callback-pointer-return/extra.reject.c",
   "expressions/direct-call-local-reads/relay.run.c",
+  "expressions/discard-enum-call/discard-enum-call.run.c",
   "expressions/discard-parameter/argument.reject.c",
   "expressions/discard-parameter/calls.run.c",
   "expressions/enum-call-guard/enum-guard.run.c",
@@ -7113,6 +7116,7 @@ tests = [
   "discard-scalar/arms.reject.c",
   "discard-scalar/logical.run.c",
   "discard-scalar/sequence.run.c",
+  "expressions/discard-enum-call/discard-enum-call.run.c",
   "expressions/discard-parameter/calls.run.c",
   "expressions/discard-parameter/discard.run.c",
   "expressions/guard-call-return/returning-calls.run.c",

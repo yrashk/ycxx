@@ -604,7 +604,7 @@ void enum_call_returning_guards() {
               inspect(warm, *target, text, edited, eq, 29) && inspect(cold, *target, text, edited, eq, 29),
               "editing only the right enumerator updates the typed comparison and target object equally cold and resident");
 
-        constexpr auto wrong_result = "C enum call guard requires an unqualified tagless enum result compatible with int";
+        constexpr auto wrong_result = "C enum call requires an unqualified tagless enum result compatible with int";
         const auto rejects = [&](pl::Session& session, const std::string& rejected, std::string_view at,
                                  std::string_view reason) {
           install(session, rejected);
@@ -674,7 +674,7 @@ void enum_call_returning_guards() {
                                  "C enum result qualifiers are unsupported in prototypes");
 
       const auto mixed = replacing(layout, "Response fetch_response(int);", "Response fetch_response(Response);");
-      reject(mixed, equal, "fetch_response", "C enum call guard requires identical adjusted prototypes");
+      reject(mixed, equal, "fetch_response", "C enum call requires identical adjusted prototypes");
       const auto& front = warm.get<pl::TuFront>(tu);
       if (front.messages.size() == 1) {
         const auto& notes = front.messages.front().notes;
@@ -713,6 +713,200 @@ void enum_call_returning_guards() {
       install(warm, equal);
       check(object(warm) && inspect(warm, *target, equal, layout, true, -13),
             "a valid identical declaration group is unaffected by the rejected edits");
+    }
+  }
+}
+
+// #4073. N3096 §§6.3.2.2, 6.5.2.2 and 6.8.3. Adapt cd852b92b
+// to the same nominal result and declaration checks as a returning guard.
+void discarded_enum_calls() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-discard-enum/probe.c";
+  constexpr auto header = "/c23-discard-enum/contracts.h";
+  constexpr std::string_view include = "#include \"contracts.h\"\n";
+  const std::string records =
+      "typedef enum { ReplyLow = -31, ReplyHigh = 29 } Reply;\n"
+      "typedef Reply ReplyAlias;\ntypedef int Code;\nenum { DispatchStamp = 17 };\n"
+      "ReplyAlias publish_reply(int *, Code, int);\nReply publish_reply(int *, int, int);\n";
+  const std::string original = std::string(include) + "int probe(int code) {\n"
+      "  int observed = code;\n  publish_reply(&observed, observed, DispatchStamp);\n  return observed;\n}\n";
+  const auto replacing = [](std::string text, std::string_view before, std::string_view after) {
+    text.replace(text.find(before), before.size(), after);
+    return text;
+  };
+  const auto edited = replacing(records, "DispatchStamp = 17", "DispatchStamp = 23");
+  const auto moved = replacing(records,
+      "ReplyAlias publish_reply(int *, Code, int);\nReply publish_reply(int *, int, int);",
+      "Reply publish_reply(int *, int, int);\nReplyAlias publish_reply(int *, Code, int);");
+  const auto unsigned_record = replacing(records, "ReplyLow = -31", "ReplyLow = 31");
+  const auto mixed = replacing(records, "Reply publish_reply(int *, int, int);",
+                               "Reply publish_reply(int *, Reply, int);");
+  const auto object = [](pl::Session& session) { return session.get<pl::Tu>({tu}).object; };
+  const auto put_header = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+  };
+  const auto inspect = [&](pl::Session& session, const ast::Target& target,
+                           std::string_view declarations, unsigned stamp) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto callee = std::ranges::find(unit.entities, std::string_view("publish_reply"), &pl::Entity::name);
+    if (unit.functions.size() != 1 || callee == unit.entities.end()) return false;
+    const auto& definition = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto type = in.canonical(callee->type);
+    if (!in.types.is<ast::TFunction>(type) || !tree.is<ast::Compound>(definition.body.tree)) return false;
+    const auto function = in.types.get<ast::TFunction>(type);
+    const auto nominal = in.canonical(function.ret);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, integer);
+    if (function.linkage != ast::LangLinkage::c || !in.types.is<ast::TEnum>(nominal) ||
+        ast::cv_of(nominal) != ast::Cv::none || function.variadic ||
+        !std::ranges::equal(in.seqs.elements(function.params), std::array{pointer, integer, integer})) return false;
+    const auto& shapes = session.get<pl::TuFront>(tu).shapes.enums;
+    const auto shape = std::ranges::find(shapes, in.types.get<ast::TEnum>(nominal).entity,
+                                         [](const auto& e) { return e.entity; });
+    if (shape == shapes.end() || shape->underlying != integer) return false;
+    const auto statements = tree.children(tree.get<ast::Compound>(definition.body.tree).stmts);
+    if (statements.size() != 3 || !tree.is<ast::ExprStmt>(statements[1].id) || !tree.is<ast::Return>(statements[2].id))
+      return false;
+    const auto expression = tree.get<ast::ExprStmt>(statements[1].id).expr;
+    if (!tree.is<ast::Call>(expression.id)) return false;
+    const auto call = tree.get<ast::Call>(expression.id);
+    const auto arguments = tree.children(call.args);
+    if (in.canonical(call.info.type) != nominal || call.info.category != ast::ValueCategory::prvalue ||
+        call.function != callee->id || arguments.size() != 3 || !tree.is<ast::Unary>(arguments[0].id) ||
+        !tree.is<ast::ImplicitConversion>(arguments[1].id) || !tree.is<ast::Literal>(arguments[2].id)) return false;
+    const auto address = tree.get<ast::Unary>(arguments[0].id);
+    const auto value = tree.get<ast::ImplicitConversion>(arguments[1].id);
+    const auto marker = tree.get<ast::Literal>(arguments[2].id);
+    if (address.op != ast::UnaryOp::address_of || value.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+        !tree.is<ast::LocalRef>(address.operand.id) || !tree.is<ast::LocalRef>(value.operand.id) ||
+        tree.get<ast::LocalRef>(address.operand.id).local != 1 ||
+        tree.get<ast::LocalRef>(value.operand.id).local != 1 ||
+        marker.info.type != integer || marker.value != ast::int_value(in, target, integer, stamp)) return false;
+
+    const auto at = [&](ast::u32 offset) {
+      return session.byte_offset(tu, {definition.item, definition.body_offset + offset});
+    };
+    const auto use = original.find("publish_reply");
+    const auto call_at = statements[1].at + expression.at;
+    if (at(call_at) != use || at(call_at + tree.width(expression.id) - 1) != original.find(')', use) ||
+        at(call_at + arguments[0].at) != original.find("&observed", use) ||
+        at(call_at + arguments[1].at) != original.find(", observed", use) + 2 ||
+        at(call_at + arguments[2].at) != original.find("DispatchStamp", use) ||
+        at(statements[1].at + tree.width(statements[1].id) - 1) != original.find(';', use)) return false;
+    for (auto name : {"publish_reply", "DispatchStamp"}) {
+      const auto site = session.get<pl::DefinitionAt>(
+          {tu, pp::path_id(file), static_cast<ast::u32>(original.find(name))});
+      if (!site || site->path != header || site->offset != declarations.find(name)) return false;
+    }
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, definition.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    if (std::ranges::count(body.nodes, ir::Op::call, &ir::Node::op) != 1 ||
+        std::ranges::count(body.nodes, ir::Op::call_ind, &ir::Node::op) != 0) return false;
+    const auto call_node = std::ranges::find(body.nodes, ir::Op::call, &ir::Node::op);
+    const auto invocation = ir::NodeId(static_cast<ast::u32>(call_node - body.nodes.begin()));
+    const auto inputs = body.operands_of(invocation);
+    const auto results = body.results_of(invocation);
+    if (inputs.size() != 4 || results.size() != 2 || body.value(results.front()).type != ir::Ty::state() ||
+        body.value(inputs[1]).type != ir::Ty::of(pointer) || body.value(inputs[2]).type != ir::Ty::of(integer) ||
+        body.value(inputs[3]).type != ir::Ty::of(integer) ||
+        body.value(results.back()).type != ir::Ty::of(nominal) || body.imms_of(invocation).empty() ||
+        body.imms_of(invocation).front() != std::to_underlying(callee->id)) return false;
+    for (ast::u32 i = 0; i < body.nodes.size(); ++i)
+      if (std::ranges::contains(body.operands_of(ir::NodeId(i)), results.back())) return false;
+    const auto end = body.terminator(ir::BlockId{0});
+    const auto returned = body.operands_of(end);
+    if (body.node(end).op != ir::Op::ret || returned.size() != 2 || body.value(returned.back()).param) return false;
+    const auto load = ir::NodeId(body.value(returned.back()).def);
+    const auto read = body.operands_of(load);
+    return body.node(load).op == ir::Op::load && read.size() == 2 &&
+           read.front() == results.front() && read.back() == inputs[1];
+  };
+
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.compatibility = profile;
+      const auto install = [&](pl::Session& session, const std::string& text) {
+        session.set_source(tu, file, text, "discard-enum-call.o", {}, config);
+      };
+      pl::Session warm;
+      put_header(warm, records);
+      install(warm, original);
+      const auto initial = object(warm);
+      check(initial && inspect(warm, *target, records, 17),
+            "the discarded nominal return is unused, and the call's state precedes the load of the mutated local");
+      put_header(warm, moved);
+      check(object(warm) && inspect(warm, *target, moved, 17),
+            "prototype order alone moves the callee's first declaration");
+      put_header(warm, edited);
+      pl::Session cold;
+      put_header(cold, edited);
+      install(cold, original);
+      const auto modified = object(warm);
+      check(initial && modified && modified != initial && modified == object(cold) &&
+            inspect(warm, *target, edited, 23) && inspect(cold, *target, edited, 23),
+            "editing an argument enumerator updates the nominal call and produces equal cold and resident objects");
+
+      put_header(warm, records);
+      install(warm, replacing(original, "return observed;",
+                              "if (publish_reply(&observed, observed, DispatchStamp) == ReplyLow) return 1; "
+                              "return observed;"));
+      check(object(warm).has_value(), "a subsequent guard can use the same nominal result after a discard");
+
+      const auto rejects = [&](const std::string& declarations, const std::string& text, std::size_t offset,
+                               std::string_view diagnostic, bool prior = false) {
+        pl::Session fresh;
+        for (auto* session : {&warm, &fresh}) {
+          put_header(*session, declarations);
+          install(*session, text);
+          const auto& front = session->get<pl::TuFront>(tu);
+          check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == offset &&
+                (diagnostic.empty() || front.messages.front().text == diagnostic) && !object(*session), text);
+          if (prior && front.messages.size() == 1) {
+            const auto& notes = front.messages.front().notes;
+            check(notes.size() == 1 && notes.front().source && notes.front().source->file == header &&
+                  notes.front().source->first.line == 6 && notes.front().source->first.column == 7,
+                  "the mixed group cites the separately written prototype in the header");
+          }
+        }
+      };
+      const auto callee = original.find("publish_reply");
+      rejects(unsigned_record, original, callee,
+              "C enum call requires an unqualified tagless enum result compatible with int");
+      rejects(mixed, original, callee, "C enum call requires identical adjusted prototypes", true);
+      const auto bad_cast = replacing(original, "&observed", "(int *)0");
+      rejects(records, bad_cast, bad_cast.find("(int *)"), {});
+      const auto returned = replacing(original,
+          "  publish_reply(&observed, observed, DispatchStamp);\n  return observed;",
+          "  return publish_reply(&observed, observed, DispatchStamp);");
+      rejects(records, returned, returned.find("publish_reply"), {});
+      const auto bare_guard = std::string(include) +
+          "int probe(int code) { if (publish_reply(0, code, DispatchStamp)) return 1; return 2; }\n";
+      rejects(records, bare_guard, bare_guard.find("))") + 1, "C enum call guard requires '==' or '!='");
+      const auto outside_int = std::string(include) +
+          "void probe(int code) { publish_reply(0, code, DispatchStamp); }\n";
+      rejects(records, outside_int, outside_int.find("publish_reply"), {});
+      const auto hidden = replacing(original, "int probe(int code)", "int probe(int code, int publish_reply)");
+      rejects(records, hidden, hidden.rfind("publish_reply"), {});
+      for (const auto clause : {"for (publish_reply(&observed, observed, DispatchStamp); 0; ) {}",
+                                "for (; 0; publish_reply(&observed, observed, DispatchStamp)) {}"}) {
+        const auto loop = replacing(original, "publish_reply(&observed, observed, DispatchStamp);", clause);
+        rejects(records, loop, loop.find("publish_reply"), {});
+      }
+      const auto arity = replacing(original, ", DispatchStamp", "");
+      rejects(records, arity, arity.find(')', arity.find("publish_reply")), "incorrect number of C function arguments");
+
+      put_header(warm, records);
+      install(warm, original);
+      check(initial && object(warm) == initial && inspect(warm, *target, records, 17),
+            "repair restores the original nominal call, source anchors and object after the rejected edits");
     }
   }
 }
@@ -794,6 +988,7 @@ int main(int argc, char** argv) {
                     "case 0 ? 1 : (2 << 3): n += 3; break; default: ; } return n; }");
     complete_struct_typedef_sizeof();
     enum_call_returning_guards();
+    discarded_enum_calls();
     cpp_specialization_definition();
     resident_cases();
     automatic_storage();
