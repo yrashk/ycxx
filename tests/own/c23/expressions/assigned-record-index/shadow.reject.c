@@ -8,6 +8,6 @@ void bad(struct Sample *base, int *counts) {
         counts[view[0].bucket]++;
     }
 }
-//! error[ycxx]@8:16
+//! error[ycxx]@8:20
 //! error[gcc]@8:20
 //! error[clang]@8:20

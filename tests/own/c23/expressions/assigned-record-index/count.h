@@ -12,6 +12,7 @@ void count_run(struct Sample *base, int *counts) {
     view = select_samples(1, base);
     for (int i = 0; i < 3; ++i)
         counts[view[i].bucket]++;
+    view[0].bucket = 1;
 }
 
 void repeat_run(struct Sample *base, int *counts, int rounds) {
