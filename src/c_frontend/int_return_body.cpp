@@ -1149,7 +1149,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     LocalStructBinding record_binding{};
     const LocalStructBinding* tagged = nullptr;
     // N3096 §6.7.8. Once an ordinary name resolves to a structure
-    // synonym, both spellings share initialized objects, pointers and arrays.
+    // synonym, both spellings share automatic objects, pointers and arrays.
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
     if (alias || kind(pos) == kw_struct) {
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
@@ -1203,9 +1203,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool record_list = record_init && kind(pos + 2) == l_brace;
       if (tagged && type == base) {
         const bool initialized = record_copy || record_list || record_array;
-        if ((returns_void || scope.nested) && !initialized)
-          return failure(unsupported_local_declarator, returns_void ? first : pos);
-        if ((alias && !initialized) || returns_record_pointer ||
+        // N3096 §§6.2.4, 6.7.10. Both spellings use the same
+        // indeterminate automatic slot when the initializer is absent.
+        if (returns_record_pointer ||
             (ast::cv_of(base) != ast::Cv::none && !(initialized && ast::cv_of(base) == ast::Cv::const_)))
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
