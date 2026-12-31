@@ -15001,11 +15001,21 @@ void null_pointer_member_stores() {
       constexpr auto wrong_kind =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
           "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
-      constexpr auto callback_rhs = "C callback assignment requires a visible function or callback parameter";
-      check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
+      constexpr auto callback_rhs = "C callback assignment requires a compatible function, callback parameter or null pointer constant";
+      for (const auto* rhs : {"nullptr", "0", "(0)", "(9 - 9)"}) {
+        const auto text = std::string(include) + "int wipe(EntryRef box) { box->hook = " + rhs + "; return 29; }\n";
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          records(*s, layout);
+          install(*s, text);
+        }
+        const auto& image = warm.get<pl::Tu>({tu}).object;
+        check(image && image == cold.get<pl::Tu>({tu}).object, "cold and resident typed null callback stores agree");
+      }
+      check(rejected("EntryRef", "box->hook = 1;", "1;", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
             rejected("ReadEntryRef", "box->memo = ((void *)0);", "memo", immutable, layout, "memo;"),
-            "the null callback operand and qualified targets diagnose their respective tokens");
+            "the nonzero callback operand and qualified targets diagnose their respective tokens");
       check(rejected("EntryRef", "box->memo = 73;", "73", pointer_rhs, layout) &&
             rejected("EntryRef", "box->memo *= 0;", "*=", "unsupported C member assignment operator for this field", layout),
             "an inadmissible operand or assignment operator preserves its exact site");
@@ -15901,7 +15911,7 @@ void callback_member_stores() {
                           diagnostic.notes.front().source->first.line == 4 &&
                           diagnostic.notes.front().source->first.column == 19));
       };
-      constexpr auto needs_name = "C callback assignment requires a visible function or callback parameter";
+      constexpr auto needs_name = "C callback assignment requires a compatible function, callback parameter or null pointer constant";
       constexpr auto mismatch = "C callback member assignment currently requires an exactly matching function type";
       const auto wrong = replace(layout, "int default_alloc", "long default_alloc");
       check(reject(original, wrong, "default_alloc", mismatch, true),

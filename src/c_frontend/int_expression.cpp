@@ -2945,8 +2945,8 @@ private:
   }
 
   // #4027. The two prototypes already carry adjusted parameter types.
-  // Require exact identity before decay, without the object-pointer
-  // conversions or null constants accepted for other fields.
+  // Require exact identity before decay. A null pointer constant
+  // has no designator and takes the ordinary null conversion instead.
   Expression callback_designator(ast::QualType destination, std::optional<u32> declaration = {}) {
     using enum IntExpressionProblem;
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
@@ -3278,6 +3278,18 @@ private:
       stores.push_back({*value, op, start, pos_, depth});
       start = ++pos_;
       if (callback_store) {
+        // N3096 §§6.3.2.3, 6.5.16.1. Check the whole operand before
+        // converting it to the precise destination function pointer.
+        // Object-pointer conversions do not apply to this field.
+        if (kind() == Tk::kw_nullptr || kind() == Tk::int_lit || kind() == Tk::l_paren) {
+          value = expression(depth);
+          if (!value) return value;
+          const auto converted = null_pointer(*value, ast::without_cv(type));
+          if (!converted) return failure_at(start, unsupported_callback_assignment_value);
+          value = *converted;
+          ++depth;
+          break;
+        }
         if (kind() != Tk::identifier || (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind != Tk::comma))
           return failure(unsupported_callback_assignment_value);
         value = callback_designator(type, value->member_declaration);
