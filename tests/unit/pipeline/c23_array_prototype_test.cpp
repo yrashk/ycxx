@@ -1307,6 +1307,11 @@ void callback_definition_edits(const ast::Target& target, ast::Compatibility mod
   const auto narrow = session.get<pl::Tu>({c}).object;
   recover(reader, wide, wrong);
   check(narrow != session.get<pl::Tu>({c}).object, "changing the result ABI changes the caller");
+  // #4838. N3096 §6.8.6.4. A forwarding return passes its
+  // result object to the inner call with the current layout.
+  const std::string forward = "#include \"action.h\"\nstruct R relay(int n) { return make(n); }\n";
+  recover(forward, small, wrong);
+  recover(forward, wide, wrong);
   // #4832. N3096 §6.8.6.4. Invalidate function decay at return.
   recover("#include \"action.h\"\nAction pick(void) { return step; }\n",
           "typedef int (*Action)(int); int step(int);\n",

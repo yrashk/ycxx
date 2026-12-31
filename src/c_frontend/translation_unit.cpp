@@ -3434,7 +3434,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incomplete_structure_destination: return "C structure assignment requires a complete destination type";
       case unmodifiable_structure_destination: return "C structure assignment requires a modifiable destination";
       case unsupported_structure_return_operand:
-        return "C structure return currently requires a parameter or compound literal of the same structure type";
+        return "C structure return requires a compatible structure value";
       case incompatible_structure_initializer: return "C structure initializer requires a compatible structure value";
       case unsupported_volatile_structure_initializer: return "volatile C structure copy initialization is not supported";
       case incompatible_structure_source: return "C structure assignment requires compatible structure types";

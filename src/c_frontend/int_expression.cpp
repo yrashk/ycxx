@@ -3017,7 +3017,7 @@ private:
                          : assignment ? incompatible_structure_source : incompatible_structure_initializer;
     // N3096 §§6.5.16.1 and 6.7.10. A call produces a value directly.
     // Only a designated source below requires an lvalue conversion.
-    if ((assignment || use == CopyUse::initialization) && kind() == Tk::identifier &&
+    if (!argument && kind() == Tk::identifier &&
         pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren) {
       auto value = call(depth, {rhs, rhs + 1}, {.record_value = true});
       if (value && (!in_.same_type(value->type, type) ||
