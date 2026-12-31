@@ -2365,25 +2365,28 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::vector<ast::ConstId> zero;
     std::map<ast::u64, ast::ConstId> writes;
   };
-  const auto prepare_array_member = [&](ast::QualType type, u32 at, u32 declaration,
-                                        std::map<std::size_t, RecordRows>& arrays, std::size_t index)
+  const auto prepare_aggregate_member = [&](ast::QualType type, u32 at, u32 declaration,
+                                        std::map<std::size_t, RecordRows>& aggregates, std::size_t index)
       -> std::expected<ast::ConstId, TranslationUnitError> {
-    const auto array = types.rec(type);
-    const auto element = in.canonical(array.inner);
-    if (!charge_static_array(in, target, remaining_table_bytes, type, 0))
+    // A structure member is one row. It has no array level in the
+    // source designator or in the final aggregate value.
+    const bool array = types.is_array(type);
+    const auto count = array ? types.rec(type).bound : 1;
+    const auto element = array ? in.canonical(types.rec(type).inner) : type;
+    if (array && !charge_static_array(in, target, remaining_table_bytes, type, 0))
       return failure(at, static_record_budget_exceeded);
-    if (admitted_scalar_object(in, element)) {
-      arrays.emplace(index, RecordRows{nullptr, array.bound, {}, {}});
+    if (array && admitted_scalar_object(in, element)) {
+      aggregates.emplace(index, RecordRows{nullptr, count, {}, {}});
       return ast::ConstId::none;
     }
     if (named_record_kind(element) != kw_struct)
       return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    const auto found = completed.find(types.class_of(element));
-    if (found == completed.end())
+    const auto* found = visible_record(element);
+    if (!found || found->copy_limits.flexible)
       return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    const auto& fields = result.records[found->second.index].members;
-    if (!ast::array_size_fits(fields.size(), array.bound, remaining_table_bytes) ||
-        !charge_dense_initializer(remaining_table_bytes, fields.size() * array.bound, 0))
+    const auto& fields = result.records[found->index].members;
+    if (!ast::array_size_fits(fields.size(), count, remaining_table_bytes) ||
+        !charge_dense_initializer(remaining_table_bytes, fields.size() * count, 0))
       return failure(at, static_record_budget_exceeded);
     std::vector<ast::ConstId> values;
     values.reserve(fields.size());
@@ -2393,7 +2396,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // receives an empty initializer. Charge every visited element
       // before sharing a single typed zero across the outer rows.
       if (!field.bit_width && types.is_array(leaf) && admitted_scalar_object(in, in.canonical(types.rec(leaf).inner))) {
-        if (!charge_static_array(in, target, remaining_table_bytes, leaf, 0, array.bound))
+        if (!charge_static_array(in, target, remaining_table_bytes, leaf, 0, count))
           return failure(at, static_record_budget_exceeded);
         std::vector<ast::ConstId> empty;
         values.push_back(complete_static_array(in, target, leaf, empty));
@@ -2404,7 +2407,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       values.push_back(static_scalar_zero(in, target, leaf));
     }
     if (values.empty()) return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    arrays.emplace(index, RecordRows{&found->second, array.bound, std::move(values), {}});
+    aggregates.emplace(index, RecordRows{found, count, std::move(values), {}});
     return ast::ConstId::none;
   };
 
@@ -2424,11 +2427,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     remaining_table_bytes -= record.placement.size;
     std::vector<ast::ConstId> values;
     values.reserve(members.size());
-    std::map<std::size_t, RecordRows> arrays;
+    std::map<std::size_t, RecordRows> aggregates;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
-      if (types.is_array(field)) {
-        const auto zero = prepare_array_member(field, next, member.name_token, arrays, values.size());
+      if (types.is_array(field) || types.is_class(field)) {
+        const auto zero = prepare_aggregate_member(field, next, member.name_token, aggregates, values.size());
         if (!zero) return std::unexpected(zero.error());
         values.push_back(*zero);
         continue;
@@ -2486,12 +2489,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         if (cursor.member >= members.size()) return failure(next, excess_record_initializer_elements);
         const auto field = in.canonical(members[cursor.member].type);
-        const auto found_array = arrays.find(cursor.member);
-        auto* rows = found_array == arrays.end() ? nullptr : &found_array->second;
+        const auto found_group = aggregates.find(cursor.member);
+        auto* rows = found_group == aggregates.end() ? nullptr : &found_group->second;
+        const bool single_record = rows && types.is_class(field);
         if (designated) {
           bool needs_equal = true;
+          if (single_record && cursor.level == Level::member && kind(next) == period)
+            cursor.level = Level::field;
           if (cursor.level == Level::element || (cursor.level == Level::member && kind(next) == l_square)) {
-            if (!rows || kind(next) != l_square) return failure(next, expected_array_designator_index);
+            if (!rows || single_record) return failure(next, unsupported_object_initializer);
+            if (kind(next) != l_square) return failure(next, expected_array_designator_index);
             const auto selected = file_designator(next, rows->count, rows->count, period);
             if (!selected) return std::unexpected(selected.error());
             cursor.element = selected->index;
@@ -2511,7 +2518,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         if (rows && cursor.level == Level::member && kind(next) == l_brace) {
           rows->writes.clear();
-          const auto nested = parse({Level::element, cursor.member});
+          const auto nested = parse({single_record ? Level::field : Level::element, cursor.member});
           if (!nested) return nested;
           ++cursor.member;
         } else if (rows) {
@@ -2564,8 +2571,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!declarator_end(next)) return failure(next, unsupported_object_initializer);
     // Materialize the final rows once. Repeated brace resets visit only
     // explicit writes, never the entire unwritten tail of the array.
-    for (const auto& [index, rows] : arrays) {
+    for (const auto& [index, rows] : aggregates) {
       const auto field = in.canonical(members[index].type);
+      if (types.is_class(field)) {
+        auto cells = rows.zero;
+        for (const auto& [at, value] : rows.writes) cells[at] = value;
+        values[index] = sema::Values(in, types).aggregate(ast::without_cv(field), cells);
+        continue;
+      }
       const auto element = ast::without_cv(in.canonical(types.rec(field).inner));
       if (!rows.record) {
         std::vector<ast::ConstId> elements(rows.count, static_scalar_zero(in, target, element));
