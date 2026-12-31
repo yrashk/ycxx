@@ -48,7 +48,7 @@ title = "Program structure"
 scope = "leaf"
 owner = 3419
 tests = [
-  "first-native/link/c-to-c",
+  "first-native/link/c-to-c/increment.run.c",
 ]
 
 [[clauses]]
@@ -133,7 +133,7 @@ tests = [
   "first-native/boolean-short-circuit.run.c",
   "first-native/control-flow.run.c",
   "first-native/cxx-keywords-as-identifiers.run.c",
-  "first-native/link/c-to-c",
+  "first-native/link/c-to-c/increment.run.c",
   "first-native/pointer-roundtrip.run.c",
   "first-native/scalar-call.run.c",
   "hosted-args/adjusted.run.c",
@@ -168,7 +168,7 @@ tests = [
   "first-native/boolean-short-circuit.run.c",
   "first-native/control-flow.run.c",
   "first-native/cxx-keywords-as-identifiers.run.c",
-  "first-native/link/c-to-c",
+  "first-native/link/c-to-c/increment.run.c",
   "first-native/pointer-roundtrip.run.c",
   "first-native/scalar-call.run.c",
   "hosted-args/adjusted.run.c",
@@ -708,7 +708,7 @@ tests = [
   "file-strings/bounds.run.c",
   "file-strings/bytes.run.c",
   "file-strings/independent.run.c",
-  "first-native/link/c-to-c",
+  "first-native/link/c-to-c/increment.run.c",
   "gnu-always-inline/inherited.run.c",
   "grouped-calls/imported.run.c",
   "initialization/byte-tables/tentative.accept.c",
@@ -10141,7 +10141,7 @@ scope = "leaf"
 owner = 3420
 tests = [
   "external-int/duplicate-definition.reject.c",
-  "first-native/link/c-to-c",
+  "first-native/link/c-to-c/increment.run.c",
   "gnu-extension/missing-type-after-prefix.reject.c",
   "gnu-extension/two-declarations.accept.c",
   "grouped-calls/imported.run.c",
@@ -10194,7 +10194,7 @@ tests = [
   "expressions/union_transport/transport.run.c",
   "expressions/value_bit_fields/values.run.c",
   "expressions/wide-record-callbacks/dispatch.run.c",
-  "first-native/link/c-to-c",
+  "first-native/link/c-to-c/increment.run.c",
   "if-completion/chain.run.c",
   "if-completion/nearest.run.c",
   "if-completion/reachable.run.c",

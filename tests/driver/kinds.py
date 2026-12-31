@@ -246,6 +246,9 @@ MODULE_COMPONENTS = r'[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*'
 MODULE_NAME = re.compile(rf'{MODULE_COMPONENTS}(?::{MODULE_COMPONENTS})?')
 
 
+CXX_ONLY_DIRECTIVES = {'DRAFT-PART', 'DRAFT-DIAGNOSTICS', 'DRAFT-PP-IMPORTS', 'PP-MODULES'}
+
+
 def draft_units(test):
     units, paths, modules = [], set(), set()
     for spec in test.directives['DRAFT-UNIT']:
@@ -253,8 +256,15 @@ def draft_units(test):
         if not 1 <= len(fields) <= 2:
             raise Unresolved(f'DRAFT-UNIT expects a source and an optional module name or header role: {spec!r}')
         module = fields[1] if len(fields) == 2 else None
+        if test.standard == 'c23' and module not in (None, '@include'):
+            raise Unresolved(f'C23 DRAFT-UNIT expects a .c source or a textual header with @include: {spec!r}')
         header = module in ('@include', '@header')
-        path = draft_companion(test, fields[0], 'DRAFT-UNIT', '.h' if header else '.cpp').resolve()
+        source_suffix = '.c' if test.standard == 'c23' else '.cpp'
+        companion = draft_companion(test, fields[0], 'DRAFT-UNIT', '.h' if header else source_suffix)
+        if test.standard == 'c23' and companion.is_symlink():
+            kind = '.h textual header' if header else '.c source'
+            raise Unresolved(f'C23 DRAFT-UNIT must name a {kind} directly: {fields[0]!r}')
+        path = companion.resolve()
         if path in paths:
             raise Unresolved(f'duplicate DRAFT-UNIT source: {fields[0]!r}')
         paths.add(path)
@@ -292,6 +302,7 @@ def defer_draft_errors(test, errors_by_path, compiler):
 def run_draft_units(test, ctx, tr, flags, timeout, work):
     need(ctx.cut, KIND_FEATURE[test.kind])
     work = work.resolve()
+    markers = {'pp_literals': test.standard == 'c23', 'standard': test.standard}
     units = []
     source_files = set()
     for path, module in draft_units(test):
@@ -299,8 +310,8 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
             continue
         files = with_headers(path, flags)
         source_files.update(files)
-        units.append((path, module, expected_errors(files, compiler=ctx.cut.name),
-                      expected_errors(files, 'warning')))
+        units.append((path, module, expected_errors(files, compiler=ctx.cut.name, **markers),
+                      expected_errors(files, 'warning', **markers)))
     if not any(module != '@header' for _, module, _, _ in units):
         raise Unresolved('DRAFT-UNIT needs a source translation unit')
     if 'DRAFT-DIAGNOSTICS' in test.directives:
@@ -340,8 +351,9 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
         else:
             options = ['-c']
         step = f'compile {path.name}'
-        r = run(tr, step, cut.build(path, pcm or obj, [*compile_flags, *options]), timeout, cwd=work)
-        problems = verify_diagnostics(ctx, tr, expected, warnings, r, work)
+        cwd = path.parent if test.standard == 'c23' else work
+        r = run(tr, step, cut.build(path, pcm or obj, [*compile_flags, *options]), timeout, cwd=cwd)
+        problems = verify_diagnostics(ctx, tr, expected, warnings, r, cwd)
         if problems:
             raise (Crashed if crashed(r.status) else Failed)(f'{path.name}: ' + '; '.join(problems))
         if expected:
@@ -394,7 +406,10 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
         if not objects:
             raise Unresolved('DRAFT-UNIT run needs an object to link')
         exe = work / f'{cut.name}.out'
-        r = run(tr, 'link', cut.build(objects[0], exe, [*flags, *objects[1:]]), timeout, cwd=work)
+        # Compiler.build places its input after flags. Keep the declared C link order.
+        link_inputs = objects if test.standard == 'c23' else [*objects[1:], objects[0]]
+        cwd = test.path.parent.resolve() if test.standard == 'c23' else work
+        r = run(tr, 'link', cut.build(link_inputs[-1], exe, [*flags, *link_inputs[:-1]]), timeout, cwd=cwd)
         if r.status != 0:
             raise (Crashed if crashed(r.status) else Failed)(f'link failed (exit {r.status})')
         r = run(tr, 'run', [*ctx.emulator, exe], timeout, cwd=work)
@@ -890,9 +905,10 @@ def execute(test, ctx, *, named_results=None, report_details=None):
                 c23_peers(test.path, test.kind, test.directives)
             except (OSError, ValueError) as error:
                 raise Unresolved(str(error)) from error
-            cxx_only = {'DRAFT-PART', 'DRAFT-UNIT', 'DRAFT-DIAGNOSTICS', 'DRAFT-PP-IMPORTS', 'PP-MODULES'}
-            if unsupported := sorted(cxx_only & test.directives.keys()):
+            if unsupported := sorted(CXX_ONLY_DIRECTIVES & test.directives.keys()):
                 raise Unresolved(f'C23 fixtures do not support {", ".join(unsupported)}')
+            if 'DRAFT-UNIT' in test.directives and test.kind != 'run':
+                raise Unresolved('C23 DRAFT-UNIT needs a .run.c test')
             if ctx.cut.name == 'ycxx' and ctx.c23_compat:
                 requested = f'-fcompat={ctx.c23_compat}'
                 selectors = [f for f in flags if f.startswith('-fcompat=')]

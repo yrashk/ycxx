@@ -295,7 +295,8 @@ def check_clause_map():
     assert absent['wg14'] == {}
     # A historical pass must never fill a missing current observation.
     old_pass = next(c['name'] for c in cases if c['outcome'] == 'PASS' and c['name'] in references)
-    shared = next(name for name, count in references.items() if count > 1 and name.endswith('.run.c'))
+    shared = 'own/c23/first-native/link/c-to-c/increment.run.c'
+    assert references[shared] > 1
     example = shared.replace('own/', 'wg14/', 1)
     codes = {'linux-x86_64': 'PASS', 'linux-arm64': 'FAIL', 'darwin-arm64': 'UNSUPPORTED'}
     # Supply only part of the mapping. Include an unmapped own case and a
@@ -309,7 +310,8 @@ def check_clause_map():
     assert mapping['clauses'] == absent['clauses']
     assert mapping['cases'] == absent['cases'] | {shared: codes}
     assert mapping['wg14'] == {example: dict.fromkeys(codes, 'PASS')}
-    for name in (old_pass, 'own/c23/first-native/link/c-to-c', 'own/c23/procedural/mixed',
+    assert 'own/c23/first-native/link/c-to-c' not in mapping['cases']
+    for name in (old_pass, 'own/c23/procedural/mixed',
                  'own/c23/structures/mixed'):
         assert mapping['cases'][name] == unknown, name
 

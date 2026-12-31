@@ -66,15 +66,19 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 2232 C23 cases under `tests/own/c23`
-(13 preprocessing, 366 acceptance, 1112 rejection and 741 execution) and 435
-C++26 controls. Each case needs its corresponding
+The [standalone runner][#3502] discovers C23 cases and C++26 controls
+under `tests/own/c23`. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
+Use the exact-revision driver report for counts. The inventory also lists
+[structure workload inputs](#structure-and-callback-workloads) and
+`procedural/mixed` ([#4082]) separately.
 
-The inventory maps 2205 distinct fixtures to 105 clause entries. These include
-2194 standalone C cases, nine [structure workload inputs](#structure-and-callback-workloads)
-and two other multi-source directories,
-`first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
+The ordered [caller and provider][#3448] use one driver case,
+`first-native/link/c-to-c/increment.run.c`. The manifest lists two C
+translation units. The driver checks each compilation, links the two objects
+in order and checks the program's exit status. The clause map uses the
+manifest name so a single execution contributes one result.
+
 The hosted library case `atomic/hosted-operations.run.c`, three malformed
 GNU nothrow cases, two malformed GNU nonnull cases, two invalid GNU
 always_inline argument cases, two GNU-only restrict cases and malformed
@@ -1646,7 +1650,7 @@ the same source.
 | `first-native/cxx-reference-declarator.reject.c` | Diagnose the `&` in `int &alias`. A reference declarator is outside the C declarator grammar. | §6.7.6 | §6.7.7 |
 | `first-native/empty-parameter-list.reject.c` | Diagnose the argument at `no_arguments(3)`. The earlier `()` declaration supplies a prototype with zero parameters. | §6.5.2.2 ¶2, §6.7.6.3 ¶13 | §6.5.3.3 ¶2, §6.7.7.4 ¶13 |
 | `first-native/pointer-qualifier-loss.reject.c` | Diagnose `target = source`. Simple assignment from `const int *` to `int *` violates the pointed-to qualification constraint. | §6.5.16.1 ¶1 | §6.5.17.2 ¶1 |
-| `first-native/link/c-to-c` | Compile `main.c` and `increment.c` independently and link their objects. The externally linked function declared in one translation unit resolves to the definition in the other and yields 13. | §6.2.2, §6.9, §6.9.1 | §6.2.2, §6.9, §6.9.2 |
+| `first-native/link/c-to-c/increment.run.c` | Compile `main.c` and `increment.c` independently and link their objects. The externally linked function declared in one translation unit resolves to the definition in the other and yields 13. | §6.2.2, §6.9, §6.9.1 | §6.2.2, §6.9, §6.9.2 |
 | `preprocess/predefined-language.pp.c` | `__STDC__` equals `1`, `__STDC_VERSION__` equals `202311L` and `__cplusplus` is absent. The expected tokens are `int c23_hosted = 1;` under hosted preprocessing and `int c23_hosted = 0;` under freestanding preprocessing. | §6.10.1, §6.10.9 ¶3, §6.10.9.1 | §6.10.2, §6.10.10.1 ¶3, §6.10.10.2 |
 
 Hosted runs use the `int main(void)` entry point from the program startup and

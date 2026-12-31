@@ -115,7 +115,7 @@ C23 identifier and preprocessing number spellings compare by designated
 characters using pinned Unicode 17.0 identifier tables. The matcher preserves
 string and character literal spellings. The default peer comparison also uses
 C23 tokens. `PP-COMPARE: exact` compares the preprocessed lines without line markers.
-C23 fixture flags admit a limited set of settings for the single source,
+C23 fixture flags admit a limited set of settings for each source,
 including `-D NAME=value`, `-I dir`, `-include header.h`, warning options such
 as `-Werror`, and optimization options such as `-O2`. The runner supplies the
 compiler, dialect, stage, source and output. Set target and sysroot on
@@ -126,7 +126,15 @@ YCXX C23 fixtures require the matching stage in `tests/features/ycxx.txt`
 (`c23-syntax`, `c23-preprocess` or `c23-run`). Before a stage is enabled its
 fixtures appear as UNSUPPORTED. The JSON report records each source
 standard, and reports the configured C oracle separately when C23 cases
-are selected. Each C23 fixture has one root translation unit.
+are selected.
+
+For a C23 executable with separate translation units, list each sibling
+source directly in a `.run.c` manifest using `// DRAFT-UNIT: name.c` in link
+order. The driver compiles each listed source separately, links the objects
+and runs the result. The manifest itself is not compiled. List textual headers
+with `// DRAFT-UNIT: name.h @include` to select the test on header edits.
+Use regular sibling files and keep `PEER` and `PEER-WITH` out of these manifests.
+
 A `.run.c` test can name regular sibling files ending in `.c`, `.cpp` or
 `.C` on separate `// PEER: name` lines. The selected Clang peer compiles
 them in C23 or C++26 mode by suffix. The compiler under test links the
