@@ -4298,8 +4298,8 @@ void short_member_reads() {
   check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
         "postfix update accepts an unsigned short field through its typedef");
   source(s, file, high + "int f(struct Row *p) { p->key -= 1; return 0; }");
-  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
-        "narrow compound subtraction remains outside the supported field updates");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "narrow compound subtraction follows the unsigned short typedef");
 }
 
 // #4583. N3096 §§6.3.1.3, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
@@ -7390,6 +7390,137 @@ void indexed_integer_member_updates() {
   }
 }
 
+// Recompile one use site across header edits, a failing edit and a repair.
+// DefinitionAt queries in inspect use the same file paths for each session.
+constexpr auto field_file = "/field-edits/use.c";
+constexpr auto field_header = "/field-edits/layout.h";
+constexpr auto field_include = "#include \"layout.h\"\n";
+
+template<class Inspect>
+void field_edits(const std::string& root, const std::string& first, const std::string& moved,
+                 std::initializer_list<std::pair<std::string, std::string_view>> rejected, Inspect inspect) {
+  namespace ast = ycxx::ast;
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& layout, std::string_view error = {}) {
+        pl::Session cold;
+        for (auto s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(field_header), layout);
+          s->set_source(tu, field_file, root, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (error.empty()) {
+            check(!front.has_errors() && object(*s) && inspect(*s, layout), layout);
+          } else {
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == root.find(error), layout);
+          }
+        }
+        check(object(warm) == object(cold), "field edit agrees with a fresh session");
+      };
+      verify(first);
+      const auto before = object(warm);
+      verify(moved);
+      check(before && object(warm) && before != object(warm), "field offsets affect native code");
+      for (const auto& [layout, error] : rejected) verify(layout, error);
+      verify(first);
+      check(before && before == object(warm), "repair restores the original field accesses");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(field_header), first);
+      cpp.set_source(tu, "/field-edits/use.cpp", root, "use.o", {}, config);
+      check(object(cpp).has_value(), root);
+    }
+  }
+}
+
+// #4722. N3096 §§6.3.1.1, 6.3.1.8, 6.5.7 and 6.5.16.2.
+void unsigned_member_compounds() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int update(struct Bits *p, int n) { p->small += n; p->flags -= n; p->flags *= 5U; "
+      "p->flags /= 3U; p->flags %= 7U; p->flags &= 255U; p->flags ^= 42U; p->wide |= 3UL; "
+      "p->flags <<= 1UL; p->wide >>= n; return n; }";
+  const std::string first = "struct Bits { unsigned short small; unsigned flags; unsigned long wide; };\n";
+  const std::string moved = "struct Bits { unsigned flags; unsigned long wide; unsigned short small; };\n";
+  field_edits(root, first, moved,
+      {{"struct Bits { const unsigned short small; unsigned flags; unsigned long wide; };\n", "small"},
+       {"struct Bits { unsigned short small; volatile unsigned flags; unsigned long wide; };\n", "flags"},
+       {"struct Bits { unsigned short small; unsigned flags : 5; unsigned long wide; };\n", "flags"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    using enum ast::AssignOp;
+    constexpr std::array ops{add, sub, mul, div, rem, bit_and, bit_xor, bit_or, shl, shr};
+    constexpr std::array names{"small", "flags", "wide"};
+    const std::array types{ast::builtin(in, ast::Builtin::unsigned_short), ast::builtin(in, ast::Builtin::unsigned_int),
+                           ast::builtin(in, ast::Builtin::unsigned_long)};
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (stmts.size() != ops.size() + 1 || !generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    unsigned i = 0;
+    std::size_t cursor = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op != ir::Op::ptr_member) continue;
+      if (i >= ops.size() || !tree.is<ast::ExprStmt>(stmts[i].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(stmts[i].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto step = tree.get<ast::ScalarAssign>(discard.operand.id);
+      const unsigned field = !i ? 0 : (i == 7 || i == 9 ? 2 : 1);
+      const auto ordinal = layout == first ? field : (field + 2) % 3;
+      if (step.op != ops[i] || step.info.type != types[field] || step.info.category != ast::ValueCategory::prvalue ||
+          step.computation != (field ? types[field] : integer) || !tree.is<ast::Member>(step.lhs.id)) return false;
+      const auto member = tree.get<ast::Member>(step.lhs.id);
+      const auto use = root.find(names[field], cursor);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      const auto at = fn.body_offset + stmts[i].at + expr.at + discard.operand.at + step.lhs.at;
+      if (!member.arrow || member.field != ordinal || member.info.type != types[field] ||
+          !site || site->path != field_header || site->offset != layout.find(names[field]) ||
+          s.byte_offset(tu, {fn.item, at + 2}) != use) return false;
+      cursor = use + 1;
+      if (i == 8 && (!tree.is<ast::Literal>(step.rhs.id) ||
+                     tree.get<ast::Literal>(step.rhs.id).info.type != types[2])) return false;
+      if (i == 9 && (!tree.is<ast::ImplicitConversion>(step.rhs.id) ||
+                     tree.get<ast::ImplicitConversion>(step.rhs.id).info.type != integer)) return false;
+      const auto path = graph.imms_of(node);
+      if (path.size() != 3 || path.back() != ir::encode({ir::Step::field, ordinal})) return false;
+      const auto address = graph.results_of(node).front();
+      unsigned reads = 0, writes = 0;
+      for (auto use_node : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(use_node).op;
+        const auto args = graph.operands_of(use_node);
+        if ((op != ir::Op::load && op != ir::Op::store) || args[1] != address) continue;
+        const auto value = op == ir::Op::load ? graph.results_of(use_node).back() : args.back();
+        if (graph.value(value).type != ir::Ty::of(types[field])) return false;
+        if (op == ir::Op::load) ++reads;
+        else {
+          if (reads != 1 || (!i && graph.node(ir::NodeId(graph.value(value).def)).op != ir::Op::iconv))
+            return false;
+          ++writes;
+        }
+      }
+      if (reads != 1 || writes != 1) return false;
+      ++i;
+    }
+    return i == ops.size();
+  });
+}
+
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
 void integer_member_compound_assignments() {
   namespace ast = ycxx::ast;
@@ -8636,7 +8767,7 @@ void null_pointer_member_stores() {
             rejected("ReadEntryRef", "box->memo = ((void *)0);", "memo", immutable, layout, "memo;"),
             "the null callback operand and qualified targets diagnose their respective tokens");
       check(rejected("EntryRef", "box->memo = 73;", "73", pointer_rhs, layout) &&
-            rejected("EntryRef", "box->memo *= 0;", "*=", "C member assignment currently requires '='", layout),
+            rejected("EntryRef", "box->memo *= 0;", "*=", "unsupported C member assignment operator for this field", layout),
             "an inadmissible operand or assignment operator preserves its exact site");
       install(warm, std::string(include) + "int wipe(EntryRef box) { box->memo += 0; return 29; }\n");
       check(warm.get<pl::Tu>({tu}).object.has_value(), "pointer arithmetic preserves the const character pointee");
@@ -8890,9 +9021,10 @@ void integer_member_store_sequences() {
             reject("PacketRef", "box->raw = 3;", "raw", wrong_field, "raw;") &&
             reject("PacketRef", "box->packed = 3U;", "packed", wrong_field, "packed :"),
             "volatile, signed-long and bit-field targets retain their exact declaration notes");
-      check(reject("PacketRef", "box->rank = 3; box->missing = 1;", "missing", "no such C struct member in assignment") &&
-            reject("PacketRef", "box->flags += 2;", "+=", "C member assignment currently requires '='"),
-            "an invalid later field or operator prevents emission at the written source token");
+      check(reject("PacketRef", "box->rank = 3; box->missing = 1;", "missing", "no such C struct member in assignment"),
+            "an invalid later field prevents emission at the written source token");
+      install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->flags += 2; return 29; }");
+      check(object(warm).has_value(), "unsigned compound through a pointer typedef");
       install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->rank = mode; return 29; }");
       check(object(warm).has_value(), "an ordinary integer parameter supplies the field value");
 
@@ -9346,6 +9478,7 @@ void guarded_member_stores() {
       };
       // These forms use existing statement composition. No special grammar for a guarded store.
       for (const auto statements : {"if (box != nullptr) box->memo = ((void *)0);",
+                                    "if (mode) box->serial += 7UL;",
                                     "if (mode) { box->serial = 7UL; box->rank = 3; }",
                                     "if (mode) box->serial = 7UL; else box->rank = 3;",
                                     "if (mode) box->serial = 7UL; else box->rank = mode;",
@@ -9359,7 +9492,6 @@ void guarded_member_stores() {
              "C pointer member assignment currently requires a null pointer constant");
       reject("if (missing) box->serial = 7UL;", "missing", "invalid or unsupported C expression");
       reject("if (mode) box->missing = 7UL;", "missing", "no such C struct member in assignment");
-      reject("if (mode) box->serial += 7UL;", "+=", "C member assignment currently requires '='");
       install(warm, program);
       pl::Session repaired;
       definitions(repaired, layout);
@@ -16492,6 +16624,7 @@ int main(int argc, char** argv) {
     indexed_record_stores();
     integer_member_updates();
     indexed_integer_member_updates();
+    unsigned_member_compounds();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();

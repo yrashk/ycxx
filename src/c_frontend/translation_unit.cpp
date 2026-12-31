@@ -3189,7 +3189,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
                "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";
-      case expected_member_assignment_operator: return "C member assignment currently requires '='";
+      case expected_member_assignment_operator: return "unsupported C member assignment operator for this field";
       case unsupported_member_chain:
         return "C chained member assignment currently requires distinct integer fields of one structure "
                "through the same pointer and an integer literal";
