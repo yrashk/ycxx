@@ -137,7 +137,10 @@ private:
     // A function-like builtin can start an integer constant expression.
     // Keep the whole bound for evaluation in the current prototype scope.
     const bool invocation = resolve_rows_ && pos_ + 1 < tokens_.size() && tokens_[pos_ + 1].kind == Tk::l_paren;
-    if (kind() == Tk::identifier && !invocation) {
+    // An outer name can begin a fixed bound. The row evaluator resolves
+    // it after installing the earlier parameters in prototype scope.
+    if (kind() == Tk::identifier && !invocation &&
+        (!resolve_rows_ || names_.contains(tokens_[pos_].payload))) {
       // Only completed earlier declarators introduce names at this point
       // (N3096 and N3220 §6.2.1/4,7).
       const auto prior = names_.find(tokens_[pos_].payload);

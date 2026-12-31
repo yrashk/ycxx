@@ -1543,6 +1543,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return lookup_object(id);
     };
     std::size_t introduced = 0;
+    const auto hidden = [&](ast::NameId name) { return slots.contains(name); };
+    const auto bound_enumerator = enumerator_lookup(&result.layout_references);
     const auto resolve_rows = [&](ast::QualType element, std::span<const ParameterArray> dimensions,
                                   std::span<const ParameterDeclaration> earlier, ParameterRowForm form)
         -> std::expected<ast::QualType, PrototypeError> {
@@ -1597,6 +1599,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         scope.find_slot = find_slot;
         scope.lookup_typedef = visible_typedef;
         scope.lookup_object = visible_object;
+        // N3096 §§6.2.1, 6.6, 6.7.6.2–3. A parameter hides an
+        // enumerator even inside parentheses or a compound bound.
+        scope.hidden = hidden;
+        scope.lookup_enumerator = LookupIntEnumerator{bound_enumerator};
+        if (at == dimensions.front().bound_token && form == ParameterRowForm::adjusted &&
+            kind(at) == identifier && kind(at + 1) != l_paren && !lookup_enumerator(name_at(at)))
+          return reject(at, unknown_array_bound_parameter);
         const auto bound = evaluate_scalar(std::nullopt, at, end, scope);
         if (!bound) return reject(at, unsupported_array_bound);
         const auto layout = record_layout ? record_layout : types.fixed_scalar_placement(element);

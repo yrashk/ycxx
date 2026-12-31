@@ -1841,6 +1841,80 @@ void enum_cast_selection(const ast::Target& target, ast::Compatibility mode) {
   check(before == edit(initial, true), "restoring the tag recovers the original selection");
 }
 
+// #4855. N3096 §§6.2.1, 6.6, 6.7.2.2, 6.7.6.2–3. Adjustment drops
+// the bound from the type, but each name still has a declaration site.
+void enum_parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/enum-formal/input.c";
+  constexpr auto header = "/enum-formal/counts.h";
+  const std::string prefix = "#include \"counts.h\"\nstruct Node { int value; };\n";
+  const auto pointers = prefix + "int inspect(const int *, const struct Node *);\n";
+  const auto arrays = prefix + "int inspect(const int values[Width], const struct Node nodes[(Extra + Width)]);\n";
+  const std::string initial = "enum { Width = 2 };\nenum Size : int { Extra = 3 };\n";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto install = [&](pl::Session& s, const std::string& source, const std::string& contents) {
+    s.set_source(c, file, source, "bound.o", {}, config);
+    s.db().set<pp::FileContent>(pp::path_id(header), contents);
+  };
+  pl::Session resident;
+  install(resident, pointers, initial);
+  // QualType IDs belong to a session. Compare canonical fingerprints
+  // across interners, including the independently parsed cold prototype.
+  const auto fingerprint = [&](pl::Session& session) {
+    return signature(session, c).transform([&](auto type) { return session.interners().types.fp(type); });
+  };
+  const auto expected = fingerprint(resident);
+  const auto object = resident.get<pl::Tu>({c}).object;
+  const auto check_edit = [&](const std::string& contents) {
+    pl::Session cold;
+    for (auto* session : {&resident, &cold}) {
+      install(*session, arrays, contents);
+      check(expected && fingerprint(*session) == expected && object && object->symbols.empty() &&
+            session->get<pl::Tu>({c}).object == object,
+            "enumerator bounds on scalar and structure parameters adjust to their pointer prototypes");
+      for (const auto& [use, name] : {std::pair{arrays.find("Width"), "Width"}, std::pair{arrays.find("Extra"), "Extra"},
+                                      std::pair{arrays.rfind("Width"), "Width"}}) {
+        const auto site = definition(*session, c, file, use);
+        check(site && site->path == header && site->offset == contents.find(name),
+              "each enumerator in the bound navigates to its visible declaration");
+      }
+    }
+    check(resident.get<pl::TuFront>(c).source_declaration_trace == cold.get<pl::TuFront>(c).source_declaration_trace,
+          "cold and resident prototype traces agree after editing the header");
+  };
+  check_edit(initial);
+  check_edit("\nenum { Width = 4 };\nenum Size : int { Extra = 2 };\n");
+  const auto reject = [&](const std::string& source, const std::string& contents, std::size_t at,
+                          std::string_view reason) {
+    install(resident, source, contents);
+    const auto& front = resident.get<pl::TuFront>(c);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().text == reason &&
+          front.messages.front().offset == at && !resident.get<pl::Tu>({c}).object,
+          "the failing bound has its own diagnostic and withdraws the old object");
+  };
+  constexpr auto nonpositive = "C array parameter bound must be positive";
+  reject(arrays, "enum { Width = 0 };\nenum Size : int { Extra = 3 };\n", arrays.find("Width"), nonpositive);
+  reject(arrays, "enum { Width = 2 };\nenum Size : int { Extra = -3 };\n", arrays.find("(Extra"), nonpositive);
+  constexpr auto unknown = "C array bound must name an earlier parameter in this prototype";
+  reject(arrays, "enum Size : int { Extra = 3 };\n", arrays.find("Width"), unknown);
+  check_edit(initial);
+
+  const auto shadow = prefix + "int inspect(int Width, int values[Width]);\n";
+  install(resident, shadow, initial);
+  const auto bound = definition(resident, c, file, shadow.rfind("Width"));
+  check(bound && bound->path == file && bound->offset == shadow.find("Width") &&
+        resident.get<pl::Tu>({c}).object == object, "an earlier parameter hides the header enumerator");
+  const auto hidden = prefix + "int inspect(int Width, struct Node nodes[Width]);\n";
+  reject(hidden, initial, hidden.rfind("Width"), "unsupported C prototype array bound or qualifier");
+  const auto grouped = prefix + "int inspect(int Width, struct Node nodes[(Width)]);\n";
+  reject(grouped, initial, grouped.find("(Width)"), "unsupported C prototype array bound or qualifier");
+  const auto later = prefix + "int inspect(int values[Count], int Count);\n";
+  reject(later, initial, later.find("Count"), unknown);
+  check_edit(initial);
+}
+
 // #4853. N3096 §§6.2.7, 6.7.3, 6.7.6.2 and 6.7.6.3.
 // Compare an adjusted declaration with the pointer spelling in the same session.
 void record_array_prototype_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -2093,6 +2167,7 @@ int main() {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       volatile_local_accesses(*target, mode);
       enum_cast_selection(*target, mode);
+      enum_parameter_bound_edits(*target, mode);
       record_array_prototype_edits(*target, mode);
       enum_member_address_selection(*target, mode);
       enum_typedef_record_members(*target, mode);
