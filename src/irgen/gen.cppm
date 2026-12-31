@@ -2207,7 +2207,17 @@ class Gen {
       // A class's elements are its direct bases, then its members ([dcl.init.aggr]/2).
       ast::EntityId owner = array ? ast::EntityId::none : facts_.class_entity(p.type);
       std::vector<ast::EntityId> bases = array ? std::vector<ast::EntityId>{} : facts_.bases_of(owner);
-      const auto children = ast_.children(get<ast::InitList>(e).elems);
+      const auto& list = get<ast::InitList>(e);
+      const auto children = ast_.children(list.elems);
+      // [dcl.init.aggr], N3096 §6.7.10. The selected variant is the
+      // sole child. Use its physical index for every layout query.
+      if (list.union_member) {
+        if (array || !bases.empty() || children.size() != 1 || !facts_.is_union(owner))
+          unsupported(e, "with an invalid union initializer");
+        const auto field = facts_.field_type(owner, list.union_member);
+        if (!field || !same_type(*field, info(child(e, children.front())).type))
+          unsupported(e, "with an incompatible union member initializer");
+      }
       for (uint32_t i = 0; i < uint32_t(children.size());) {
         At x = child(e, children[i]);
         if (i < bases.size()) {
@@ -2217,7 +2227,7 @@ class Gen {
           ++i;
           continue;
         }
-        uint32_t index = i - uint32_t(bases.size());
+        uint32_t index = list.union_member + i - uint32_t(bases.size());
         ast::QualType type = info(x).type;
         // A reference initializer is a glvalue of the referent's type. The destination
         // field's reference type tells initialize to store its address ([dcl.init.ref]).

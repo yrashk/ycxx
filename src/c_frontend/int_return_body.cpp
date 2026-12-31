@@ -1069,21 +1069,35 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §6.7.10. A designator selects a physical slot, including
     // after the last positional field. Validate overwritten clauses
     // before replacing them. An overridden expression need not run.
+    // N3096 §6.7.10. Slot zero stores the surviving union clause.
+    // Its physical field can change on every designator. Positional
+    // continuation still ends after the single initialized member.
+    u32 union_member = 0;
     bool designated = false;
     for (std::size_t i = 0; i < record.members.size() || kind(pos) == period; ++i) {
       bool chained = false;
       bool indexed = false;
+      std::optional<sema::FieldRec> variant;
       if (kind(pos) == period) {
         if (!lookup_member || !local_types) return failure(unsupported_local_initializer, pos);
         if (!designated) {
-          if (!simple_integer_record(record, !is_static, !is_static)) return failure(unsupported_local_initializer, pos);
+          if (!record.union_ && !simple_integer_record(record, !is_static, !is_static))
+            return failure(unsupported_local_initializer, pos);
           designated = true;
         }
         if (kind(++pos) != identifier) return failure(unsupported_local_initializer, pos);
         const auto field = lookup_member->find(record.type, name_at(pos), record.union_);
-        if (!field || field->enclosing || field->ordinal >= record.members.size())
-          return failure(unsupported_local_initializer, pos);
-        i = field->ordinal;
+        if (!field || field->enclosing) return failure(unsupported_local_initializer, pos);
+        if (record.union_) {
+          if (is_static || partial || record.members.size() != 1)
+            return failure(unsupported_local_initializer, pos);
+          i = 0;
+          union_member = field->ordinal;
+          variant = field->field;
+        } else {
+          if (field->ordinal >= record.members.size()) return failure(unsupported_local_initializer, pos);
+          i = field->ordinal;
+        }
         local_types->note_designator(begin + pos, field->declaration_token);
         chained = kind(++pos) == period;
         indexed = kind(pos) == l_square;
@@ -1092,8 +1106,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           if (kind(++pos) == r_brace) return failure(unsupported_local_initializer, pos);
         }
       }
-      const auto& member = record.members[i];
+      const sema::FieldRec& member = variant ? *variant : static_cast<const sema::FieldRec&>(record.members[i]);
       const auto type = in.canonical(member.type);
+      if (variant && (member.bit_width || !admitted_integer_value(in, type)))
+        return failure(unsupported_local_initializer, pos);
       const bool pointer = ast::is_pointer(in, type);
       const bool callback = pointer && ast::is_function(in, ast::pointee_of(in, type));
       if (ast::cv_of(type) != ast::Cv::none)
@@ -1226,7 +1242,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{.type = record.type, .constant = sema::Values(in, types).aggregate(record.type, constants)};
     }
     const ast::ExprInfo info{record.type, ast::ValueCategory::prvalue, 0};
-    return Initializer{record.type, builder.add(ast::InitList{info, builder.list(elements)}, pos - init), init};
+    return Initializer{record.type, builder.add(ast::InitList{info, builder.list(elements), union_member}, pos - init), init};
   };
   // N3096 §§6.2.4, 6.7.10. Both static structures and array rows keep
   // a complete padded image and dense handles for their scalar members.
@@ -1644,7 +1660,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (tagged && tagged->union_) {
         if (!is_static && type == base && !tagged->align) return failure(incomplete_local_union, pos);
         if (!record_list || is_static) return failure(unsupported_local_declarator, pos);
-        if (tagged->members.size() != 1 || tagged->members.front().bit_width || !simple_integer_record(*tagged))
+        if (tagged->members.size() != 1 ||
+            (kind(pos + 3) != period && (tagged->members.front().bit_width || !simple_integer_record(*tagged))))
           return failure(unsupported_local_initializer, pos + 2);
       }
       if (tagged && is_static && !record_array && (!record_list || inline_static_record))

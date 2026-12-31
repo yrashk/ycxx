@@ -8856,6 +8856,55 @@ void automatic_record_objects_and_arrays(const ast::Target& target) {
       };
       check(inspect(), text);
     }
+    // #4886. N3096 §6.7.10, N3220 §6.7.11. Equal scalar children
+    // still initialize different members. Keep both written names for
+    // each list, but only the last call in its executable tree.
+    {
+      constexpr std::string_view text =
+          "union Choice { int x; int y; int z; }; int drop(void); int keep(void); "
+          "void build(void) { union Choice a = { .y = drop(), .x = keep(), }; "
+          "union Choice b = { .y = drop(), .z = keep(), }; }";
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->records.size() != 1 || unit->functions.size() != 3 ||
+            !unit->functions.back().definition || unit->layout_references.size() != 4) return false;
+        const auto& record = unit->records.front();
+        const auto& fn = *unit->functions.back().definition;
+        const auto& tree = in.ast;
+        const auto slots = in.seqs.elements(fn.body.locals);
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (record.members.size() != 3 || slots.size() != 2 || stmts.size() != 2) return false;
+        std::array<ast::NodeId, 2> lists;
+        std::array<ast::Child, 2> calls;
+        for (unsigned i = 0; i < 2; ++i) {
+          if (!tree.is<ast::LocalVar>(slots[i].decl)) return false;
+          const auto init = tree.get<ast::LocalVar>(slots[i].decl).init;
+          if (!tree.is<ast::InitList>(init.id)) return false;
+          const auto list = tree.get<ast::InitList>(init.id);
+          const auto elems = tree.children(list.elems);
+          const auto ordinal = i ? 2u : 0u;
+          if (list.info.type != record.type || list.union_member != ordinal || elems.size() != 1 ||
+              !tree.is<ast::Call>(elems[0].id) ||
+              tree.get<ast::Call>(elems[0].id).function != unit->functions[1].declaration.entity) return false;
+          const auto base = fn.begin + stmts[i].at + init.at;
+          const auto open = i ? text.rfind("{ .y") : text.find("{ .y");
+          const auto& [prior, prior_decl] = unit->layout_references[2 * i];
+          const auto& [use, decl] = unit->layout_references[2 * i + 1];
+          if (input.region.site(base).offset != open ||
+              input.region.site(base + tree.width(init.id) - 1).offset != text.find('}', open) ||
+              input.region.site(base + elems[0].at).offset != text.find("keep()", open) ||
+              input.region.site(prior).offset != text.find(".y", open) + 1 ||
+              prior_decl != record.members[1].name_token ||
+              input.region.site(use).offset != text.find(i ? ".z" : ".x", open) + 1 ||
+              decl != record.members[ordinal].name_token) return false;
+          lists[i] = init.id;
+          calls[i] = elems[0];
+        }
+        return calls[0] == calls[1] && lists[0] != lists[1] && tree.fp(lists[0]) != tree.fp(lists[1]);
+      };
+      check(inspect(), text);
+    }
     const std::string row = "typedef struct Entry { int key; } Row; ";
     const auto reject = [&](const std::string& text, std::string_view site) {
       const auto input = pp::preprocess(session, text, file);
