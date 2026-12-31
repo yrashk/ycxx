@@ -1545,7 +1545,7 @@ and Clang 23.1.5 or 23.1.8. Run directly on the native host.
 python3 -B tests/daemon/c23_structures_peers.py --record-abi build/bin/ycxx
 ```
 
-Each host has 20 peer controls and 240 mixed runs. Each of five C
+Each host has 24 peer controls and 288 mixed runs. Each of six C
 providers pairs with its C++ observer at two peer optimization levels on
 both peer compilers. The mixed runs reverse compiler roles and check
 three YCXX profiles cold and resident. The consumer's driver links.
@@ -1554,13 +1554,14 @@ pointers and callbacks returning small and large structures. Union
 values also cross the ABI directly, including signed
 and unsigned bit-fields (#4858). Nested values include structures inside
 unions and a structure containing a union, with small register results and
-24-byte indirect returns (#4859).
+24-byte indirect returns (#4859). The pointer cases check object and
+callback identity, shared pointees and independent copies (#4860).
 
 CI retains the JSON lines as `c23-record-abi-<host>`. Each row records
 the peer version, stage commands, statuses and diagnostics. Compare
 cold and resident hashes only within the same toolchain and target.
 A missing host report leaves that host unmeasured.
-Require a successful job as well as all 260 passing rows. The final compiler
+Require a successful job as well as all 312 passing rows. The final compiler
 identity and daemon checks can fail after the last row is written.
 
 ## Atomic, initialization and advanced integer cases

@@ -5,7 +5,7 @@
 Require 32 peer workloads, four additional wide mixed controls and 96 ABI
 runs. The ABI runs use both directions and both header variants, with the
 consumer's linker. Pass --peers-only for just the 36 independent controls.
-Use --record-abi to run a separate set of 20 peer controls and 240 ABI runs.
+Use --record-abi to run a separate set of 24 peer controls and 288 ABI runs.
 """
 
 import argparse
@@ -27,6 +27,7 @@ from process import Env, failures
 # Each C provider has one C++ observer. Preserve the original headers.
 RECORDS = {
     'value_bit_fields': ('values.run.c', 'values.h'),
+    'pointer_transport': ('transport.run.c', 'provider.h'),
     'nested_transport': ('transport.run.c', 'provider.h'),
     'union_transport': ('transport.run.c', 'provider.h'),
     'union_bit_fields': ('union.run.c', 'access.h'),
@@ -168,8 +169,8 @@ def matrix(world, scope, peers_only, records=False):
     if not unique:
         return False
     if records:
-        return (len(seen) == (20 if peers_only else 260)
-                and passed == dict(peer=20, wide=0, abi=0 if peers_only else 240)
+        return (len(seen) == (24 if peers_only else 312)
+                and passed == dict(peer=24, wide=0, abi=0 if peers_only else 288)
                 and (not world or compiler == digest(Path(world.ycxx))) and not failures)
     return passed == dict(peer=32, wide=4, abi=0 if peers_only else 96) and not failures
 

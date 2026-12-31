@@ -6164,7 +6164,7 @@ void bit_field_list_edits(const ast::Target& target, ast::Compatibility mode) {
   }
 }
 
-void union_value_edits(const ast::Target& target, ast::Compatibility mode, bool nested) {
+void record_value_edits(const ast::Target& target, ast::Compatibility mode, bool nested) {
   pl::Session warm;
   const auto root = nested
       ? "#include \"bits.h\"\nstruct Envelope echo(struct Envelope v) { return v; }\n"
@@ -6179,10 +6179,10 @@ void union_value_edits(const ast::Target& target, ast::Compatibility mode, bool 
       session->db().set<pp::FileContent>(path, text);
       check(session->get<pl::TuSema>(tu).has_errors() == !valid &&
             session->get<pl::Tu>({tu}).object.has_value() == valid,
-            "a by-value union needs a complete definition at the function body");
+            "a by-value record needs a supported layout at the function body");
     }
     const auto object = warm.get<pl::Tu>({tu}).object;
-    check(object == cold.get<pl::Tu>({tu}).object, "cold and resident union transport agree");
+    check(object == cold.get<pl::Tu>({tu}).object, "cold and resident record transport agree");
     return object;
   };
   if (nested) {
@@ -6196,6 +6196,15 @@ void union_value_edits(const ast::Target& target, ast::Compatibility mode, bool 
     check(edit(layout(6), true) != before, "a 24-byte nested result needs indirect transport");
     edit(layout(9), false);
     check(edit(layout(2), true) == before, "restoring the small arm restores register transport");
+    // #4860. Only the pointer contributes storage. Completing its
+    // referent must not be needed to classify this parameter.
+    const auto pointer = "struct Context; struct Envelope { struct Context *owner; unsigned int id; };\n";
+    const auto small = edit(pointer, true);
+    const auto callback = "struct Context; struct Envelope { struct Context *owner; unsigned int id;"
+                          " int (*apply)(int); };\n";
+    check(edit(callback, true) != small, "adding a callback moves the return into memory");
+    edit("struct Envelope { int *slot; volatile unsigned int id; };\n", false);
+    check(edit(pointer, true) == small, "repair restores pointer transport");
     return;
   }
   // N3096 §§6.5.2.2–3, 6.7.2.1, 6.9.1. The union tag survives a
@@ -11910,7 +11919,7 @@ int main() {
       static_bit_field_edits(*target, mode);
       bit_field_list_edits(*target, mode);
       bool_bit_field_edits(*target, mode);
-      for (bool nested : {false, true}) union_value_edits(*target, mode, nested);
+      for (bool nested : {false, true}) record_value_edits(*target, mode, nested);
       published_record_reads(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);

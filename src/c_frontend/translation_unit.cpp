@@ -1277,11 +1277,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // union arms can multiply the work of recursive classification
     // even when the object itself stays small (#4859).
     const auto integer = ast::builtin(in, ast::Builtin::int_);
-    const auto parameter_field = [&](ast::QualType field, bool bit_field) {
+    const auto parameter_field = [&](ast::QualType field) {
       // Named bit-fields travel in their containing record. The ABI
       // classifier uses their occupied bits, not a promoted argument.
-      if (field == integer || (bit_field && field == ast::builtin(in, ast::Builtin::unsigned_int))) return true;
       if (ast::cv_of(field) != ast::Cv::none) return false;
+      // A pointer contributes its own representation only. Never
+      // descend into a pointee, which may be incomplete or recursive.
+      if (field == integer || field == ast::builtin(in, ast::Builtin::unsigned_int) ||
+          ast::is_pointer(in, field)) return true;
       if (types.is_class(field)) return completed.at(types.class_of(field)).copy_limits.integer_parameter_shape;
       if (is_union || members.size() != 1 || !types.is_array(field)) return false;
       const auto array = types.rec(field);
@@ -1291,7 +1294,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                      members.size() <= 4 && depth <= 3 && layout.placed.size <= 32;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
-      if (!parameter_field(field, member.bit_width != 0)) limits.integer_parameter_shape = false;
+      if (!parameter_field(field)) limits.integer_parameter_shape = false;
       const auto element = types.innermost_array_element(field);
       if (!limits.const_member && (types.is_const(field) || types.is_const(element)))
         limits.const_member = member.name_token;
