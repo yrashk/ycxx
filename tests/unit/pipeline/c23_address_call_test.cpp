@@ -10964,6 +10964,129 @@ void grouped_embedded_record_stores() {
         front.messages.front().offset == frozen.rfind("key"), frozen);
 }
 
+// #4752. N3096 §§6.5.2.1, 6.5.2.4 and 6.5.3.1. Both index updates
+// must finish exactly once, independently of which cell value is used.
+void fixed_member_element_updates() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int inc(struct Grid *p, int i) { return ++p->line[i++]; }\n"
+      "int old_dec(struct Grid *p, int i) { return p->line[i++]--; }\n"
+      "int dec(struct Grid *p, int i, int j) { return --p->cells[i++][j++]; }\n"
+      "int old_inc(struct Grid *p, int i, int j) { return p->cells[i++][j++]++; }\n";
+  const std::string first = "struct Grid { int line[4]; unsigned char cells[2][3]; };\n";
+  const std::string moved = "struct Grid { unsigned char cells[2][7]; int line[4]; };\n";
+  field_edits(root, first, moved,
+      {{"struct Grid { int other[4]; unsigned char cells[2][3]; };\n", "line"},
+       {"struct Grid { const int line[4]; unsigned char cells[2][3]; };\n", "++p"},
+       {"struct Grid { int line[4]; volatile unsigned char cells[2][3]; };\n", "cells"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    constexpr std::array ops{ast::UnaryOp::pre_inc, ast::UnaryOp::post_dec,
+                             ast::UnaryOp::pre_dec, ast::UnaryOp::post_inc};
+    if (unit.front_failed || unit.functions.size() != ops.size()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    std::size_t pos = 0;
+    for (unsigned i = 0; i < ops.size(); ++i) {
+      const bool matrix = i >= 2;
+      const auto element = matrix ? ast::builtin(in, ast::Builtin::unsigned_char) : integer;
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      auto expr = tree.get<ast::Return>(body.front().id).value;
+      auto at = fn.body_offset + body.front().at + expr.at;
+      if (matrix) {
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(expr.id);
+        if (cast.conversion != ast::ConversionKind::integral || cast.info.type != integer) return false;
+        expr = cast.operand;
+        at += expr.at;
+      }
+      if (!tree.is<ast::Unary>(expr.id)) return false;
+      const auto step = tree.get<ast::Unary>(expr.id);
+      if (step.op != ops[i] || step.info.type != element || step.info.category != ast::ValueCategory::prvalue)
+        return false;
+      auto id = step.operand.id;
+      for (unsigned slot = matrix ? 2 : 1; slot > 0; --slot) {
+        if (!tree.is<ast::Unary>(id)) return false;
+        const auto cell = tree.get<ast::Unary>(id);
+        if (cell.op != ast::UnaryOp::deref || cell.info.category != ast::ValueCategory::lvalue ||
+            !tree.is<ast::Binary>(cell.operand.id)) return false;
+        const auto add = tree.get<ast::Binary>(cell.operand.id);
+        if (add.op != ast::BinaryOp::add || !tree.is<ast::Unary>(add.rhs.id) ||
+            !tree.is<ast::ImplicitConversion>(add.lhs.id)) return false;
+        const auto index = tree.get<ast::Unary>(add.rhs.id);
+        if (index.op != ast::UnaryOp::post_inc || !tree.is<ast::LocalRef>(index.operand.id) ||
+            tree.get<ast::LocalRef>(index.operand.id).local != slot) return false;
+        const auto decay = tree.get<ast::ImplicitConversion>(add.lhs.id);
+        if (decay.conversion != ast::ConversionKind::array_to_pointer) return false;
+        id = decay.operand.id;
+      }
+      if (!tree.is<ast::Member>(id)) return false;
+      const auto member = tree.get<ast::Member>(id);
+      const auto name = matrix ? "cells" : "line";
+      pos = root.find(name, pos + 1);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      if (!member.arrow || member.field != (matrix == (layout == first) ? 1u : 0u) ||
+          !site || site->path != field_header || site->offset != layout.find(name) ||
+          s.byte_offset(tu, {fn.item, at + step.operand.at + 2}) != pos) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      // The field and each decay contribute one pointer projection.
+      if (count(ir::Op::ptr_add) != (matrix ? 2 : 1) || count(ir::Op::ptr_member) != (matrix ? 3 : 2)) return false;
+      std::optional<ir::ValueId> address, old_value, new_value;
+      unsigned index_writes = 0;
+      for (auto node : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(node).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto args = g.operands_of(node);
+        const auto target = g.value(args[1]);
+        if (target.param || g.node(ir::NodeId(target.def)).op != ir::Op::ptr_add) {
+          if (op == ir::Op::store && !g.value(args.back()).param &&
+              g.node(ir::NodeId(g.value(args.back()).def)).op == ir::Op::add) ++index_writes;
+          continue;
+        }
+        if (op == ir::Op::load) {
+          if (old_value) return false;
+          address = args[1];
+          old_value = g.results_of(node).back();
+        } else {
+          if (!address || args[1] != *address || new_value) return false;
+          new_value = args.back();
+        }
+      }
+      if (!old_value || !new_value || index_writes != (matrix ? 2u : 1u) ||
+          g.value(*old_value).type != ir::Ty::of(element) || g.value(*new_value).type != ir::Ty::of(element)) return false;
+      auto result = g.operands_of(g.terminator(ir::BlockId{0})).back();
+      auto computed = *new_value;
+      if (matrix) {
+        const auto narrow = ir::NodeId(g.value(computed).def);
+        const auto promote = ir::NodeId(g.value(result).def);
+        if (g.node(narrow).op != ir::Op::iconv || g.node(promote).op != ir::Op::iconv) return false;
+        computed = g.operands_of(narrow).front();
+        result = g.operands_of(promote).front();
+      }
+      if (result != (i % 2 ? *old_value : *new_value) || g.value(computed).type != ir::Ty::of(integer) ||
+          g.node(ir::NodeId(g.value(computed).def)).op != (i == 0 || i == 3 ? ir::Op::add : ir::Op::sub)) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto discard = first + "void step(struct Grid *p, int i, int j) { p->line[i]++; --p->cells[i][j]; }";
+  source(s, field_file, discard);
+  check(s.get<pl::Tu>({tu}).object.has_value(), discard);
+  const auto frozen = first + "int f(const struct Grid *p) { return p->cells[0][0]++; }";
+  source(s, field_file, frozen);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == frozen.find("++"), frozen);
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19343,6 +19466,7 @@ int main(int argc, char** argv) {
     tagless_pointer_results();
     embedded_record_arguments();
     grouped_embedded_record_stores();
+    fixed_member_element_updates();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

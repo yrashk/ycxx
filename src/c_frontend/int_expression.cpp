@@ -1921,7 +1921,7 @@ private:
         if (compound(1)) return field_path(depth, FieldUse::store);
         // N3096 §§6.5.2.1, 6.5.2.3. Feed the decayed member into
         // the same subscript as a named array or pointer.
-        if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square && !prefix_update) {
+        if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square) {
           indexed_member = context == PostfixUse::copy_source || discarded_root_ == begin
               ? FieldUse::indexed_member : FieldUse::indexed_read;
         } else if (updating(begin + 1)) {
@@ -2001,6 +2001,12 @@ private:
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
       const auto address = pointer_binary(*left, *right, ast::BinaryOp::add, begin, right_at);
       left = dereference(address, begin, 0);
+      // N3096 §§6.5.2.4, 6.5.3.1. Both updates consume the same
+      // element lvalue. Never reparse the index or update a decayed row.
+      if (indexed_member && !record && !left->array_type) {
+        if (step(kind())) continue;
+        if (prefix_update) return left;
+      }
       // N3096 §§6.3.2.1, 6.5.2.1. Preserve the row stride through
       // array decay. Only the final integer undergoes lvalue conversion.
       if (member_read) {
