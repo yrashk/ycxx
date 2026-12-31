@@ -2384,6 +2384,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::u64 count;
     std::vector<ast::ConstId> zero;
     std::map<ast::u64, ast::ConstId> writes;
+    // Only single record members may be unions here. The positional
+    // slot stays zero independently of which variant occupies it.
+    u32 union_member = 0;
   };
   const auto prepare_aggregate_member = [&](ast::QualType type, u32 at, u32 declaration,
                                         std::map<std::size_t, RecordRows>& aggregates, std::size_t index)
@@ -2399,12 +2402,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       aggregates.emplace(index, RecordRows{nullptr, count, {}, {}});
       return ast::ConstId::none;
     }
-    if (named_record_kind(element) != kw_struct)
-      return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    const auto* found = visible_record(element);
+    const auto* found = visible_record(element, !array, !array);
     if (!found || found->copy_limits.flexible)
       return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    const auto& fields = result.records[found->index].members;
+    const auto fields = initializer_fields(*found);
+    if (found->union_ && (fields.size() != 1 || fields.front().bit_width ||
+                          !admitted_integer_object(in, in.canonical(fields.front().type))))
+      return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
     if (!ast::array_size_fits(fields.size(), count, remaining_table_bytes) ||
         !charge_dense_initializer(remaining_table_bytes, fields.size() * count, 0))
       return failure(at, static_record_budget_exceeded);
@@ -2494,22 +2498,30 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ast::u64 element = 0;
       std::size_t field = 0;
     };
-    const auto select_member = [&](const CompleteRecord& owner, std::size_t& index)
+    const auto select_member = [&](const CompleteRecord& owner, std::size_t& index, u32& variant)
         -> std::expected<void, TranslationUnitError> {
       if (kind(++next) != identifier) return failure(next, expected_initializer_member);
       const auto selected = owner.ordinals.find(name_at(next));
       if (selected == owner.ordinals.end())
         return failure(next, owner.union_ ? unknown_union_initializer_member : unknown_initializer_member);
       index = selected->second.ordinal;
-      if (owner.union_) {
-        const auto& field = result.records[owner.index].members[index];
-        if (field.name != name_at(next) || !ordinary_integer(field))
+      const auto& field = record_source(owner).members[index];
+      // A promoted name is looked up twice. The enclosing slot
+      // redirects the cursor, then the child consumes the spelling.
+      if (field.name != name_at(next)) {
+        if (&owner != &record || owner.union_ || !field.inline_record || index >= members.size())
           return failure(next, unsupported_object_initializer);
-        result.layout_references.emplace_back(next, field.name_token);
-        union_member = u32(index);
+        --next;
+        return {};
+      }
+      if (owner.union_) {
+        if (!ordinary_integer(field)) return failure(next, unsupported_object_initializer);
+        variant = u32(index);
         index = 0;
       }
       if (&owner == &record && index >= members.size()) return failure(next, excess_record_initializer_elements);
+      if (owner.union_ || owner.enclosing)
+        result.layout_references.emplace_back(next, field.name_token);
       ++next;
       return {};
     };
@@ -2522,7 +2534,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           cursor = start;
           if (cursor.level == Level::member) {
             if (kind(next) != period) return failure(next, expected_initializer_member);
-            const auto named = select_member(record, cursor.member);
+            const auto named = select_member(record, cursor.member, union_member);
             if (!named) return named;
           }
         }
@@ -2549,7 +2561,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (cursor.level == Level::field) {
             if (!rows->record) return failure(next, unsupported_object_initializer);
             if (kind(next) != period) return failure(next, expected_initializer_member);
-            const auto named = select_member(*rows->record, cursor.field);
+            const auto named = select_member(*rows->record, cursor.field, rows->union_member);
             if (!named) return named;
           }
           if (needs_equal) {
@@ -2559,11 +2571,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         if (rows && cursor.level == Level::member && kind(next) == l_brace) {
           rows->writes.clear();
+          rows->union_member = 0;
           const auto nested = parse({single_record ? Level::field : Level::element, cursor.member});
           if (!nested) return nested;
           ++cursor.member;
         } else if (rows) {
-          if (cursor.level == Level::member) cursor.level = Level::element;
+          if (cursor.level == Level::member) {
+            // N3096 §6.7.10. A clause for the whole child starts
+            // at its first field, even after a different variant
+            // was selected by a previous designator.
+            rows->union_member = 0;
+            cursor.level = Level::element;
+          }
           if (cursor.element >= rows->count) return failure(next, excess_array_initializer_elements);
           const auto width = rows->zero.size();
           const auto first = cursor.element * width;
@@ -2581,8 +2600,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             ++cursor.element;
           } else {
             cursor.level = Level::field;
-            if (cursor.field >= width) return failure(next, excess_record_initializer_elements);
-            const auto& leaf = result.records[rows->record->index].members[cursor.field];
+            if (cursor.field >= width)
+              return failure(next, rows->record->union_ ? excess_union_initializer_elements : excess_record_initializer_elements);
+            const auto& leaf = record_source(*rows->record).members[rows->union_member + cursor.field];
             const auto value = leaf_value(in.canonical(leaf.type), rows->zero[cursor.field]);
             if (!value) return std::unexpected(value.error());
             rows->writes[first + cursor.field] = static_member_value(in, target, leaf, *value);
@@ -2617,7 +2637,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (types.is_class(field)) {
         auto cells = rows.zero;
         for (const auto& [at, value] : rows.writes) cells[at] = value;
-        values[index] = sema::Values(in, types).aggregate(ast::without_cv(field), cells);
+        values[index] = sema::Values(in, types).aggregate(ast::without_cv(field), cells, rows.union_member);
         continue;
       }
       const auto element = ast::without_cv(in.canonical(types.rec(field).inner));
