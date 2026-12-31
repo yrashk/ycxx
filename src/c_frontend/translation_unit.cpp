@@ -909,7 +909,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto record = completed.find(types.class_of(type));
     return record != completed.end() && !record->second.union_;
   };
-  const auto read_alignment = [&](u32& next, LookupIntEnumerator lookup) -> std::expected<FileScopeObjectAlignment, TranslationUnitError> {
+  const auto read_alignment = [&](u32& next, LookupIntEnumerator lookup, const IntCallContext* block = nullptr)
+      -> std::expected<FileScopeObjectAlignment, TranslationUnitError> {
     const u32 keyword = next++;
     if (!native_layout) return failure(keyword, unsupported_aligned_object);
     if (kind(next) != l_paren) return failure(next, expected_alignment_open_paren);
@@ -948,8 +949,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (begin == end) return failure(begin, unsupported_alignment_operand);
     if (end - begin > ast::max_node_index / 8) return failure(begin, unsupported_alignment_operand);
-    auto scope = file_scope;
-    scope.lookup_enumerator = lookup;
+    // N3096 §§6.2.1, 6.7.5. An alignment operand sees the same
+    // lexical bindings as an array bound in the same declaration.
+    auto scope = block ? *block : file_scope;
+    if (!block) scope.lookup_enumerator = lookup;
     const auto value = evaluate_scalar(std::nullopt, begin, end, scope);
     if (!value) return failure(value.error().token, unsupported_alignment_operand);
     if (!in.values.is<ast::VInt>(*value)) return failure(begin, unsupported_alignment_operand);
@@ -1007,8 +1010,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       std::optional<FileScopeObjectAlignment> alignment;
       for (;;) {
         if (kind(pos) == kw_alignas) {
-          if (block) return failure(pos, unsupported_record_member);
-          const auto request = read_alignment(pos, LookupIntEnumerator{member_enumerator});
+          const auto request = read_alignment(pos, LookupIntEnumerator{member_enumerator}, block);
           if (!request) return std::unexpected(request.error());
           if (request->bytes > 16) return failure(request->token, unsupported_record_layout);
           if (!alignment || request->bytes > alignment->bytes) alignment = *request;

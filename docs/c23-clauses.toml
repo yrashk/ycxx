@@ -1240,6 +1240,7 @@ tests = [
   "expressions/block-compatible-pointers/incomplete.reject.c",
   "expressions/block-compatible-pointers/order.reject.c",
   "expressions/block-compatible-pointers/pointers.run.c",
+  "expressions/block-member-alignment/mismatch.reject.c",
   "expressions/block-record-definitions/redefinition.reject.c",
   "expressions/callback-dispatch/nominal.reject.c",
   "expressions/callback-element-addresses/distinct.reject.c",
@@ -1491,6 +1492,9 @@ tests = [
   "declarations/scalar-object-alignment/non-power.reject.c",
   "declarations/scalar-object-alignment/placement.run.c",
   "declarations/scalar-object-alignment/weaker-than-natural.reject.c",
+  "expressions/block-member-alignment/invalid.reject.c",
+  "expressions/block-member-alignment/members.run.c",
+  "expressions/block-member-alignment/weak.reject.c",
 ]
 
 [[clauses]]
@@ -6122,6 +6126,8 @@ tests = [
   "expressions/bit_field_widths/variable.reject.c",
   "expressions/bit_field_widths/widths.run.c",
   "expressions/bit_field_widths/zero.reject.c",
+  "expressions/block-member-alignment/bits.reject.c",
+  "expressions/block-member-alignment/members.run.c",
   "expressions/block-record-definitions/definitions.run.c",
   "expressions/block-record-definitions/recursive.reject.c",
   "expressions/block_tagless_table/duplicate.reject.c",
@@ -7011,6 +7017,11 @@ tests = [
   "declarations/scalar-object-alignment/on-typedef.reject.c",
   "declarations/scalar-object-alignment/placement.run.c",
   "declarations/scalar-object-alignment/weaker-than-natural.reject.c",
+  "expressions/block-member-alignment/bits.reject.c",
+  "expressions/block-member-alignment/invalid.reject.c",
+  "expressions/block-member-alignment/members.run.c",
+  "expressions/block-member-alignment/mismatch.reject.c",
+  "expressions/block-member-alignment/weak.reject.c",
 ]
 
 [[clauses]]
