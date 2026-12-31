@@ -2991,7 +2991,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case asm_label_after_use: return "first C function asm label must precede its first use or definition";
       case duplicate_definition: return "redefinition of C function";
       case unsupported_enum_prototype_definition:
-        return "C definitions with enum parameters or mixed integer and enum prototypes are unsupported";
+        return "C definitions with mixed integer and enum prototypes are unsupported";
       case unsupported_enum_prototype_after_use:
         return "C prototypes with an enum parameter or result are currently unsupported after a use of the function";
       case conflicting_gnu_purity: return "combining GNU const and pure on the same C function is unsupported";

@@ -83,7 +83,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     // N3096 §§6.7.6.1, 6.7.6.3. The written declarator checks the
     // referent. A pointer to its pointer needs no record layout.
     if (record_parameters && !callback && record_double_pointer(in, parameter)) return true;
-    if (direct_record(parameter) || (direct_declaration && direct_enum(parameter))) return true;
+    if (direct_record(parameter) || direct_enum(parameter)) return true;
     if (use == PrototypeUse::callback_declaration && in.types.is<ast::TClass>(parameter)) return true;
     if (definition_record(parameter)) return true;
     return direct_callback(parameter);
@@ -129,7 +129,6 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   const auto enumeration = [&](ast::QualType p) { return in_.types.is<ast::TEnum>(p); };
   const bool enum_parameter = std::ranges::any_of(params, enumeration);
   const bool enum_component = enumeration(incoming.ret) || enum_parameter;
-  if (enum_parameter && declaration.definition) return failure(unsupported_enum_prototype_definition);
   if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_, va_list_parameter, admits_record))
     return failure(unsupported_type);
   const auto storage = declaration.storage;

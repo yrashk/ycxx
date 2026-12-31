@@ -245,7 +245,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     const bool record_value = in.types.is<ast::TClass>(type) && lookup_member &&
         admitted_record_parameter(in, function, type, lookup_member->complete(type));
-    if (!record_parameter && !record_value && !callback_parameter && !admitted_scalar_object(in, type)) {
+    // N3096 §§6.7.6.3, 6.9.1. Keep the nominal type on the incoming
+    // object. The ordinary enum operand path handles value conversion.
+    const bool enum_value = in.types.is<ast::TEnum>(type) && lookup_enum_integer &&
+        sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
+        (*lookup_enum_integer)(ast::without_cv(type)).has_value();
+    if (!record_parameter && !record_value && !callback_parameter && !enum_value && !admitted_scalar_object(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }

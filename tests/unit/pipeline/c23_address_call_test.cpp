@@ -11430,6 +11430,66 @@ void indexed_pointer_field_updates() {
   });
 }
 
+// #4760. N3096 §§6.2.7, 6.7.6.3 and 6.9.1. A change of range
+// changes the comparison, not the nominal parameter and result contract.
+void enum_parameter_definitions() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "typedef enum { Low = -1, High = 7 } Status;\n";
+  const std::string api = "typedef Status Alias; int below(Status, int); Status echo(Status);\n";
+  const auto first = types + api;
+  const auto moved = "\ntypedef enum { Low = 0, High = 7 } Status;\n" + api;
+  const auto root = std::string(field_include) +
+      "int below(Alias x, int limit) { return x < limit; }\n"
+      "Status echo(Alias x) { Status saved; saved = x; return saved; }\n";
+  field_edits(root, first, moved,
+      {{types + "typedef Status Alias; int below(int, int); Status echo(Status);\n", "below"},
+       {types + "typedef enum { A = -1, B = 7 } Alias; int below(Status, int); Status echo(Status);\n", "below"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& shapes = s.get<pl::TuFront>(tu).shapes.enums;
+    if (unit.front_failed || unit.functions.size() != 2 || shapes.size() != 1) return false;
+    auto& in = s.interners();
+    const auto compatible = ast::builtin(in, layout == first ? ast::Builtin::int_ : ast::Builtin::unsigned_int);
+    if (shapes.front().underlying != compatible) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto entity = std::ranges::find(unit.entities, fn.entity, &pl::Entity::id);
+      if (entity == unit.entities.end() || !in.types.is<ast::TFunction>(in.canonical(entity->type))) return false;
+      const auto signature = in.types.get<ast::TFunction>(in.canonical(entity->type));
+      const auto params = in.seqs.elements(signature.params);
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (signature.linkage != ast::LangLinkage::c || params.size() != 2 - i || slots.size() != 2) return false;
+      const auto type = in.canonical(params.front());
+      if (!in.types.is<ast::TEnum>(type) || in.types.get<ast::TEnum>(type).entity != shapes.front().entity ||
+          in.canonical(slots[0].type) != type || (i && (in.canonical(slots[1].type) != type ||
+          in.canonical(signature.ret) != type))) return false;
+      const auto use = i ? root.rfind("Alias") : root.find("Alias");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (!site || site->path != field_header || site->offset != layout.find("Alias")) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto entry = ir::BlockId{0};
+      if (g.params_of(entry).size() != 3 - i || g.value(g.params_of(entry)[1]).type != ir::Ty::of(type)) return false;
+      if (!i) {
+        const auto cmp = std::ranges::find(g.nodes, ir::Op::icmp, &ir::Node::op);
+        if (cmp == g.nodes.end()) return false;
+        const auto id = ir::NodeId(cmp - g.nodes.begin());
+        if (g.imms_of(id).front() != std::to_underlying(layout == first ? ir::Pred::slt : ir::Pred::ult) ||
+            g.value(g.operands_of(id).front()).type != ir::Ty::of(compatible)) return false;
+      } else {
+        unsigned stores = 0;
+        for (auto node : g.nodes_of(entry))
+          if (g.node(node).op == ir::Op::store && g.value(g.operands_of(node).back()).type == ir::Ty::of(type))
+            ++stores;
+        if (stores != 2 || g.value(g.operands_of(g.terminator(entry)).back()).type != ir::Ty::of(type)) return false;
+      }
+    }
+    return true;
+  });
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19815,6 +19875,7 @@ int main(int argc, char** argv) {
     indexed_pointer_field_reads();
     indexed_pointer_field_assignments();
     indexed_pointer_field_updates();
+    enum_parameter_definitions();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

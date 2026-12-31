@@ -11881,6 +11881,9 @@ void file_scope_enum_typedefs(const ast::Target& target) {
     reject_provider(aliases + "struct Input; Status read(const struct Input *); "
                     "View read(struct Input *p) { return ready; }", "read(");
     reject_provider(aliases + "typedef volatile View Locked; Locked read(void) { return ready; }", "Locked");
+    const auto provider = pp::preprocess(session, aliases + "Status read(Mode mode) { return 0; }", path);
+    check(provider.diags.empty() && analyze(provider.region).has_value(),
+          "a parameter and result can have different completed enum types");
     // Keep the mixed enum/integer guard, including refinements after use.
     for (const auto code : {"Status read(void); int read(void); int caller(void) { return read(); }",
                             "int read(void); int caller(void) { return read(); } Status read(void);",
@@ -11889,7 +11892,6 @@ void file_scope_enum_typedefs(const ast::Target& target) {
                             "Status read(void) { return ready; } int read(void);",
                             "int read(void) { return 0; } View read(void);",
                             "typedef enum : int { Off, On } Fixed; Fixed read(void) { return On; }",
-                            "Status read(Mode mode) { return 0; }",
                             "typedef View (*Callback)(void);"}) {
       const auto tokens = pp::preprocess(session, aliases + code, path);
       check(tokens.diags.empty() && !analyze(tokens.region), code);
