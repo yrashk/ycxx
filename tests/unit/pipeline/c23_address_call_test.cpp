@@ -10766,7 +10766,7 @@ void tagless_pointer_results() {
         open(warm, std::string(include) + definition);
         check(warm.get<pl::Tu>({tu}).object && qualified_result(), definition);
       }
-      constexpr auto bare = "C record pointer return requires a readable named pointer, integer zero literal or nullptr";
+      constexpr auto bare = "C record pointer return requires a readable named pointer, cast call, integer zero literal or nullptr";
       open(warm, std::string(include) + "LoadRef pick(LoadRef value) { return nullptr; }\n");
       check(warm.get<pl::Tu>({tu}).object.has_value(), "a tagless pointer alias accepts nullptr");
       check(rejected("LoadRef pick(LoadRef value) { return (0); }\n", "(0)", bare) &&
@@ -13639,6 +13639,97 @@ void fallthrough_enum_conditions() {
   reject(start + "if (n) { q = pick(n); } " + use, "q)");
 }
 
+// #4788. N3096 §§6.3.2.3, 6.5.2.2, 6.5.3.4, 6.5.4 and 6.8.6.4.
+// The allocator's argument needs a complete type only when sizeof
+// measures the record. The pointer result can point to an opaque tag.
+void cast_allocator_returns() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "typedef struct State { int key; } S;\nstruct Hidden;\n";
+  const std::string api = "void *allocate(unsigned long);\n";
+  const auto first = types + api;
+  const auto moved = "\ntypedef struct State { int key; unsigned long pad; } S;\nstruct Hidden;\n" + api;
+  const auto root = std::string(field_include) +
+      "S *make(void) { return (S *)allocate(sizeof(S)); }\n"
+      "const struct State *view(void) { return (const struct State *)allocate(sizeof(S)); }\n"
+      "struct Hidden *opaque(void) { return (struct Hidden *)allocate(4UL); }\n";
+  field_edits(root, first, moved,
+      {{"typedef struct State S; struct Hidden;\n" + api, "S))"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto allocator = std::ranges::find(unit.entities, std::string_view("allocate"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 3 || allocator == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto raw = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto size_type = ast::builtin(in, ast::Builtin::unsigned_long);
+    auto state = ast::EntityId::none;
+    auto use = root.find("allocate");
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto entity = std::ranges::find(unit.entities, fn.entity, &pl::Entity::id);
+      if (entity == unit.entities.end() || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto pointer = in.canonical(in.types.get<ast::TFunction>(in.canonical(entity->type)).ret);
+      if (!ast::is_pointer(in, pointer)) return false;
+      const auto record = ast::pointee_of(in, pointer);
+      if (!in.types.is<ast::TClass>(record) || ast::cv_of(record) != (i == 1 ? ast::Cv::const_ : ast::Cv::none))
+        return false;
+      const auto tag = in.types.get<ast::TClass>(record).entity;
+      if (!i) state = tag;
+      if ((tag == state) != (i < 2)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto value = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::ImplicitConversion>(value.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(value.id);
+      if (cast.conversion != ast::ConversionKind::pointer || in.canonical(cast.info.type) != pointer ||
+          !tree.is<ast::Call>(cast.operand.id)) return false;
+      const auto call = tree.get<ast::Call>(cast.operand.id);
+      const auto args = tree.children(call.args);
+      if (call.function != allocator->id || call.info.type != raw || args.size() != 1 ||
+          !tree.is<ast::Literal>(args.front().id)) return false;
+      const auto size = tree.get<ast::Literal>(args.front().id);
+      const auto at = fn.body_offset + body.front().at + value.at;
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (size.info.type != size_type || ast::int_bits(in, size.value) != ast::Bits128{i == 2 || layout == first ? 4u : 16u, 0} ||
+          !site || site->path != field_header || site->offset != layout.find("allocate") ||
+          s.byte_offset(tu, {fn.item, at}) != root.rfind('(', use) ||
+          s.byte_offset(tu, {fn.item, at + cast.operand.at}) != use ||
+          s.byte_offset(tu, {fn.item, at + cast.operand.at + args.front().at}) != root.find(i == 2 ? "4UL" : "sizeof", use) ||
+          s.byte_offset(tu, {fn.item, at + tree.width(value.id) - 1}) != root.find(';', use) - 1) return false;
+      use = root.find("allocate", use + 1);
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::ptr_cast) != 1 || count(ir::Op::load) || count(ir::Op::store))
+        return false;
+      const auto invoke = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call, &ir::Node::op) - g.nodes.begin());
+      const auto conversion = ir::NodeId(std::ranges::find(g.nodes, ir::Op::ptr_cast, &ir::Node::op) - g.nodes.begin());
+      const auto arg = ir::NodeId(g.value(g.operands_of(invoke).back()).def);
+      const auto ret = g.terminator(ir::BlockId{0});
+      if (g.node(arg).op != ir::Op::const_ || g.imms_of(arg).front() != std::to_underlying(size.value) ||
+          g.imms_of(invoke).front() != std::to_underlying(allocator->id) ||
+          g.operands_of(conversion).front() != g.results_of(invoke).back() ||
+          g.value(g.results_of(conversion).front()).type != ir::Ty::of(pointer) ||
+          g.node(ret).op != ir::Op::ret || g.operands_of(ret).back() != g.results_of(conversion).front()) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find(token, text.find("return")), text);
+  };
+  reject(first + "S *f(int allocate) { return (S *)allocate(4UL); }", "allocate");
+  reject(types + "S *f(void) { return (S *)allocate(4UL); }\n" + api, "allocate");
+  reject(first + "S *f(void) { return (struct Hidden *)allocate(4UL); }", "struct Hidden");
+  reject(first + "S *f(void) { return (const S *)allocate(4UL); }", "const S");
+  reject(first + "struct State *f(int S) { return (S *)allocate(4UL); }", "(S *");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -13786,7 +13877,7 @@ State *choose(State *left, State *right, int select) {
         check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(token) &&
               (reason.empty() || front.messages.front().text == reason) && !warm.get<pl::Tu>({tu}).object, text);
       };
-      constexpr auto unreadable = "C record pointer return requires a readable named pointer, integer zero literal or nullptr";
+      constexpr auto unreadable = "C record pointer return requires a readable named pointer, cast call, integer zero literal or nullptr";
       // Subset guards only. Do not execute an indeterminate read.
       reject("State *f(State *p) { State *v; return v; }", "v;", unreadable);
       reject("State *f(State *p) { State *volatile v; return v; }", "v;", unreadable);
@@ -15724,7 +15815,7 @@ void first_record_pointer_call_stores() {
       };
       constexpr auto modifiable = "C record pointer first assignment requires a nonvolatile modifiable pointer to a struct";
       constexpr auto first = "C record pointer first assignment requires an uninitialized automatic local";
-      constexpr auto same = "C record pointer assignment cast requires the same pointer type as the local";
+      constexpr auto same = "C record pointer cast requires the same pointer type as the destination";
       const auto set = std::format("pending = {};", callback);
       for (const auto* decl : {"Record *const pending;", "Record *volatile pending;", "volatile Record *pending;"})
         reject(program(decl, set), "pending =", modifiable);
@@ -22059,6 +22150,7 @@ int main(int argc, char** argv) {
     void_parameter_record_initializers();
     assigned_buffer_null_tests();
     fallthrough_enum_conditions();
+    cast_allocator_returns();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

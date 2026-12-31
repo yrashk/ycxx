@@ -348,13 +348,15 @@ public:
     // N3096 §§6.5.2.2, 6.5.4, 6.7.10/12. A call supplying a
     // record pointer initializer uses the same conversion as a first
     // store. Probe without consuming an ordinary grouped operand.
-    if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
+    const bool cast_return = use == ExpressionUse::returned_value && kind() == Tk::l_paren;
+    if ((use == ExpressionUse::integer_value || cast_return) && calls_ && calls_->destination &&
         record_pointer(in_, *calls_->destination)) {
       auto callee = pos_;
       if ((kind() != Tk::l_paren || record_cast_type(callee)) && callee < end_ &&
           region_.tokens[callee].kind == Tk::identifier &&
-          (callee + 1 == end_ ? callee != pos_ : region_.tokens[callee + 1].kind == Tk::l_paren))
+          (callee + 1 == end_ ? !cast_return && callee != pos_ : region_.tokens[callee + 1].kind == Tk::l_paren))
         return converted_record_store(ast::without_cv(*calls_->destination), depth, false);
+      if (cast_return) return failure(IntExpressionProblem::record_store_value);
     }
     // N3096 §§6.7.10/12, 6.5.16.1. Read a link as for a member
     // store. Literal nulls follow the ordinary expression path below.
@@ -2236,16 +2238,38 @@ private:
     return bound;
   }
 
+  // N3096 §§6.5.3.4, 6.5.4, 6.7.2.3. A cast and sizeof
+  // resolve the same visible tag, independently of ordinary names.
+  std::optional<ast::QualType> type_name_base(BuiltinSpecifiers& specs, u32& cursor,
+                                              std::optional<ast::QualType> base) {
+    const auto token = [&] { return cursor < end_ ? region_.tokens[cursor].kind : Tk::eof; };
+    if (!base && token() == Tk::kw_struct) {
+      ++cursor;
+      if (!calls_ || !calls_->lookup_tag || token() != Tk::identifier) return std::nullopt;
+      const auto tag = (*calls_->lookup_tag)(cursor++);
+      if (!tag) return std::nullopt;
+      while (token() == Tk::kw_const || token() == Tk::kw_volatile) {
+        specs.add(token(), cursor);
+        ++cursor;
+      }
+      base = in_.qualified(*tag, specs.qualifiers());
+    }
+    return base;
+  }
+
   Expression sizeof_type(u32& depth, BuiltinSpecifiers& specs) {
     using enum IntExpressionProblem;
     const u32 begin = pos_;
     const u32 type_at = begin + 2;
-    pos_ = type_at + 1;  // The lookahead already consumed the first specifier.
+    // A struct tag still needs lookup. Other initial specifiers
+    // were consumed by the type-name lookahead.
+    pos_ = type_at + (region_.tokens[type_at].kind != Tk::kw_struct);
     type_specifiers(specs, pos_);
     const auto type = specs.resolve(in_);
     if (!type) return failure_at(type.error().token, invalid_sizeof_type);
-    if (!*type) return failure(invalid_sizeof_type);
-    auto operand = in_.canonical(**type);
+    const auto resolved = type_name_base(specs, pos_, *type);
+    if (!resolved) return failure(invalid_sizeof_type);
+    auto operand = in_.canonical(*resolved);
     const auto tokens = std::span(region_.tokens).first(end_);
     std::optional<ast::QualType> grouped_pointer;
     if (kind() == Tk::l_paren) {
@@ -2320,7 +2344,8 @@ private:
         // N3220 §§6.7.8, 6.7.9/3). A nearer object leaves the parentheses
         // for ordinary expression parsing, including postfix operators.
         if (end_ - pos_ > 2 && region_.tokens[pos_ + 1].kind == Tk::l_paren &&
-            size_specs.add(region_.tokens[pos_ + 2].kind, pos_ + 2, calls_ ? calls_->lookup_typedef : std::nullopt))
+            (region_.tokens[pos_ + 2].kind == Tk::kw_struct ||
+             size_specs.add(region_.tokens[pos_ + 2].kind, pos_ + 2, calls_ ? calls_->lookup_typedef : std::nullopt)))
           break;
         first_sizeof = std::min(first_sizeof, pos_);
         ++pos_;
@@ -2724,18 +2749,7 @@ private:
     type_specifiers(specs, cursor);
     const auto type = specs.resolve(in_);
     if (!type) return std::nullopt;
-    auto base = *type;
-    if (!base && token() == Tk::kw_struct) {
-      ++cursor;
-      if (!calls_->lookup_tag || token() != Tk::identifier) return std::nullopt;
-      const auto tag = (*calls_->lookup_tag)(cursor++);
-      if (!tag) return std::nullopt;
-      while (token() == Tk::kw_const || token() == Tk::kw_volatile) {
-        specs.add(token(), cursor);
-        ++cursor;
-      }
-      base = in_.qualified(*tag, specs.qualifiers());
-    }
+    const auto base = type_name_base(specs, cursor, *type);
     if (!base) return std::nullopt;
     auto cast = in_.canonical(*base);
     if (!pointer_declarator(in_, cast, std::span(region_.tokens).first(end_), cursor) ||

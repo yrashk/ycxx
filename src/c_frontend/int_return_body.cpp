@@ -1528,7 +1528,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // check null constants and preserve their written type and site.
     const bool literal = expression_at + 1 == semicolon_at &&
                          (kind(expression_at) == int_lit || kind(expression_at) == kw_nullptr);
-    if (returns_record_pointer && !literal) {
+    // N3096 §§6.5.4, 6.8.6.4. A cast call supplies a complete return
+    // expression. Leave its type-name and operand to expression analysis.
+    if (returns_record_pointer && !literal && kind(expression_at) != l_paren) {
       // N3096 §§6.3.2.1/2, 6.8.6.4/3. A named parameter or
       // initialized local loses only its outer qualifiers on read.
       if (kind(expression_at) != identifier) return failure(unsupported_record_pointer_return_operand, expression_at);
@@ -1573,6 +1575,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
                                               ResolveIntLocal{resolve}, &calls, ExpressionUse::returned_value);
     if (!value) {
+      if (returns_record_pointer && value.error().token == begin + expression_at &&
+          value.error().problem == IntExpressionProblem::record_store_value)
+        return failure(unsupported_record_pointer_return_operand, expression_at);
       // Preserve the specific diagnostics for a single named operand.
       if (kind(expression_at) == star && kind(expression_at + 1) == identifier && expression_at + 2 == semicolon_at &&
           value.error().problem == IntExpressionProblem::unsupported_identifier_operand) {

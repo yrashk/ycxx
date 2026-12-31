@@ -3104,7 +3104,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case self_initializer: return "reading a C object in its own initializer is unsupported";
       case missing_record_pointer_return_value: return "expected a pointer value after C return";
       case unsupported_record_pointer_return_operand:
-        return "C record pointer return requires a readable named pointer, integer zero literal or nullptr";
+        return "C record pointer return requires a readable named pointer, cast call, integer zero literal or nullptr";
       case undeclared_record_pointer_return_operand: return "use of an undeclared name in C record pointer return";
       case incompatible_record_pointer_return_operand: return "incompatible pointer type in C record pointer return";
       case missing_return_value: return "a return statement in a non-void C function requires a value";
@@ -3291,7 +3291,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::record_member_cast_source)
       return "C record pointer member cast currently requires a definitely assigned local preserving pointee qualifiers";
     if (*problem == IntExpressionProblem::record_store_type)
-      return "C record pointer assignment cast requires the same pointer type as the local";
+      return "C record pointer cast requires the same pointer type as the destination";
     if (*problem == IntExpressionProblem::record_store_value)
       return "C record pointer first assignment requires a compatible pointer call";
     if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
