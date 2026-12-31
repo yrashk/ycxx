@@ -3491,7 +3491,7 @@ std::string describe(const TranslationUnitFailure& failure) {
                "to a nonvolatile integer";
       case invalid_bit_field_operand: return "a C bit-field cannot be the operand of unary & or sizeof";
       case unsupported_scalar_member_type:
-        return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
+        return "C scalar member read requires a nonvolatile integer, "
                "complete nonfixed enum, integer pointer, void pointer or function pointer field";
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
@@ -3503,8 +3503,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_indexed_member:
         return "C indexed member access requires a fixed array of structures or supported integers, or a pointer to a supported integer";
       case unsupported_assignment_member_type:
-        return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-               "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
+        return "C member assignment currently requires a nonvolatile integer, ordinary enum, "
+               "integer pointer, void pointer, record pointer, or C function pointer field";
       case expected_member_assignment_operator: return "unsupported C member assignment operator for this field";
       case unsupported_member_chain:
         return "C chained member assignment currently requires distinct integer fields of one structure "
