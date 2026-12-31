@@ -7398,7 +7398,8 @@ constexpr auto field_include = "#include \"layout.h\"\n";
 
 template<class Inspect>
 void field_edits(const std::string& root, const std::string& first, const std::string& moved,
-                 std::initializer_list<std::pair<std::string, std::string_view>> rejected, Inspect inspect) {
+                 std::initializer_list<std::pair<std::string, std::string_view>> rejected, Inspect inspect,
+                 const std::string& cpp_root = {}) {
   namespace ast = ycxx::ast;
   const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
   for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
@@ -7433,7 +7434,7 @@ void field_edits(const std::string& root, const std::string& first, const std::s
       config.standard = ycxx::lex::SourceStandard::cxx26;
       pl::Session cpp;
       cpp.db().set<pp::FileContent>(pp::path_id(field_header), first);
-      cpp.set_source(tu, "/field-edits/use.cpp", root, "use.o", {}, config);
+      cpp.set_source(tu, "/field-edits/use.cpp", cpp_root.empty() ? root : cpp_root, "use.o", {}, config);
       check(object(cpp).has_value(), root);
     }
   }
@@ -7799,6 +7800,100 @@ void postincrement_pointer_member_store() {
     source(s, field_file, text);
     check(s.get<pl::Tu>({tu}).object.has_value(), text);
   }
+}
+
+// #4727. N3096 §§6.3.2.3, 6.5.2.2 and 6.5.4. The cast and field
+// read are properties of the argument, independent of the result.
+void record_cast_call_results() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "struct Hidden; typedef struct D { int key; } D;\n";
+  const std::string calls = "unsigned count(D *); unsigned long size(D *); int *lookup(D *); void reset(D *);\n";
+  const auto first = types + "struct User { struct Hidden *ctx; int id; };\n" + calls;
+  const auto moved = types + "struct User { int id; struct Hidden *ctx; };\n" + calls;
+  const auto program = [](std::string_view arg) {
+    return std::string(field_include) + std::format(
+        "unsigned total(const struct User *p) {{ return count({0}); }}\n"
+        "unsigned long bytes(const struct User *p) {{ return size({0}); }}\n"
+        "int *address(const struct User *p) {{ return lookup({0}); }}\n"
+        "void clear(const struct User *p) {{ reset({0}); }}\n", arg);
+  };
+  const auto root = program("(D *)p->ctx");
+  field_edits(root, first, moved,
+      {{types + "struct User { struct Hidden *volatile ctx; };\n" + calls, "ctx"},
+       {types + "struct User { struct Hidden *ctx; }; struct Other { int key; };\n"
+                "unsigned count(struct Other *);\n", "(D *)"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    constexpr std::array names{"count", "size", "lookup", "reset"};
+    if (unit.front_failed || unit.functions.size() != names.size()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const std::array results{ast::builtin(in, ast::Builtin::unsigned_int), ast::builtin(in, ast::Builtin::unsigned_long),
+                             ast::pointer_to(in, ast::builtin(in, ast::Builtin::int_)), ast::builtin(in, ast::Builtin::void_)};
+    for (unsigned i = 0; i < names.size(); ++i) {
+      const auto& fn = unit.functions[i];
+      const auto callee = std::ranges::find(unit.entities, std::string_view(names[i]), &pl::Entity::name);
+      if (callee == unit.entities.end() || !tree.is<ast::Compound>(fn.body.tree) ||
+          !in.types.is<ast::TFunction>(in.canonical(callee->type))) return false;
+      const auto params = in.seqs.elements(in.types.get<ast::TFunction>(in.canonical(callee->type)).params);
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (params.size() != 1 || stmts.empty() ||
+          (i == 3 ? !tree.is<ast::ExprStmt>(stmts.front().id) : !tree.is<ast::Return>(stmts.front().id))) return false;
+      const auto expr = i == 3 ? tree.get<ast::ExprStmt>(stmts.front().id).expr
+                               : tree.get<ast::Return>(stmts.front().id).value;
+      if (!tree.is<ast::Call>(expr.id)) return false;
+      const auto call = tree.get<ast::Call>(expr.id);
+      const auto args = tree.children(call.args);
+      if (call.function != callee->id || in.canonical(call.info.type) != results[i] || args.size() != 1 ||
+          !tree.is<ast::ImplicitConversion>(args.front().id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(args.front().id);
+      const auto pointer = in.canonical(params.front());
+      if (cast.conversion != ast::ConversionKind::reinterpret || in.canonical(cast.info.type) != pointer ||
+          cast.operand.at != 4 || tree.width(args.front().id) != 7 || !tree.is<ast::ImplicitConversion>(cast.operand.id))
+        return false;
+      const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) == pointer ||
+          !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto field = tree.get<ast::Member>(read.operand.id);
+      const auto start = fn.body_offset + stmts.front().at + expr.at + args.front().at;
+      const auto use = root.find("ctx", root.find(names[i]));
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (!field.arrow || field.field != (layout == moved ? 1u : 0u) ||
+          field.info.type != ast::with_cv(read.info.type, ast::Cv::const_) ||
+          s.byte_offset(tu, {fn.item, start}) != root.find("(D *)", root.find(names[i])) ||
+          s.byte_offset(tu, {fn.item, start + 6}) != use ||
+          !site || site->path != field_header || site->offset != layout.find("ctx")) return false;
+
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::ptr_reinterpret) != 1 ||
+          count(ir::Op::ptr_member) != 1 || count(ir::Op::load) != 2) return false;
+      const auto invoke = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call, &ir::Node::op) - g.nodes.begin());
+      const auto input = g.operands_of(invoke).back();
+      const auto output = g.results_of(invoke);
+      if (g.imms_of(invoke).front() != std::to_underlying(callee->id) || g.value(input).type != ir::Ty::of(pointer) ||
+          g.node(ir::NodeId(g.value(input).def)).op != ir::Op::ptr_reinterpret ||
+          output.size() != (i == 3 ? 1u : 2u)) return false;
+      if (i != 3 && (g.value(output.back()).type != ir::Ty::of(results[i]) ||
+                     g.operands_of(g.terminator(ir::BlockId{0})).back() != output.back())) return false;
+    }
+    return true;
+  }, program("reinterpret_cast<D *>(p->ctx)"));
+  pl::Session s;
+  const auto wide = first + "unsigned long convert(struct User *p) { unsigned long n; n = count((D *)p->ctx); return n; }";
+  source(s, field_file, wide);
+  check(s.get<pl::Tu>({tu}).object.has_value(), wide);
+  const auto grouped = first + "unsigned scale(int); unsigned use(struct User *p) { return scale(((D *)p->ctx)->key); }";
+  source(s, field_file, grouped);
+  check(s.get<pl::Tu>({tu}).object.has_value(), grouped);
+  const auto hidden = first + "unsigned use(struct User *p, int D) { return count((D *)p->ctx); }";
+  source(s, field_file, hidden);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == hidden.find(")p->ctx"), hidden);
 }
 
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
@@ -16908,6 +17003,7 @@ int main(int argc, char** argv) {
     addressed_record_stores();
     integer_pointer_field_order();
     postincrement_pointer_member_store();
+    record_cast_call_results();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();
