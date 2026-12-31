@@ -594,7 +594,7 @@ private:
   // (f(x)) is an ordinary grouped expression, not a grouped designator.
   struct DirectName { u32 token, after; bool over_depth = false; };
 
-  enum class NameUse { ordinary, equality, truth };
+  enum class NameUse { ordinary, equality, truth, address };
   std::optional<DirectName> direct_name(NameUse use = NameUse::ordinary) const {
     u32 cursor = pos_;
     while (cursor < end_ && region_.tokens[cursor].kind == Tk::l_paren) {
@@ -626,12 +626,12 @@ private:
     };
     if (address && cursor == site + 2 && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square &&
         !skip_subscript()) return std::nullopt;
-    // Equality and truth tests can follow a bounded arrow chain.
+    // Equality, truth tests and address formation can follow a bounded arrow chain.
     // Equality permits a typed null, (Alias)0. A cast's
     // opening parenthesis belongs to the type, not to a group.
     if (!address && use != NameUse::ordinary && end_ - cursor >= 2 &&
         (region_.tokens[cursor].kind == Tk::arrow ||
-         (use == NameUse::equality && region_.tokens[cursor].kind == Tk::period)) &&
+         (use != NameUse::truth && region_.tokens[cursor].kind == Tk::period)) &&
         region_.tokens[cursor + 1].kind == Tk::identifier) {
       cursor += 2;
       u32 fields = 1;
@@ -646,7 +646,9 @@ private:
       // Count member selections, never tokens in a skipped index.
       // A long shallow index must still pass the operand precedence check.
       while (end_ - cursor >= 2 &&
-             region_.tokens[cursor].kind == Tk::arrow && region_.tokens[cursor + 1].kind == Tk::identifier) {
+             (region_.tokens[cursor].kind == Tk::arrow ||
+              (use == NameUse::address && region_.tokens[cursor].kind == Tk::period)) &&
+             region_.tokens[cursor + 1].kind == Tk::identifier) {
         // Let field_member diagnose the first excessive step.
         if (++fields > max_depth) return DirectName{site, cursor, true};
         cursor += 2;
@@ -1353,12 +1355,12 @@ private:
             // address formation reads the scalar being initialized.
             // Dot stores and direct addresses designate storage even
             // when the aggregate contents are still indeterminate.
-            const bool address = address_name_ == pos_ && local.decl == ast::NodeId::none &&
+            const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
+            const bool address = address_name_ == pos_ && next != Tk::arrow && local.decl == ast::NodeId::none &&
                                  admitted_scalar_object(in_, type);
             // N3096 §§6.5.16, 6.5.16.1. A named destination, like
             // *out, designates storage. structure_copy checks the
             // qualified destination and the source before any copy.
-            const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
             const bool member_or_address = record_operand_site_ == pos_ &&
                                            (address_name_ == pos_ || next == Tk::period);
             const bool destination = discarded_root_ == pos_ && next == Tk::equal;
@@ -1744,7 +1746,8 @@ private:
     // Unevaluated arithmetic needs the same promoted operand type.
     // N3096 §§6.3.2.1, 6.5.8. Keep a pointer designator for
     // pointer_value and the same operand checks as a named pointer.
-    if (!scalar || ast::is_pointer(in_, type) || (unevaluated_ && !member->enum_integer)) return field;
+    if (!scalar || ast::is_pointer(in_, type) ||
+        ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
     return integer_object_value(field, member->enum_integer);
   }
 
@@ -2202,7 +2205,10 @@ private:
     if (output) record_operand_site_ = at;
     const bool addressing = at != begin && region_.tokens[at - 1].kind == Tk::amp;
     if (addressing && resolve_ && !constant_) {
-      if (const auto name = direct_name()) {
+      // N3096 §§6.3.2.1, 6.5.3.2. &((p->n)) designates the field,
+      // but still reads p. Never grant the receiver the exemption
+      // for addressing an uninitialized local slot.
+      if (const auto name = direct_name(NameUse::address)) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
         if (next != Tk::l_square && next != Tk::l_paren && !step(next)) address_name_ = name->token;
         // N3096 §§6.5.2.2, 6.5.3.2. A whole &name operand may group
