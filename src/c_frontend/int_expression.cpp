@@ -1395,7 +1395,11 @@ private:
       if (!controller->bit_width || boolean_destination(type) || !calls_ ||
           calls_->compatibility != ast::Compatibility::gcc)
         return association.compatible(*identity);
-      if (ast::is_pointer(in_, association.integer)) return false;
+      // Lvalue conversion strips top-level qualifiers from the
+      // controller only. GCC's width match must not discard them
+      // from an association when extracting its builtin type.
+      if (ast::cv_of(association.integer) != ast::Cv::none ||
+          ast::is_pointer(in_, association.integer)) return false;
       const auto candidate = *ast::builtin_of(in_, association.integer);
       return candidate != ast::Builtin::bool_ && candidate != ast::Builtin::char_ &&
              ast::width_of(target_, candidate) == controller->bit_width &&
