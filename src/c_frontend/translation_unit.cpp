@@ -682,7 +682,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   enum class ArraySite { object, alias, member };
   const auto fixed_array = [&](ast::QualType element, u32& next, ArraySite site, bool rows = false, u32 rank = 0,
-                               ast::Placed* field = nullptr, std::optional<LookupTypedef> block = std::nullopt)
+                               ast::Placed* field = nullptr, const IntCallContext* block = nullptr)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
     // binding. Check the original signed value before forming the
@@ -716,9 +716,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (next - start > ast::max_node_index / 8) return failure(start, unsupported);
       // N3096 §§6.6/7–8, 6.7.2.1/11, 6.7.6.2/1–4. A visible
       // enumerator supplies a constant, even when a field shares its name.
-      auto scope = file_scope;
-      if (block) scope.lookup_typedef = block;
-      if (member) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
+      // The body context sees local enumerators and hiding declarations.
+      // A file enumerator of the same name must not supply the bound.
+      auto scope = block ? *block : file_scope;
+      if (member && !block) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
       auto bound = evaluate_scalar(std::nullopt, start, next, scope);
       if (!bound) {
         const auto at = bound.error().token;
@@ -968,7 +969,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
-                                     const auto& function_type, std::optional<LookupTypedef> block = std::nullopt)
+                                     const auto& function_type, const IntCallContext* block = nullptr)
       -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
@@ -1017,10 +1018,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
       std::optional<ast::Placed> placement;
-      // Block definitions start with builtin members only. Never bind
-      // a block tag or a shadowed typedef in the file scope.
-      if (block && (!*type || kind(pos) == kw_struct || kind(pos) == kw_union || kind(pos) == kw_enum))
-        return failure(pos, unsupported_record_member);
+      // Block record references must already be visible. In particular,
+      // bind_tag below may never install an implicit tag at file scope.
+      if (block && !*type) {
+        if ((kind(pos) != kw_struct && kind(pos) != kw_union) || kind(pos + 1) != identifier ||
+            !file_tags.contains(name_at(pos + 1)))
+          return failure(pos, unsupported_record_member);
+      }
       std::optional<ImplicitTag> introduced_tag;
       std::optional<ast::Loc> record_declaration;
       ast::QualType member_type;
@@ -1331,7 +1335,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (has_alias && kind(pos) != identifier) return failure(pos, expected_typedef_name);
     const auto alias_token = has_alias ? pos++ : keyword;
     auto name_token = tagged ? keyword + 1 : alias_token;
-    if (parent) {
+    // Keep the tag location for a named block definition. Its caller
+    // consumes the optional declarators and semicolon.
+    if (parent && !(block && tagged)) {
       // Leave the field qualifiers, declarator and semicolon to the caller.
       name_token = pos;
       while (kind(name_token) == kw_const || kind(name_token) == kw_volatile) ++name_token;
@@ -1340,7 +1346,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         parent = ast::mix(*parent, u32(records.size()));
         name_token = pos - 1;
       } else if (kind(name_token) != identifier) return failure(name_token, unsupported_member_declarator);
-    } else {
+    } else if (!parent) {
       if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
       ++pos;
     }
@@ -2339,7 +2345,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto entity = record_entity(spelling, true, key == kw_union, ast::mix(scope, definitions++));
         named_records.emplace(entity, key);
         const auto active = file_tags.insert_or_assign(spelling, FileTag{entity, token, key}).first;
-        publish_forward(keyword, active->second);
+        if (kind(keyword + 2) == semi) publish_forward(keyword, active->second);
         return true;
       };
       const auto restore_tags = [&](u32 first) {
@@ -2350,13 +2356,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           saved_tags.pop_back();
         }
       };
-      const auto define = [&](u32& cursor, LookupTypedef visible) -> std::optional<LocalStructBinding> {
+      const auto define = [&](u32& cursor, const IntCallContext& context) -> std::optional<LocalStructBinding> {
         const auto keyword = cursor;
         if (const auto parsed = record_definition(cursor, keyword, result.records, ast::mix(scope, definitions++),
-                                                  bind_function_type, visible); !parsed) {
+                                                  bind_function_type, &context); !parsed) {
           record_error = parsed.error();
           return std::nullopt;
         }
+        // A compatible repeated definition need not append a record.
+        if (kind(keyword + 1) == identifier)
+          return nested_record(types.class_type(file_tags.at(name_at(keyword + 1)).entity));
         return nested_record(result.records.back().type);
       };
       const auto note_designator = [&](u32 use, u32 declaration) {

@@ -1557,12 +1557,21 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Keep switch entry out until bypassed pointer initialization is modeled.
       if (*resolved || (storage != eof && !is_static) || scope.switch_entry || (returns_record && is_static))
         return failure(unsupported_local_declarator, pos);
-      if (inline_static_record) {
+      // N3096 §§6.2.1, 6.7.2.3. Bind before checking the members,
+      // so a pointer can name its own still-incomplete record.
+      const bool definition = !alias && local_types && kind(pos + 1) == identifier && kind(pos + 2) == l_brace;
+      if (inline_static_record || definition) {
         auto cursor = begin + pos;
-        const auto found = local_types->define(cursor, visible_typedef);
+        if (definition && !local_types->declare_tag(cursor, begin + scope.first))
+          return failure(unsupported_local_declarator, pos);
+        const auto found = local_types->define(cursor, call_context(true));
         if (!found) return failure(unsupported_local_declarator, pos);
         record_binding = *found;
         pos = cursor - begin;
+        if (definition && kind(pos) == semi) {
+          if (storage != eof || specs.qualifiers() != ast::Cv::none) return failure(unsupported_local_declarator, at);
+          return success(std::pair{builder.add(ast::DeclStmt{builder.list({})}, pos + 1 - at), pos + 1});
+        }
       } else {
         if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
         const auto found = local_types ? local_types->named(begin + pos, alias) : std::nullopt;
