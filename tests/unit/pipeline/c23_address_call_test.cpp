@@ -9649,6 +9649,105 @@ void discarded_record_pointer_parameters() {
         front.messages.front().offset == bad.rfind("p;"), "an indeterminate inner pointer hides the readable parameter");
 }
 
+// #4740. N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.3, 6.5.6 and 6.5.16.1.
+// Each assignment stores a pointer. Neither the selected buffers nor
+// the member array need a value load to compute these addresses.
+void integer_pointer_member_assignments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Output { unsigned char *cursor; const unsigned char *end; };\n";
+  const std::string moved = "struct Output { const unsigned char *end; unsigned char *cursor; };\n";
+  const auto root = std::string(field_include) +
+      "void bind(struct Output *p, unsigned char *src, unsigned long n) { p->cursor = src; p->end = src + n; }\n";
+  field_edits(root, first, moved,
+      {{"struct Output { int *cursor; const unsigned char *end; };\n", "src;"},
+       {"struct Output { unsigned char *const cursor; const unsigned char *end; };\n", "cursor"},
+       {"struct Output { unsigned char *volatile cursor; const unsigned char *end; };\n", "cursor"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto source_type = ast::pointer_to(in, ast::builtin(in, ast::Builtin::unsigned_char));
+    const auto end_type = ast::pointer_to(in, ast::builtin(in, ast::Builtin::unsigned_char, ast::Cv::const_));
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() < 2) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::ptr_member) != 2 || count(ir::Op::ptr_add) != 1 || count(ir::Op::copy)) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto type = i ? end_type : source_type;
+      const auto ordinal = layout == first ? i : 1 - i;
+      if (!tree.is<ast::ExprStmt>(body[i].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(body[i].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (store.op != ast::AssignOp::assign || store.info.category != ast::ValueCategory::prvalue ||
+          store.info.type != type || !tree.is<ast::Member>(store.lhs.id)) return false;
+      const auto lhs = tree.get<ast::Member>(store.lhs.id);
+      const auto name = i ? "end" : "cursor";
+      const auto use = root.find(name);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      const auto base = fn.body_offset + body[i].at + expr.at + discard.operand.at;
+      if (!lhs.arrow || lhs.field != ordinal || lhs.info.type != type || lhs.info.category != ast::ValueCategory::lvalue ||
+          !site || site->path != field_header || site->offset != layout.find(name) ||
+          s.byte_offset(tu, {fn.item, base + store.lhs.at + 2}) != use ||
+          s.byte_offset(tu, {fn.item, base + store.rhs.at}) != root.find("src", use)) return false;
+      auto id = store.rhs.id;
+      if (i) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto qualification = tree.get<ast::ImplicitConversion>(id);
+        if (qualification.conversion != ast::ConversionKind::qualification || qualification.info.type != end_type ||
+            !tree.is<ast::Binary>(qualification.operand.id)) return false;
+        const auto add = tree.get<ast::Binary>(qualification.operand.id);
+        if (add.op != ast::BinaryOp::add || add.info.type != source_type) return false;
+        id = add.lhs.id;
+      }
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != source_type ||
+          !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 1) return false;
+      std::optional<ir::ValueId> field;
+      unsigned writes = 0;
+      for (auto node : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(node).op;
+        if (op == ir::Op::ptr_member && g.imms_of(node).back() == ir::encode({ir::Step::field, ordinal}))
+          field = g.results_of(node).front();
+        if (!field || (op != ir::Op::store && op != ir::Op::load)) continue;
+        const auto args = g.operands_of(node);
+        if (args[1] != *field) continue;
+        if (op != ir::Op::store || g.value(args.back()).type != ir::Ty::of(type)) return false;
+        auto value = ir::NodeId(g.value(args.back()).def);
+        if (i) {
+          if (g.node(value).op != ir::Op::ptr_cast) return false;
+          value = ir::NodeId(g.value(g.operands_of(value).front()).def);
+        }
+        if (g.node(value).op != (i ? ir::Op::ptr_add : ir::Op::load)) return false;
+        ++writes;
+      }
+      if (writes != 1) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const std::string array = "struct Page { int *base; int items[4]; }; "
+      "void reset(struct Page *p) { p->base = p->items; p->base = 0; p->base = nullptr; }";
+  source(s, field_file, array);
+  check(s.get<pl::Tu>({tu}).object.has_value(), "integer array decay and both null forms assign to an int pointer");
+  const auto lost = first + "void bind(struct Output *p, const unsigned char *src) { p->cursor = src; }";
+  source(s, field_file, lost);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == lost.rfind("src;"), lost);
+}
+
 // #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
 // to the current pointer slots, direct result references and return path.
 void tagless_pointer_results() {
@@ -10236,8 +10335,12 @@ void null_pointer_member_stores() {
       check(cast_object && cast_object == cast_cold.get<pl::Tu>({tu}).object &&
             inspect(warm, cast_layout, 2, NullSource::cast) && inspect(cast_cold, cast_layout, 2, NullSource::cast),
             "both compiles retain the grouped void cast, macro definition and use sites, and one typed null store");
-      constexpr auto pointer_rhs = "C pointer member assignment currently requires a null pointer constant";
+      constexpr auto pointer_rhs = "C pointer member assignment requires a compatible pointer or null pointer constant";
       records(warm, qualified_cast);
+      check(warm.get<pl::Tu>({tu}).object.has_value(), "a const void pointer converts to a const char pointer");
+      auto drop = qualified_cast;
+      drop.replace(drop.find("const char *memo"), std::string_view("const char *memo").size(), "char *memo");
+      records(warm, drop);
       const auto& expansion_error = warm.get<pl::TuFront>(tu);
       check(expansion_error.has_errors() && expansion_error.messages.size() == 1 &&
             expansion_error.messages.front().text == pointer_rhs &&
@@ -10266,7 +10369,7 @@ void null_pointer_member_stores() {
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";
+          "short, unsigned short, ordinary enum, integer pointer, record pointer, or C function pointer field";
       constexpr auto callback_rhs = "C callback member assignment currently requires one visible C function name";
       check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
@@ -10280,10 +10383,12 @@ void null_pointer_member_stores() {
       check(rejected("EntryRef", "box->memo = nullptr; box->spare = 7;", "7;", pointer_rhs, layout),
             "a bad operand in the second store refuses the complete body at that operand");
       check(rejected("EntryRef", "box->memo = ((void *)3);", "((void *)3)", pointer_rhs, layout) &&
-            rejected("EntryRef", "box->memo = ((char *)0);", "((char *)0)", pointer_rhs, layout) &&
-            rejected("EntryRef", "box->memo = (void *)nullptr;", "(void *)nullptr", pointer_rhs, layout) &&
             rejected("EntryRef", "int zero = 0; box->memo = (void *)zero;", "(void *)zero", pointer_rhs, layout),
-            "unsupported null casts and runtime operands diagnose the start of the right operand");
+            "unsupported casts and runtime operands diagnose the start of the right operand");
+      for (const auto rhs : {"((char *)0)", "(void *)nullptr"}) {
+        install(warm, std::string(include) + std::format("int wipe(EntryRef box) {{ box->memo = {}; return 29; }}", rhs));
+        check(warm.get<pl::Tu>({tu}).object.has_value(), rhs);
+      }
 
       records(warm, layout);
       install(warm, program);
@@ -10519,7 +10624,7 @@ void integer_member_store_sequences() {
       constexpr auto immutable = "C assignment requires a modifiable struct member";
       constexpr auto wrong_field =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";
+          "short, unsigned short, ordinary enum, integer pointer, record pointer, or C function pointer field";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
@@ -10995,7 +11100,7 @@ void guarded_member_stores() {
         check(object(warm).has_value(), statements);
       }
       reject("if (mode) { box->rank = 1; box->memo = 2; }", "2;",
-             "C pointer member assignment currently requires a null pointer constant");
+             "C pointer member assignment requires a compatible pointer or null pointer constant");
       reject("if (missing) box->serial = 7UL;", "missing", "invalid or unsupported C expression");
       reject("if (mode) box->missing = 7UL;", "missing", "no such C struct member in assignment");
       install(warm, program);
@@ -11165,7 +11270,7 @@ void callback_member_stores() {
       check(object(warm).has_value(), "the same callback conversion works outside an if");
       check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
                    "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-                   "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field"),
+                   "short, unsigned short, ordinary enum, integer pointer, record pointer, or C function pointer field"),
             "the volatile field is diagnosed at the store independently of a guarded read");
       check(verify(original, layout, "default_alloc", 1) == first, "repair restores the original callback binding and object");
     }
@@ -18154,6 +18259,7 @@ int main(int argc, char** argv) {
     callback_member_null_comparisons();
     named_pointer_results();
     discarded_record_pointer_parameters();
+    integer_pointer_member_assignments();
     tagless_pointer_results();
     record_result_locals();
     null_pointer_member_stores();

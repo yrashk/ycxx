@@ -579,7 +579,7 @@ private:
       // value. Check its element type and qualifiers below as for &a[0].
       if (!record_pointer(in_, value.type) || (!read && !address && !value.array_type && !value.direct_call()))
         return failure_at(at, unsupported_pointer_assignment);
-    } else if (member) {
+    } else if (member && !ast::is_pointer(in_, value.type)) {
       return failure_at(at, unsupported_member_assignment_value);
     }
     if (value.constant_token) return failure_at(*value.constant_token, nonzero_pointer_assignment);
@@ -1758,11 +1758,10 @@ private:
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       if (displacement && !integer_pointer_field(type))
         return reject(unsupported_assignment_member_type);
-      const bool character_pointer = ast::is_pointer(in_, type) &&
-          ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
-          !sema::Types::is_volatile(ast::pointee_of(in_, type));
+      // N3096 §6.5.16.1. Keep the qualified pointee for the same
+      // assignment conversion as a pointer slot of the declared type.
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer_store && !displacement && !character_pointer &&
+          (!integer_store && !displacement && !integer_pointer_field(type) &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
