@@ -1309,7 +1309,8 @@ private:
     // against the standard signed or unsigned type of its exact width.
     // A three-bit field has no such association (#4816).
     const auto matches = [&](ast::QualType association) {
-      if (!controller->bit_width || !calls_ || calls_->compatibility != ast::Compatibility::gcc)
+      if (!controller->bit_width || boolean_destination(type) || !calls_ ||
+          calls_->compatibility != ast::Compatibility::gcc)
         return association == type;
       const auto candidate = *ast::builtin_of(in_, association);
       return candidate != ast::Builtin::bool_ && candidate != ast::Builtin::char_ &&
@@ -1915,9 +1916,10 @@ private:
 
   // N3096 §§6.3.1.1, 6.5.16.2. Keep the declared lvalue.
   // ScalarAssign promotes the old value and narrows only on store.
-  bool integer_field_store(ast::QualType type) const {
+  bool integer_field_store(ast::QualType type, bool bit_field) const {
     const auto b = ast::builtin_of(in_, type);
-    return b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int || b == ast::Builtin::unsigned_char ||
+    return (bit_field && b == ast::Builtin::bool_) ||
+           b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int || b == ast::Builtin::unsigned_char ||
            b == ast::Builtin::unsigned_long || b == ast::Builtin::short_ || b == ast::Builtin::unsigned_short;
   }
 
@@ -1997,7 +1999,7 @@ private:
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
     // for both reads and stores. The consuming operation promotes a
     // read, and simple assignment converts to the destination type.
-    const bool integer_store = member->enum_integer || integer_field_store(type);
+    const bool integer_store = member->enum_integer || integer_field_store(type, member->field.bit_width != 0);
     // Classify the field before diagnosing volatile access in the scalar path.
     const bool integer = member->enum_integer || admitted_integer_value(in_, ast::without_cv(type));
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
@@ -2078,7 +2080,7 @@ private:
         return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_assignment_member_type);
     } else {
       const bool displacement = pointer_field_step(type, begin, kind());
-      if (kind() != Tk::equal && !integer_field_store(type) && !displacement)
+      if (kind() != Tk::equal && !integer_field_store(type, member->field.bit_width != 0) && !displacement)
         return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       if (displacement && context_pointer(type)) return failure(invalid_pointer_compound);
@@ -3266,7 +3268,7 @@ private:
       const bool field_compound = op != A::assign &&
           (type == ast::builtin(in_, ast::Builtin::int_) ||
            (member && ast::cv_of(type) == ast::Cv::none &&
-            (integer_field_store(type) || pointer_field_step(type, start, kind()))));
+            (integer_field_store(type, bit_field) || pointer_field_step(type, start, kind()))));
       if ((value->member_declaration && !field_store && !field_compound) ||
           (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))

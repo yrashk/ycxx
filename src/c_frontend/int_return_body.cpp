@@ -51,8 +51,8 @@ bool prepare_static_row(ast::Interners& in, const ast::Target& target, ast::Comp
   return true;
 }
 
-// N3096 §§6.3.1.3, 6.7.10. Only ordinary int fields reach this
-// conversion. Width zero never has a member or initializer ordinal.
+// N3096 §§6.3.1.3, 6.7.10. Integer fields reach this
+// step after scalar conversion. Width zero never has a member or initializer ordinal.
 ast::ConstId static_member_value(ast::Interners& in, const ast::Target& target,
                                  const sema::FieldRec& field, ast::ConstId value) {
   if (!field.bit_width) return value;

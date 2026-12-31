@@ -4229,10 +4229,10 @@ void named_int_bit_field_constraints() {
   reject("struct Bad { int field:missing; };\n", "missing", deferred);
   reject("struct Bad { int : 3; };\n", ":", "C structure with only unnamed bit-fields is not supported");
   reject("typedef union { int :3; int other; } Bad;\n", ":", "unnamed C union bit-fields are not supported");
-  reject("struct Bad { _Bool field:1; };\n", ":",
-         "C bit-fields currently require a directly written signed, unsigned or plain int base");
+  reject("struct Bad { _Bool field:2; };\n", "2", invalid);
+  reject("struct Bad { bool :2; int ok; };\n", "2", "unnamed C bit-field width exceeds its declared type width");
   reject("typedef int Word; struct Bad { Word field:3; };\n", ":",
-         "C bit-fields currently require a directly written signed, unsigned or plain int base");
+         "C bit-fields currently require a directly written bool, signed int, unsigned int or plain int base");
   reject("struct Bad { int field:3; };\n", ":", "C bit-field layout is unavailable on this target", ast::wasm32_unknown);
 }
 
@@ -6160,6 +6160,38 @@ void bit_field_list_edits(const ast::Target& target, ast::Compatibility mode) {
     for (auto* s : {&warm, &cold}) {
       s->db().set<pp::FileContent>(path, text);
       check(s->get<RecordBitFieldProbe>(tu) == expected, "a separator moves later fields without consuming a name");
+    }
+  }
+}
+
+// #4826. N3096 §§6.3.1.2, 6.7.2.1. A nonzero even initializer
+// converts to true before the one-bit store.
+void bool_bit_field_edits(const ast::Target& target, ast::Compatibility mode) {
+  using c23_tentative_object_test::RecordBitFieldProbe;
+  pl::Session warm;
+  const auto root = "#include \"bits.h\"\nstruct Flags flags = { .a = 0, .b = 2 };\n";
+  const auto path = pp::path_id("/c23-named-int-bit-fields/bits.h");
+  bit_field_source(warm, root, target, mode);
+  for (bool moved : {false, true, false}) {
+    pl::Session cold;
+    bit_field_source(cold, root, target, mode);
+    const std::string text = moved ? "struct Flags { bool a:1, :0; _Bool b:1; };\n"
+                                   : "struct Flags { bool a:1; _Bool b:1; };\n";
+    const auto expected = moved ? RecordBitFieldProbe::Value{{0, 0, 1}, {1, 0, 1}}
+                                : RecordBitFieldProbe::Value{{0, 0, 1}, {0, 1, 1}};
+    for (auto* s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(path, text);
+      check(s->get<RecordBitFieldProbe>(tu) == expected, "bool separator starts the next byte");
+      const auto& object = s->get<pl::Tu>({tu}).object;
+      const auto converted = [&] {
+        if (!object || object->symbols.size() != 1) return false;
+        const auto& symbol = object->symbols.front();
+        if (!symbol.section || *symbol.section >= object->sections.size()) return false;
+        const auto& bytes = object->sections[*symbol.section].bytes;
+        const auto offset = symbol.offset + moved;
+        return offset < bytes.size() && !(bytes[symbol.offset] & 1) && (bytes[offset] & (moved ? 1 : 2));
+      };
+      check(converted(), "normalize a nonzero initializer before packing the bool field");
     }
   }
 }
@@ -11833,6 +11865,7 @@ int main() {
       static_record_edits(*target, mode);
       static_bit_field_edits(*target, mode);
       bit_field_list_edits(*target, mode);
+      bool_bit_field_edits(*target, mode);
       published_record_reads(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);

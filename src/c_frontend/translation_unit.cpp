@@ -1097,7 +1097,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (is_union && unnamed) return failure(colon_at, unsupported_union_bit_field);
           if (!native_layout) return failure(colon_at, unsupported_bit_field_target);
           if (kind(type_site) == identifier || !in.types.is<ast::TBuiltin>(field_type) ||
-              (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int))
+              (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int && builtin != ast::Builtin::bool_))
             return failure(colon_at, unsupported_bit_field_type);
 
           // N3096 §§6.6, 6.7.2.1/4–5. Use the same checked constant
@@ -1115,6 +1115,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!value) return failure(value.error().token, unsupported_bit_field_width);
           // Test the full constant before narrowing to the layout width.
           const auto bits = in.values.get<ast::VInt>(*value).bits;
+          // N3096 §6.7.2.1/4. bool has one value bit even when its
+          // addressable representation occupies an entire byte.
           if (bits.hi || bits.lo > ast::width_of(target, *builtin) || (!bits.lo && !unnamed))
             return failure(start, unnamed ? invalid_padding_width : invalid_bit_field_width);
           const auto width = ast::u8(bits.lo);
@@ -3103,7 +3105,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_union_bit_field: return "unnamed C union bit-fields are not supported";
       case unsupported_bit_field_target: return "C bit-field layout is unavailable on this target";
       case unsupported_bit_field_type:
-        return "C bit-fields currently require a directly written signed, unsigned or plain int base";
+        return "C bit-fields currently require a directly written bool, signed int, unsigned int or plain int base";
       case unsupported_bit_field_width: return "C bit-field width requires a supported integer constant expression";
       case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
       case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
