@@ -4042,7 +4042,8 @@ void enum_call_initializers() {
       std::vector<ir::Op> uses;
       for (auto n : graph.nodes_of(ir::BlockId{0}))
         if (std::ranges::contains(graph.operands_of(n), *address)) uses.push_back(graph.node(n).op);
-      if (uses != std::vector{ir::Op::obj__begin, ir::Op::store, ir::Op::load, ir::Op::obj__end, ir::Op::dealloc})
+      // The initializer writes storage before obj.begin. A later assignment follows it.
+      if (uses != std::vector{ir::Op::store, ir::Op::obj__begin, ir::Op::load, ir::Op::obj__end, ir::Op::dealloc})
         return false;
     }
     return true;
