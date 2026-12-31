@@ -967,6 +967,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (bits.hi != 0 || bits.lo > max_alignment) return failure(begin, unsupported_alignment_value);
     return FileScopeObjectAlignment{u32(bits.lo), keyword};
   };
+  const auto same_field = [&](const RecordMember& a, const RecordMember& b) {
+    return a.name == b.name && a.bit_width == b.bit_width &&
+           a.written_alignment == b.written_alignment && in.same_type(a.type, b.type);
+  };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
                                      const auto& function_type, const IntCallContext* block = nullptr)
@@ -1360,10 +1364,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // §§6.2.7/1, 6.7.2.3/1,4). Compare canonical types even when
       // one member spells a tag directly and the other uses a synonym.
       const auto& first = records[prior->second.index];
-      const auto same_field = [&](const RecordMember& a, const RecordMember& b) {
-        return a.name == b.name && a.bit_width == b.bit_width &&
-               a.written_alignment == b.written_alignment && in.same_type(a.type, b.type);
-      };
       const auto matches = [&](const RecordMember& a, const RecordMember& b) {
         if (!same_field(a, b)) {
           // Clang 23.1.6 keeps the first Pack definition even when a
@@ -1660,7 +1660,37 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
     }
   };
-  const LookupStructMember members{complete_record, lookup_member, record_placement, layout_type, member_offset};
+  // N3096 §6.2.7/1. Distinct tags in one TU can be compatible
+  // once both definitions are complete. Compare the declarations of
+  // the two entities, even when one spelling is currently hidden.
+  const auto compare_records = [&](ast::QualType from, ast::QualType to) {
+    using enum RecordMatch;
+    if (named_record_kind(from) != kw_struct || named_record_kind(to) != kw_struct) return different;
+    const auto* left = visible_record(from, false);
+    const auto* right = visible_record(to, false);
+    if (!left || !right) return different;
+    const auto& a = record_source(*left);
+    const auto& b = record_source(*right);
+    if (name_at(a.name_token) != name_at(b.name_token) || a.members.size() != b.members.size())
+      return different;
+    // Bound the work per use. Recursive pointer compatibility and
+    // anonymous subrecords require a separate pair traversal.
+    if (a.members.size() > 64 || !a.unnamed_bit_fields.empty() || !b.unnamed_bit_fields.empty())
+      return unsupported;
+    for (std::size_t i = 0; i < a.members.size(); ++i) {
+      const auto& x = a.members[i];
+      const auto& y = b.members[i];
+      if (x.inline_record || y.inline_record || x.bit_width || y.bit_width ||
+          !admitted_integer_value(in, ast::without_cv(in.canonical(x.type))) ||
+          !admitted_integer_value(in, ast::without_cv(in.canonical(y.type)))) return unsupported;
+      if (!same_field(x, y)) return different;
+    }
+    if (left->placement.size != right->placement.size || left->placement.align != right->placement.align ||
+        left->offsets != right->offsets) return unsupported;
+    return compatible;
+  };
+  const LookupStructMember members{complete_record, compare_records, lookup_member, record_placement,
+                                   layout_type, member_offset};
   file_scope.lookup_member = members;
   // Only these targets have a distinct ABI record. On Darwin the
   // character pointer must not admit unrelated pointer typedefs.
@@ -3952,6 +3982,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unmodifiable_structure_destination: return "C structure assignment requires a modifiable destination";
       case unsupported_structure_return_operand:
         return "C structure return requires a compatible structure value";
+      case unsupported_record_compatibility: return "comparison of these distinct C record types is not supported";
       case incompatible_structure_initializer: return "C structure initializer requires a compatible structure value";
       case unsupported_volatile_structure_initializer: return "volatile C structure copy initialization is not supported";
       case incompatible_structure_source: return "C structure assignment requires compatible structure types";

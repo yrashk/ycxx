@@ -63,6 +63,7 @@ enum class IntExpressionProblem {
   incomplete_structure_destination,
   unmodifiable_structure_destination,
   incompatible_structure_source,
+  unsupported_record_compatibility,
   incompatible_structure_initializer,
   unsupported_structure_return_operand,
   unsupported_volatile_structure_initializer,
@@ -258,8 +259,10 @@ struct OffsetStep {
   ast::u32 at;
   ast::ConstId index = ast::ConstId::none;
 };
+enum class RecordMatch { different, compatible, unsupported };
 struct LookupStructMember {
   std::function_ref<const StructureCopyLimits*(ast::QualType, bool)> complete_record;
+  std::function_ref<RecordMatch(ast::QualType, ast::QualType)> compare;
   const StructureCopyLimits* complete(ast::QualType type) const { return complete_record(type, false); }
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
   std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType, bool, bool)> placement;
