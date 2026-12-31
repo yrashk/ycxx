@@ -3057,9 +3057,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case local_struct_storage_limit: return "C automatic struct storage exceeds the 1 MiB function limit";
       case duplicate_local_name: return "duplicate name in the same C block";
       case self_initializer: return "reading a C object in its own initializer is unsupported";
-      case missing_record_pointer_return_value: return "expected a pointer name after C return";
+      case missing_record_pointer_return_value: return "expected a pointer value after C return";
       case unsupported_record_pointer_return_operand:
-        return "C record pointer return currently needs a named pointer parameter or initialized local";
+        return "C record pointer return requires a readable named pointer, integer zero literal or nullptr";
       case undeclared_record_pointer_return_operand: return "use of an undeclared name in C record pointer return";
       case incompatible_record_pointer_return_operand: return "incompatible pointer type in C record pointer return";
       case missing_return_value: return "a return statement in a non-void C function requires a value";

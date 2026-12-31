@@ -10019,7 +10019,7 @@ void tagless_pointer_results() {
         open(warm, std::string(include) + definition);
         check(warm.get<pl::Tu>({tu}).object && qualified_result(), definition);
       }
-      constexpr auto bare = "C record pointer return currently needs a named pointer parameter or initialized local";
+      constexpr auto bare = "C record pointer return requires a readable named pointer, integer zero literal or nullptr";
       open(warm, std::string(include) + "LoadRef pick(LoadRef value) { return nullptr; }\n");
       check(warm.get<pl::Tu>({tu}).object.has_value(), "a tagless pointer alias accepts nullptr");
       check(rejected("LoadRef pick(LoadRef value) { return (0); }\n", "(0)", bare) &&
@@ -10033,7 +10033,7 @@ void tagless_pointer_results() {
       check(rejected("LoadRef pick(LoadRef value) { return missing; }\n", "missing",
                      "use of an undeclared name in C record pointer return") &&
             rejected("LoadRef pick(LoadRef value) { return; }\n", ";",
-                     "expected a pointer name after C return"),
+                     "expected a pointer value after C return"),
             "an undeclared or missing return operand diagnoses its written site");
 
       open(warm, initial);
@@ -10190,7 +10190,7 @@ State *choose(State *left, State *right, int select) {
         check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(token) &&
               (reason.empty() || front.messages.front().text == reason) && !warm.get<pl::Tu>({tu}).object, text);
       };
-      constexpr auto unreadable = "C record pointer return currently needs a named pointer parameter or initialized local";
+      constexpr auto unreadable = "C record pointer return requires a readable named pointer, integer zero literal or nullptr";
       // Subset guards only. Do not execute an indeterminate read.
       reject("State *f(State *p) { State *v; return v; }", "v;", unreadable);
       reject("State *f(State *p) { State *volatile v; return v; }", "v;", unreadable);
@@ -10490,7 +10490,7 @@ void null_pointer_member_stores() {
       records(warm, drop);
       const auto& expansion_error = warm.get<pl::TuFront>(tu);
       check(expansion_error.has_errors() && expansion_error.messages.size() == 1 &&
-            expansion_error.messages.front().text == pointer_rhs &&
+            expansion_error.messages.front().text == "C pointer assignment requires a compatible pointer or null pointer constant" &&
             expansion_error.messages.front().offset == program.find("DROP_POINTER") && !warm.get<pl::Tu>({tu}).object,
             "a qualified void cast after a header edit diagnoses the original macro use");
 
