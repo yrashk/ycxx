@@ -141,10 +141,10 @@ static bool plain_void_pointer(const ast::Interners& in, ast::QualType type) {
 // declared type. Forwarding an opaque pointer needs no pointee layout.
 bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
   result = in.canonical(result);
-  const auto builtin = ast::builtin_of(in, result);
+  // The return conversion is independent of the record pointer
+  // parameter, including a ptrdiff_t result from two pointer members.
   return ast::cv_of(result) == ast::Cv::none &&
-         (ast::is_void(in, result) || builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long ||
-          plain_void_pointer(in, result) ||
+         (ast::is_void(in, result) || admitted_integer_value(in, result) || plain_void_pointer(in, result) ||
           (ast::is_pointer(in, result) && admitted_integer_object(in, ast::pointee_of(in, result))));
 }
 
@@ -1543,6 +1543,11 @@ private:
 
   static bool step(Tk token) { return token == Tk::plusplus || token == Tk::minusminus; }
 
+  bool integer_pointer_field(ast::QualType type) const {
+    return ast::is_pointer(in_, type) && !sema::Types::is_volatile(type) &&
+           admitted_integer_object(in_, ast::pointee_of(in_, type));
+  }
+
   // N3096 §§6.5.2.4, 6.5.3.1, 6.5.16. Both C forms yield a value,
   // including prefix, and the lvalue is evaluated only once.
   Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
@@ -1550,7 +1555,7 @@ private:
     const auto type = object.type;
     // Grouping and sizeof can preserve a field designator. Apply
     // the same member limit even when the operator is outside it.
-    if ((object.member_declaration && !admitted_integer_value(in_, type)) ||
+    if ((object.member_declaration && !admitted_integer_value(in_, type) && !integer_pointer_field(type)) ||
         !modifiable_scalar(in_, object) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
@@ -1567,12 +1572,12 @@ private:
     return ast::is_pointer(in_, type) && ast::is_function(in_, ast::pointee_of(in_, type));
   }
 
-  // N3096 §§6.3.1.1, 6.5.16.2. Keep the narrow field designator.
-  // ScalarAssign promotes its old value and converts back at the store.
-  bool short_field_addition(ast::QualType type, u32 begin, Tk op) const {
-    if (discarded_root_ != begin || op != Tk::plusequal) return false;
-    const auto builtin = ast::builtin_of(in_, type);
-    return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
+  // N3096 §§6.3.1.1, 6.5.16.2. Keep the declared lvalue.
+  // ScalarAssign promotes the old value and narrows only on store.
+  bool integer_field_store(ast::QualType type) const {
+    const auto b = ast::builtin_of(in_, type);
+    return b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int ||
+           b == ast::Builtin::unsigned_long || b == ast::Builtin::short_ || b == ast::Builtin::unsigned_short;
   }
 
   // N3096 §§6.5.6, 6.5.16.2. A pointer field has the same
@@ -1635,13 +1640,10 @@ private:
     };
     sema::Types types(in_, target_);
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
-    const auto builtin = ast::builtin_of(in_, type);
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
     // for both reads and stores. The consuming operation promotes a
     // read, and simple assignment converts to the destination type.
-    const bool integer_store = member->enum_integer || builtin == ast::Builtin::int_ ||
-                         builtin == ast::Builtin::unsigned_int || builtin == ast::Builtin::unsigned_long ||
-                         builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
+    const bool integer_store = member->enum_integer || integer_field_store(type);
     // Classify the field before diagnosing volatile access in the scalar path.
     const bool integer = member->enum_integer || admitted_integer_value(in_, ast::without_cv(type));
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
@@ -1657,8 +1659,7 @@ private:
     // N3096 §§6.3.2.1, 6.5.3.2. Read the pointer, not the structure.
     // The ordinary dereference retains pointee const for the store check.
     if (use == FieldUse::indirect_store) {
-      if (kind() != Tk::equal || member->field.bit_width || sema::Types::is_volatile(type) ||
-          !ast::is_pointer(in_, type) || !admitted_integer_object(in_, ast::pointee_of(in_, type)))
+      if (kind() != Tk::equal || member->field.bit_width || !integer_pointer_field(type))
         return reject(unsupported_indirect_store_member);
     } else if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
       // A fixed record array uses the element layout visible at the
@@ -1676,7 +1677,9 @@ private:
           return reject(unsupported_indexed_member);
       }
     } else if (use == FieldUse::update) {
-      if (member->field.bit_width || !admitted_integer_value(in_, type))
+      // N3096 §6.5.2.4. Keep the pointer lvalue for update().
+      // Postfix yields the old pointer to any enclosing dereference.
+      if (member->field.bit_width || (!admitted_integer_value(in_, type) && !integer_pointer_field(type)))
         return reject(invalid_update_target);
     } else if (payload) {
       if (member->field.bit_width || sema::Types::is_volatile(type)) {
@@ -1689,7 +1692,7 @@ private:
     } else if (use == FieldUse::pointer_argument) {
       if (member->field.bit_width || !admitted_call_pointer(in_, type)) return reject(unsupported_context_member_type);
     } else if (scalar) {
-      if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
+      if ((!integer && !integer_pointer_field(type)) || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
       // N3096 §§6.3.2.1/2, 6.5.3.3. Logical negation reads the
@@ -1711,11 +1714,10 @@ private:
         return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_assignment_member_type);
     } else {
       const bool displacement = pointer_field_step(type, begin, kind());
-      if (kind() != Tk::equal && builtin != ast::Builtin::int_ && !displacement &&
-          !short_field_addition(type, begin, kind()))
+      if (kind() != Tk::equal && !integer_field_store(type) && !displacement)
         return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
-      if (displacement && !admitted_integer_object(in_, ast::pointee_of(in_, type)))
+      if (displacement && !integer_pointer_field(type))
         return reject(unsupported_assignment_member_type);
       const bool character_pointer = ast::is_pointer(in_, type) &&
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
@@ -1740,7 +1742,9 @@ private:
     // N3096 §§6.3.1.1, 6.7.2.2. These enums are compatible with
     // int or unsigned int. Read the nominal type before converting.
     // Unevaluated arithmetic needs the same promoted operand type.
-    if (!scalar || (unevaluated_ && !member->enum_integer)) return field;
+    // N3096 §§6.3.2.1, 6.5.8. Keep a pointer designator for
+    // pointer_value and the same operand checks as a named pointer.
+    if (!scalar || ast::is_pointer(in_, type) || (unevaluated_ && !member->enum_integer)) return field;
     return integer_object_value(field, member->enum_integer);
   }
 
@@ -1845,6 +1849,12 @@ private:
                          : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
           return field_path(depth, use);
         }
+      } else if (discarded_root_ == begin && tokens.size() >= 7 && kind() == Tk::l_paren &&
+                 next == Tk::amp && tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
+                 tokens[4].kind == Tk::arrow && sema::assignment_operator(tokens[6].kind)) {
+        // N3096 §§6.5.2.3, 6.5.3.2. The address designates the
+        // local without reading it. Preserve the group and arrow.
+        return field_path(depth, FieldUse::store, 1);
       } else if (tokens.size() >= 5 && kind() == Tk::l_paren && next == Tk::star &&
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
                  tokens[4].kind == Tk::period) {
@@ -1953,7 +1963,7 @@ private:
             continue;
           }
           const auto after = end_ - pos_ > 2 ? region_.tokens[pos_ + 2].kind : Tk::eof;
-          const bool store = discarded_root_ == begin && (after == Tk::equal || after == Tk::plusequal);
+          const bool store = discarded_root_ == begin && sema::assignment_operator(after);
           return field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
         }
         if ((discarded_root_ == begin && kind() == Tk::equal) ||
@@ -2648,7 +2658,7 @@ private:
       const bool field_compound = op != A::assign &&
           (type == ast::builtin(in_, ast::Builtin::int_) ||
            (member && ast::cv_of(type) == ast::Cv::none &&
-            (short_field_addition(type, start, kind()) || pointer_field_step(type, start, kind()))));
+            (integer_field_store(type) || pointer_field_step(type, start, kind()))));
       if ((value->member_declaration && !field_store && !field_compound) ||
           (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))

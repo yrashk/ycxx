@@ -3175,8 +3175,8 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C indirect member store supports only simple assignment through a nonvolatile pointer "
                "to a nonvolatile integer";
       case unsupported_scalar_member_type:
-        return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short "
-               "or complete nonfixed enum field without a bit width";
+        return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
+               "complete nonfixed enum or integer pointer field without a bit width";
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
@@ -3189,7 +3189,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
                "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";
-      case expected_member_assignment_operator: return "C member assignment currently requires '='";
+      case expected_member_assignment_operator: return "unsupported C member assignment operator for this field";
       case unsupported_member_chain:
         return "C chained member assignment currently requires distinct integer fields of one structure "
                "through the same pointer and an integer literal";
