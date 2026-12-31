@@ -4,5 +4,5 @@ int bad(struct Channel *p, int *value) {
     return (p->status = value);
 }
 //! error[ycxx]@4:25
-//! error[gcc]@4:23
+//! error[gcc]@4:25
 //! error[clang]@4:23
