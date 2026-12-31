@@ -7521,6 +7521,89 @@ void unsigned_member_compounds() {
   });
 }
 
+// #4723. N3096 §§6.2.4, 6.5.1, 6.5.2.3, 6.5.3.2 and 6.5.16.1.
+void addressed_record_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int update(int x) { struct Data obj; (&obj)->key = 0; "
+      "{ struct Data obj; (&obj)->key = x; } return obj.key; }";
+  const std::string first = "struct Data { int key; int pad; };\n";
+  const std::string moved = "struct Data { int pad; unsigned key; };\n";
+  field_edits(root, first, moved,
+      {{"struct Data { int pad; };\n", "key"}, {"struct Data { const int key; };\n", "key"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 3 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto record = in.canonical(slots[1].type);
+    if (!in.types.is<ast::TClass>(record) || in.canonical(slots[2].type) != record) return false;
+    const auto type = ast::builtin(in, layout == first ? ast::Builtin::int_ : ast::Builtin::unsigned_int);
+    const auto ordinal = layout == first ? 0u : 1u;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 4 || !tree.is<ast::Compound>(body[2].id)) return false;
+    const auto inner = tree.children(tree.get<ast::Compound>(body[2].id).stmts);
+    if (inner.size() != 2) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto stmt = i ? inner[1] : body[1];
+      if (!(slots[i + 1].flags & ast::local_flag::indeterminate) || !tree.is<ast::ExprStmt>(stmt.id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(stmt.id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (store.op != ast::AssignOp::assign || store.info.type != type || !tree.is<ast::Member>(store.lhs.id))
+        return false;
+      const auto member = tree.get<ast::Member>(store.lhs.id);
+      if (!member.arrow || member.field != ordinal || member.info.type != type ||
+          !tree.is<ast::Paren>(member.object.id)) return false;
+      const auto group = tree.get<ast::Paren>(member.object.id);
+      if (!tree.is<ast::Unary>(group.operand.id)) return false;
+      const auto addr = tree.get<ast::Unary>(group.operand.id);
+      if (addr.op != ast::UnaryOp::address_of || in.canonical(addr.info.type) != ast::pointer_to(in, record) ||
+          !tree.is<ast::LocalRef>(addr.operand.id) || tree.get<ast::LocalRef>(addr.operand.id).local != i + 1)
+        return false;
+      const auto start = fn.body_offset + (i ? body[2].at : 0) + stmt.at + expr.at + discard.operand.at + store.lhs.at;
+      const auto use = i ? root.rfind("(&obj)") : root.find("(&obj)");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use + 8)});
+      if (!site || site->path != field_header || site->offset != layout.find("key") ||
+          s.byte_offset(tu, {fn.item, start}) != use ||
+          s.byte_offset(tu, {fn.item, start + member.object.at + group.operand.at + addr.operand.at}) != use + 2)
+        return false;
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    std::vector<ir::ValueId> records;
+    std::vector<ir::Op> lifetime;
+    std::optional<ir::ValueId> field;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      const auto op = graph.node(node).op;
+      const auto args = graph.operands_of(node);
+      const auto imms = graph.imms_of(node);
+      if (op == ir::Op::alloc && imms.front() == std::to_underlying(record))
+        records.push_back(graph.results_of(node).back());
+      if (!records.empty() && std::ranges::contains(args, records.back())) {
+        lifetime.push_back(op);
+        if (op == ir::Op::ptr_member) {
+          if (imms.back() != ir::encode({ir::Step::field, ordinal})) return false;
+          field = graph.results_of(node).front();
+        }
+        if (op == ir::Op::dealloc) records.pop_back();
+      }
+      if (field && (op == ir::Op::load || op == ir::Op::store) && args[1] == *field) lifetime.push_back(op);
+    }
+    using enum ir::Op;
+    return records.empty() && lifetime == std::vector{obj__begin, ptr_member, store, obj__begin, ptr_member,
+        store, obj__end, dealloc, ptr_member, load, obj__end, dealloc};
+  });
+}
+
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
 void integer_member_compound_assignments() {
   namespace ast = ycxx::ast;
@@ -16625,6 +16708,7 @@ int main(int argc, char** argv) {
     integer_member_updates();
     indexed_integer_member_updates();
     unsigned_member_compounds();
+    addressed_record_stores();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();
