@@ -526,6 +526,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     path.pop_back();
     active_elements -= scope.automatic_elements;
     restore_bindings(scope.previous);
+    if (local_types) local_types->restore_tags(begin + scope.first);
   };
   const auto callback_object = [&](ast::QualType type) {
     return ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
@@ -1481,6 +1482,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
+    // N3096 §§6.2.3, 6.7.2.3. A standalone forward declaration
+    // introduces a block tag even if a different outer tag is visible.
+    // It allocates no local and creates no jump or lifetime barrier.
+    if ((kind(at) == kw_struct || kind(at) == kw_union) &&
+        kind(at + 1) == identifier && kind(at + 2) == semi && local_types) {
+      if (!local_types->declare_tag(begin + at, begin + scope.first))
+        return failure(unsupported_local_declarator, at);
+      return success(std::pair{builder.add(ast::DeclStmt{builder.list({})}, 3), at + 3});
+    }
     // N3096 §§6.2.1/7, 6.2.3, 6.7.2.2, 6.8.2. Each enumerator
     // enters the current block only after its own initializer has
     // been checked. A nested block restores the previous binding.

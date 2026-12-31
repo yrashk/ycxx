@@ -822,6 +822,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     named_records.emplace(entity, key);
     return file_tags.emplace(name, FileTag{entity, token, key}).first->second;
   };
+
+  const auto publish_forward = [&](u32 keyword, const FileTag& tag) {
+    if (tag.first == keyword + 1)
+      result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, keyword, tag.first, {}, tag.first, 0,
+                                tag.key == kw_union});
+  };
   // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
   // an anchor. A tagless definition always introduces a distinct type,
   // even when recovery would intern it under the same alias spelling.
@@ -2306,6 +2312,44 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto scope = ast::mix(ast::mix(ast::seed("ycxx.c23.block_record"), owner), in.names.fp(name));
       u32 definitions = 0;
       std::optional<TranslationUnitError> record_error;
+      // N3096 §§6.2.1, 6.2.3, 6.7.2.3. Overlay the current tag
+      // namespace so type names, layout queries and declarators agree.
+      // Only a new binding needs an undo entry. Entities and source
+      // references remain valid when their names go out of scope.
+      struct SavedTag {
+        u32 token;
+        ast::NameId name;
+        std::optional<FileTag> prior;
+      };
+      std::vector<SavedTag> saved_tags;
+      const auto declare_tag = [&](u32 keyword, u32 first) {
+        const auto token = keyword + 1;
+        const auto spelling = name_at(token);
+        const auto key = kind(keyword);
+        const auto prior = file_tags.find(spelling);
+        if (prior != file_tags.end() && prior->second.first >= first) {
+          if (prior->second.key != key) {
+            record_error = failure(token, conflicting_tag_kind, ast::Loc{source_item, prior->second.first}).error();
+            return false;
+          }
+          result.local_struct_tags.emplace_back(token, prior->second.first);
+          return true;
+        }
+        saved_tags.push_back({token, spelling, prior == file_tags.end() ? std::nullopt : std::optional{prior->second}});
+        const auto entity = record_entity(spelling, true, key == kw_union, ast::mix(scope, definitions++));
+        named_records.emplace(entity, key);
+        const auto active = file_tags.insert_or_assign(spelling, FileTag{entity, token, key}).first;
+        publish_forward(keyword, active->second);
+        return true;
+      };
+      const auto restore_tags = [&](u32 first) {
+        while (!saved_tags.empty() && saved_tags.back().token >= first) {
+          const auto& saved = saved_tags.back();
+          if (saved.prior) file_tags.insert_or_assign(saved.name, *saved.prior);
+          else file_tags.erase(saved.name);
+          saved_tags.pop_back();
+        }
+      };
       const auto define = [&](u32& cursor, LookupTypedef visible) -> std::optional<LocalStructBinding> {
         const auto keyword = cursor;
         if (const auto parsed = record_definition(cursor, keyword, result.records, ast::mix(scope, definitions++),
@@ -2348,7 +2392,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              StaticLocalContext::Definition{begin, name_token}},
                                           members, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define,
-                                                                             note_designator, define_enumerators, note_enumerator},
+                                                                             note_designator, define_enumerators, note_enumerator,
+                                                                             declare_tag, restore_tags},
                                           LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});
       if (record_error) return std::unexpected(*record_error);
       if (!sema) {
@@ -2693,10 +2738,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const bool record_keyed = key == kw_struct || key == kw_union;
     const bool tagged = record_keyed && kind(type_keyword + 1) == identifier;
     if (type_keyword == pos && tagged && kind(pos + 2) == semi) {
-      const auto& tag = bind_tag(pos + 1);
-      if (tag.first == pos + 1)
-        result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, tag.first, 0,
-                                  key == kw_union});
+      publish_forward(pos, bind_tag(pos + 1));
       pos += 3;
       continue;
     }
