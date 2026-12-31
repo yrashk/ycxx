@@ -1236,7 +1236,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           // the actual read, self-reference check and assignment conversion.
           const auto named_clause = [&](ast::NameId operand) {
             if (callback) return true;
-            if (pointer) return false;
+            // N3096 §§6.3.2.1, 6.5.16.1, 6.7.10. A pointer parameter
+            // uses the same read and destination checks as a scalar
+            // declaration. Never discard a volatile pointer read.
+            if (pointer) {
+              const auto index = find_local(operand);
+              if (!index || !(locals[*index].flags & sema::local_flag::parameter)) return false;
+              const auto source = in.canonical(locals[*index].type);
+              return ast::is_pointer(in, source) && !sema::Types::is_volatile(source);
+            }
             if (const auto index = find_local(operand))
               return operand == name || admitted_integer_object(in, locals[*index].type);
             return !hidden(operand);
