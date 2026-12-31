@@ -1830,7 +1830,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   std::vector<ast::Child> literal_storage;
   const auto literal_record = [&](u32 tag, u32 brace) -> std::expected<IntExpression, IntExpressionError> {
     using enum IntExpressionProblem;
-    const auto record = local_types ? local_types->named(tag, std::nullopt) : std::nullopt;
+    // N3096 §§6.2.3, 6.5.2.5. Only an explicit struct specifier
+    // bypasses ordinary shadowing of an alias with the same spelling.
+    const bool tagged = kind(tag - begin - 1) == kw_struct;
+    const auto alias = tagged ? std::nullopt : record_alias(tag - begin);
+    if (!tagged && (!alias || ast::cv_of(in.canonical(*alias)) != ast::Cv::none))
+      return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
+    const auto record = local_types ? local_types->named(tag, alias) : std::nullopt;
+    if (alias && !record) return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     if (!record || !record->align) return std::unexpected(IntExpressionError{tag, incomplete_compound_literal_type});
     if (!simple_integer_record(*record))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});

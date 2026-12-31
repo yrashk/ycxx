@@ -1452,8 +1452,10 @@ private:
       case Tk::kw_auto: case Tk::kw_constexpr: case Tk::kw_extern: case Tk::kw_register:
       case Tk::kw_static: case Tk::kw_thread_local: case Tk::kw_typedef:
         return failure_at(type_at, unsupported_compound_literal_storage);
+      case Tk::identifier:
       case Tk::kw_struct: {
-        if (brace != type_at + 3 || region_.tokens[type_at + 1].kind != Tk::identifier)
+        const auto name = type_at + (region_.tokens[type_at].kind == Tk::kw_struct);
+        if (brace != name + 2 || region_.tokens[name].kind != Tk::identifier)
           return failure_at(type_at, unsupported_compound_literal_type);
         // Bound the declaration initializer to this operand. Commas
         // and empty scalar braces belong to the literal, not the call.
@@ -1468,7 +1470,7 @@ private:
         const bool address = begin && record_operand_site_ == begin - 1 &&
                              region_.tokens[begin - 1].kind == Tk::amp;
         if (!address && kind() != Tk::period) return failure_at(begin, unsupported_compound_literal_context);
-        const auto value = pending_literals_->record(type_at + 1, brace);
+        const auto value = pending_literals_->record(name, brace);
         if (!value) return value;
         depth += 2;
         if (depth > max_depth) return failure_at(begin, nested_too_deeply);

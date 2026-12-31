@@ -9385,6 +9385,126 @@ void automatic_record_designators(const ast::Target& target, ast::Compatibility 
   }
 }
 
+// #4800. N3096 §§6.2.1, 6.2.3, 6.5.2.5, 6.7.8 and 6.7.10.
+// The spelled typedef owns the source reference. The object and
+// pointer argument share the canonical type of the underlying record.
+void record_literal_typedefs(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/literal-alias/use.c";
+  constexpr auto header = "/literal-alias/entry.h";
+  const std::string root =
+      "#include \"entry.h\"\n"
+      "int inspect(Entry *);\n"
+      "int select(void) { return (Entry){3, 7}.key; }\n"
+      "int pass(void) { return inspect(&(Alias){.key = 19}); }\n";
+  const std::string tagged = "typedef struct Node { int head; int key; } Entry;\n";
+  const auto initial = tagged + "typedef Entry Alias;\n";
+  const std::string moved = "\ntypedef struct { int key; int head; } Entry;\n\ntypedef Entry Alias;\n";
+  const auto other = tagged + "typedef struct Other { int head; int key; } Alias;\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& shapes = session.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 2 || shapes.size() != 1) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto record = in.intern_type(ast::TClass{shapes.front().entity});
+    const auto key = text == moved ? 0u : 1u;
+    const auto resolves = [&](std::size_t use, std::string_view name) {
+      const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(use)});
+      return site && site->path == header && site->offset == text.find(name);
+    };
+    if (!resolves(root.find("Entry)"), "Entry;") || !resolves(root.find("Alias)"), "Alias;") ||
+        !resolves(root.find("key"), "key;") || !resolves(root.rfind("key"), "key;")) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 1 || in.canonical(slots.front().type) != record ||
+          !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      auto expr = tree.get<ast::Return>(body.back().id).value.id;
+      if (!i) {
+        if (!tree.is<ast::ImplicitConversion>(expr)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(expr);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(read.operand.id))
+          return false;
+        const auto member = tree.get<ast::Member>(read.operand.id);
+        if (member.field != key) return false;
+        expr = member.object.id;
+      } else {
+        if (!tree.is<ast::Call>(expr)) return false;
+        const auto args = tree.children(tree.get<ast::Call>(expr).args);
+        if (args.size() != 1 || !tree.is<ast::Unary>(args.front().id)) return false;
+        const auto address = tree.get<ast::Unary>(args.front().id);
+        if (address.op != ast::UnaryOp::address_of || in.canonical(address.info.type) != ast::pointer_to(in, record))
+          return false;
+        expr = address.operand.id;
+      }
+      if (!tree.is<ast::Assign>(expr)) return false;
+      const auto init = tree.get<ast::Assign>(expr);
+      if (init.op != ast::AssignOp::trivial_class_copy || in.canonical(init.info.type) != record ||
+          !tree.is<ast::InitList>(init.rhs.id)) return false;
+      const auto list = tree.get<ast::InitList>(init.rhs.id);
+      const auto fields = tree.children(list.elems);
+      if (in.canonical(list.info.type) != record || fields.size() != 2 || !tree.is<ast::Literal>(fields[key].id))
+        return false;
+      const auto value = tree.get<ast::Literal>(fields[key].id).value;
+      if (value != ast::int_value(in, target, ast::builtin(in, ast::Builtin::int_), i ? 19 : key ? 7 : 3))
+        return false;
+    }
+    return true;
+  };
+  pl::Session warm;
+  warm.set_source(tu, file, root, "use.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "use.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == other)
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find('&') &&
+              !session->get<pl::Tu>({tu}).object, "same-layout records remain incompatible argument pointees");
+      else
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "literal types and member references follow the visible record typedefs");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "literal alias edits agree with cold compilation");
+    return object;
+  };
+  const auto before = edit(initial);
+  const auto after = edit(moved);
+  check(before && after && before != after, "the tagless edit changes key's physical ordinal");
+  edit(other);
+  check(edit(initial) == before, "restoring the synonym repairs the call and declaration bindings");
+
+  const auto reject = [&](const std::string& code) {
+    warm.set_source(tu, file, code, "use.o", {}, config);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == code.rfind("Alias") &&
+          !warm.get<pl::Tu>({tu}).object, code);
+  };
+  reject(initial + "int bad(int Alias) { return (Alias){}.key; }");
+  reject(initial + "int bad(void) { int Alias = 0; return (Alias){}.key; }");
+  reject(tagged + "typedef const Entry Alias; int bad(void) { return (Alias){}.key; }");
+  reject("typedef unsigned Alias; int bad(void) { return (Alias){7}.key; }");
+  reject("typedef union { int key; } Alias; int bad(void) { return (Alias){}.key; }");
+  const auto& messages = warm.get<pl::TuFront>(tu).messages;
+  check(!messages.empty() && messages.front().text.contains("unsupported C compound literal type"),
+        "report a complete union alias as an unsupported literal type");
+  warm.set_source(tu, file, initial + "int ok(int Entry) { return (struct Node){Entry}.head; }"
+                  "int again(void) { { int Alias = 5; } return (Alias){3, 7}.key; }", "use.o", {}, config);
+  check(warm.get<pl::Tu>({tu}).object.has_value(), "shadowing preserves tags and ends at the closing brace");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "entry.cpp", initial + "int f() { return Alias{3, 7}.key; }", "entry.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ continues to use its type conversion syntax");
+}
+
 // #4796. N3096 §§6.5.2.1, 6.6 and 7.21. The stride includes
 // trailing padding between records, even when the leaf is a char.
 void indexed_record_offsets(const ast::Target& target, ast::Compatibility mode) {
@@ -10318,6 +10438,7 @@ int main() {
       automatic_record_literals(*target, mode);
       positional_record_literals(*target, mode);
       automatic_record_designators(*target, mode);
+      record_literal_typedefs(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
