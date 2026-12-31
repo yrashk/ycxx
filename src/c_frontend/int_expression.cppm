@@ -125,6 +125,7 @@ enum class IntExpressionProblem {
   incomplete_sizeof_type,
   invalid_offset_type,
   invalid_offset_member,
+  unsupported_offset_index,
   expected_direct_offset,
   invalid_pointer_equality_operand,
   invalid_pointer_order,
@@ -243,13 +244,18 @@ struct StructureCopyLimits {
 bool admitted_callback_integer(const ast::Interners& in, ast::QualType type);
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
                                const StructureCopyLimits* record);
+// Keep evaluated indices out of the runtime tree.
+struct OffsetStep {
+  ast::u32 at;
+  ast::ConstId index = ast::ConstId::none;
+};
 struct LookupStructMember {
   std::function_ref<const StructureCopyLimits*(ast::QualType)> complete;
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
   std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType, bool, bool)> placement;
   std::function_ref<std::optional<ast::QualType>(ast::u32, std::optional<ast::QualType>)> layout_type;
   std::function_ref<std::expected<ast::u64, IntExpressionError>(
-      ast::u32, std::optional<ast::QualType>, ast::u32, ast::u32)> offset;
+      ast::u32, std::optional<ast::QualType>, std::span<const OffsetStep>)> offset;
 };
 
 // A visible int enumerator is a value, with a separate source binding.

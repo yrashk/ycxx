@@ -8944,6 +8944,119 @@ void fixed_enum_shapes(const ast::Target& target, ast::Compatibility mode) {
         "restoring the compatible repeats recovers layout, identity and the original symbol-free object");
 }
 
+// #4796. N3096 §§6.5.2.1, 6.6 and 7.21. The stride includes
+// trailing padding between records, even when the leaf is a char.
+void indexed_record_offsets(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  using Stride = c23_tentative_object_test::RecordArrayStrideProbe;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/indexed-offset/read.c";
+  constexpr auto header = "/indexed-offset/grid.h";
+  const std::string root =
+      "#include \"grid.h\"\n"
+      "unsigned long offset(void) { return __builtin_offsetof(struct Grid, rows[1 + 1].flag); }\n";
+  const std::string grid = "struct Grid { char prefix; struct Cell rows[3]; int tail; };\n";
+  const auto initial = "struct Cell { int key; char flag; };\n" + grid;
+  const auto changed = "\nstruct Cell { long key; char flag; };\n" + grid;
+  auto shorter = changed;
+  shorter.replace(shorter.find("[3]"), 3, "[2]");
+  auto missing = changed;
+  missing.replace(missing.find("flag"), 4, "mark");
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const bool wide = text == changed;
+    const auto layout = wide ? Probe::Value{{16, 8, 0, 8}, {64, 8, 0, 8, 56}}
+                             : Probe::Value{{8, 4, 0, 4}, {32, 4, 0, 4, 28}};
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || session.get<Probe>(tu) != layout ||
+        session.get<Stride>(tu) != layout.front().front()) return false;
+    for (const auto name : {"Grid", "rows", "flag"}) {
+      const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(root.find(name))});
+      if (!site || site->path != header || site->offset != text.find(name)) return false;
+    }
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+    const auto node = tree.get<ast::Return>(body.front().id).value.id;
+    if (!tree.is<ast::Literal>(node)) return false;
+    const auto literal = tree.get<ast::Literal>(node);
+    const auto type = ast::builtin(in, target.size_type);
+    const auto expected = ast::int_value(in, target, type, wide ? 48 : 24);
+    const auto& generated = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (literal.info.type != type || literal.value != expected || !generated.body || !ir::verify(*generated.body))
+      return false;
+    const auto& g = *generated.body;
+    const auto ret = std::ranges::find(g.nodes, ir::Op::ret, &ir::Node::op);
+    if (ret == g.nodes.end() || std::ranges::contains(g.nodes, ir::Op::ptr_add, &ir::Node::op)) return false;
+    const auto v = g.value(g.operands_of(ir::NodeId(ret - g.nodes.begin())).back());
+    return !v.param && v.type == ir::Ty::of(type) && g.node(ir::NodeId(v.def)).op == ir::Op::const_ &&
+           g.imms_of(ir::NodeId(v.def)).front() == std::to_underlying(expected);
+  };
+  pl::Session warm;
+  warm.set_source(tu, file, root, "read.o", {}, config);
+  const auto edit = [&](const std::string& text, std::string_view error = {}) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "read.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (error.empty()) {
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "an indexed offset includes both the padded stride and the leaf displacement");
+      } else {
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find(error) &&
+              !session->get<pl::Tu>({tu}).object, "diagnose the failing index or field and withdraw the old object");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "cold and resident indexed offsets agree");
+    return object;
+  };
+  const auto before = edit(initial);
+  const auto after = edit(changed);
+  check(before && after && before != after, "changing the element type changes the emitted constant");
+  edit(shorter, "1 + 1");
+  edit(missing, "flag");
+  check(edit(initial) == before, "repair restores the initial element layout, bindings and object");
+
+  const auto source = [&](const std::string& text) { warm.set_source(tu, file, text, "read.o", {}, config); };
+  source("struct Box { int keys[2]; }; unsigned long f(void) { return __builtin_offsetof(struct Box, keys[1]); }"
+         "static_assert(__builtin_offsetof(struct Box, keys[1]) == 4);");
+  check(warm.get<pl::Tu>({tu}).object.has_value(), "the last element of a fixed scalar array has a direct offset");
+  source("struct Matrix { int n; short values[2][3]; }; enum { Row = 1 };"
+         "enum { Last = __builtin_offsetof(struct Matrix, values[Row][3 - 1]) };"
+         "static_assert(Last == 14);");
+  check(warm.get<pl::Tu>({tu}).object.has_value(), "array dimensions use their own stride and constant index");
+
+  // These are boundaries of the supported designators, not portability
+  // assertions about one-past addresses or flexible members.
+  const auto unsupported = [&](const std::string& text, std::string_view at) {
+    source(text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(at) &&
+          !warm.get<pl::Tu>({tu}).object, text);
+  };
+  const std::string prefix = "struct Box { int keys[2]; }; unsigned long f(int i) { return __builtin_offsetof(struct Box, keys[";
+  for (const auto index : {"i", "i++", "-1", "2", "3", "0x100000000ULL"})
+    unsupported(prefix + index + "]); }", index);
+  unsupported("struct Packet { int n; char bytes[]; };"
+              "unsigned long f(void) { return __builtin_offsetof(struct Packet, bytes[0]); }", "0");
+  unsupported("struct Matrix { short values[2][3]; };"
+              "unsigned long f(void) { return __builtin_offsetof(struct Matrix, values[0][3]); }", "3");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "stride.cpp", initial +
+                 "static_assert(__builtin_offsetof(Grid, rows) + 2 * sizeof(Cell) + __builtin_offsetof(Cell, flag) == 24);",
+                 "stride.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "the C++ control uses the same padded element stride");
+}
+
 // #4795. N3096 §§6.5.2.3, 6.6 and 7.21, DR 496. Each owner has
 // a value member. Only the promoted leaf contributes the final offset.
 void nested_record_offsets(const ast::Target& target, ast::Compatibility mode) {
@@ -9050,7 +9163,6 @@ void nested_record_offsets(const ast::Target& target, ast::Compatibility mode) {
   reject(nested + "unsigned long f(void) { return __builtin_offsetof(struct Box, item.absent); }", "absent");
   reject("struct Leaf { int key; }; struct Box { struct Leaf *ptr; };"
          "unsigned long f(void) { return __builtin_offsetof(struct Box, ptr.key); }", "key");
-  reject("struct Box { int keys[2]; }; unsigned long f(void) { return __builtin_offsetof(struct Box, keys[1]); }", "[");
   reject("struct Bits { unsigned mask:3; }; struct Box { struct Bits bits; };"
          "unsigned long f(void) { return __builtin_offsetof(struct Box, bits.mask); }", "mask");
   config.standard = ycxx::lex::SourceStandard::cxx26;
@@ -9761,6 +9873,7 @@ int main() {
       tagged_inline_record_members(*target, mode);
       anonymous_record_members(*target, mode);
       nested_record_offsets(*target, mode);
+      indexed_record_offsets(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);

@@ -1103,6 +1103,7 @@ private:
             case E::context_discards_qualifiers:
             case E::invalid_offset_type:
             case E::invalid_offset_member:
+            case E::unsupported_offset_index:
             case E::expected_direct_offset:
             case E::expected_alignof_open_paren:
             case E::expected_alignof_close_paren:
@@ -1399,7 +1400,7 @@ private:
 
   // N3096 §§6.6, 7.21. A direct designator names a subobject,
   // without evaluating an address expression or calling a function.
-  Expression member_offset() {
+  Expression member_offset(u32& depth) {
     using enum IntExpressionProblem;
     const auto begin = pos_;
     pos_ += 2;
@@ -1416,14 +1417,21 @@ private:
     if (kind() != Tk::comma) return failure(expected_direct_offset);
     ++pos_;
     if (kind() != Tk::identifier) return failure(expected_direct_offset);
-    const auto member = pos_++;
-    while (kind() == Tk::period) {
+    std::vector<OffsetStep> path;
+    for (;;) {
+      path.push_back({pos_++});
+      while (kind() == Tk::l_square) {
+        const auto at = pos_ + 1;
+        const auto index = layout_subscript(depth, unsupported_offset_index);
+        if (!index) return std::unexpected(index.error());
+        path.push_back({at, *index});
+      }
+      if (kind() != Tk::period) break;
       ++pos_;
       if (kind() != Tk::identifier) return failure(expected_direct_offset);
-      ++pos_;
     }
     if (kind() != Tk::r_paren) return failure(expected_direct_offset);
-    const auto offset = calls_->lookup_member->offset(type, alias, member, pos_);
+    const auto offset = calls_->lookup_member->offset(type, alias, path);
     if (!offset) return std::unexpected(offset.error());
     ++pos_;
     return integer_literal(target_.size_type, *offset, pos_ - begin);
@@ -1490,7 +1498,7 @@ private:
     using enum IntExpressionProblem;
     if (kind() == Tk::identifier && pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren &&
         region_.name(region_.tokens[pos_]) == lex::builtin_offsetof_name)
-      return member_offset();
+      return member_offset(depth);
     if (const auto name = call_designator(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
       return call(depth, *name);
     switch (kind()) {
@@ -2388,17 +2396,27 @@ private:
   // Use the enclosing parser's frame and stack guards even when the
   // bound contains another sizeof. A fixed bound must itself be constant
   // even inside an unevaluated operand. Only its own effects count.
-  Expression sizeof_bound(u32& depth) {
+  std::expected<ast::ConstId, IntExpressionError> layout_subscript(u32& depth, IntExpressionProblem unsupported) {
+    const auto at = ++pos_;
+    if (kind() == Tk::r_square) return std::unexpected(IntExpressionError{at, unsupported});
+    u32 child_depth = 0;
     const auto constant = std::exchange(constant_, true);
     const auto unevaluated = std::exchange(unevaluated_, false);
     const auto comma = std::exchange(has_constant_comma_, false);
     const auto effects = std::exchange(effects_, 0);
-    auto bound = expression(depth);
+    auto bound = expression(child_depth);
     effects_ = effects;
     has_constant_comma_ = comma;
     unevaluated_ = unevaluated;
     constant_ = constant;
-    return bound;
+    if (!bound) return std::unexpected(bound.error());
+    if (kind() != Tk::r_square) return std::unexpected(IntExpressionError{pos_, unsupported});
+    ++pos_;
+    const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
+    const auto value = checked_integer_operand(in_, target_, mode, builder_, *bound, {{}, at});
+    if (!value) return std::unexpected(IntExpressionError{value.error().where.offset, unsupported});
+    depth = std::max(depth, child_depth);
+    return *value;
   }
 
   // N3096 §§6.5.3.4, 6.5.4, 6.7.2.3. A cast and sizeof
@@ -2476,19 +2494,11 @@ private:
     if (kind() == Tk::l_square) {
       const sema::Types types(in_, target_);
       u32 rank = types.array_rank(operand);
-      const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
       while (kind() == Tk::l_square) {
         if (++rank > max_fixed_array_rank) return failure(unsupported);
-        const auto at = ++pos_;
-        if (kind() == Tk::r_square) return failure(unsupported);
-        u32 child_depth = 0;
-        const auto bound = sizeof_bound(child_depth);
-        if (!bound) return bound;
-        if (kind() != Tk::r_square) return failure(unsupported);
-        ++pos_;
-        const auto value = checked_integer_operand(in_, target_, mode, builder_, *bound, {{}, at});
-        if (!value) return failure_at(value.error().where.offset, unsupported);
-        depth = std::max(depth, child_depth);
+        const auto at = pos_ + 1;
+        const auto value = layout_subscript(depth, unsupported);
+        if (!value) return std::unexpected(value.error());
         bounds.push_back({*value, at});
       }
     }

@@ -181,6 +181,7 @@ bool invalid_constant_operand(IntExpressionProblem problem) {
   switch (problem) {
     case invalid_offset_type:
     case invalid_offset_member:
+    case unsupported_offset_index:
     case expected_generic_open_paren:
     case expected_generic_comma:
     case invalid_generic_type:
@@ -1418,7 +1419,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   file_scope.lookup_tag = layout_tag;
   // N3096 §§6.2.3, 6.7.2.1, 7.21. Use the same target layout
   // as field accesses, including padding and union overlap.
-  const auto member_offset = [&](u32 type, std::optional<ast::QualType> alias, u32 member, u32 end)
+  const auto member_offset = [&](u32 type, std::optional<ast::QualType> alias, std::span<const OffsetStep> path)
       -> std::expected<ast::u64, IntExpressionError> {
     using enum IntExpressionProblem;
     const auto name = alias ? type : type + 1;
@@ -1430,6 +1431,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §7.21, DR 496. Every step is a contained subobject,
     // so the sum is bounded by the checked layout of the root.
     for (;;) {
+      const auto member = path.front().at;
+      path = path.subspan(1);
       const auto field = member_in(*owner, *definition, name_at(member));
       if (!field || field->field.bit_width)
         return std::unexpected(IntExpressionError{member, invalid_offset_member});
@@ -1437,16 +1440,31 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto physical = field->enclosing ? field->enclosing->ordinal : field->ordinal;
       offset += definition->offsets[physical];
       if (field->enclosing) offset += field->enclosing->leaf_offset;
-      if (member + 1 == end) return offset;
-      member += 2;  // The expression parser checked each dot and identifier.
-      const auto next = in.canonical(field->field.type);
+      auto next = in.canonical(field->field.type);
+      while (!path.empty() && path.front().index != ast::ConstId::none) {
+        const auto step = path.front();
+        path = path.subspan(1);
+        const auto bad = std::unexpected(IntExpressionError{step.at, unsupported_offset_index});
+        if (!types.is_array(next)) return bad;
+        const auto& array = types.rec(next);
+        const auto index = in.values.get<ast::VInt>(step.index).bits;
+        if (index.hi || index.lo >= array.bound) return bad;
+        next = in.canonical(array.inner);
+        const auto element = types.innermost_array_element(next);
+        const auto* record = visible_record(element, true);
+        const auto stride = record ? types.fixed_placement(next, record->placement)
+                                   : types.fixed_scalar_placement(next);
+        if (!stride) return bad;
+        offset += index.lo * stride->size;
+      }
+      if (path.empty()) return offset;
       const auto& slot = owner->members[physical];
       if (slot.inline_record && !field->enclosing) {
         owner = &owner->inline_records[*slot.inline_record];
         definition = &completed.at(types.class_of(owner->type));
       } else {
         definition = visible_record(next, true);
-        if (!definition) return std::unexpected(IntExpressionError{member, invalid_offset_member});
+        if (!definition) return std::unexpected(IntExpressionError{path.front().at, invalid_offset_member});
         owner = &result.records[definition->index];
       }
     }
@@ -3466,6 +3484,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
       return "C pointer assignment requires a compatible pointer or null pointer constant";
     if (*problem == IntExpressionProblem::invalid_offset_type) return "C offsetof requires a complete record type";
+    if (*problem == IntExpressionProblem::unsupported_offset_index)
+      return "C offsetof currently requires an in-bounds constant index into a fixed array";
     if (*problem == IntExpressionProblem::invalid_offset_member) return "expected an addressable C record member";
     if (*problem == IntExpressionProblem::expected_direct_offset) return "expected a member designator in C offsetof";
     if (*problem == IntExpressionProblem::expected_alignof_open_paren) return "expected '(' after C alignof";
