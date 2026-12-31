@@ -300,7 +300,7 @@ public:
         comparison_site_ = record_operand_site_ = name->token;
     }
     if (use == ExpressionUse::integer_call) {
-      const auto name = direct_name();
+      const auto name = call_designator();
       if (!name)
         return Expression(std::unexpect, pos_, IntExpressionProblem::unsupported_nested_call,
                           DirectIntCallProblem::unsupported_designator);
@@ -592,7 +592,18 @@ private:
   // N3096 §§6.5.1, 6.5.2.2. Parentheses preserve a designator.
   // Recognize only a balanced group around a single name. In particular
   // (f(x)) is an ordinary grouped expression, not a grouped designator.
-  struct DirectName { u32 token, after; bool over_depth = false; };
+  struct DirectName { u32 token, after; bool over_depth = false; bool dereferenced = false; };
+
+  std::optional<DirectName> call_designator() const {
+    // N3096 §§6.5.2.2, 6.5.3.2. Parentheses make the indirection
+    // part of the callee. In *cb(x) it applies to the result instead.
+    const auto& tokens = region_.tokens;
+    if (end_ - pos_ >= 5 && kind() == Tk::l_paren && tokens[pos_ + 1].kind == Tk::star &&
+        tokens[pos_ + 2].kind == Tk::identifier && tokens[pos_ + 3].kind == Tk::r_paren &&
+        tokens[pos_ + 4].kind == Tk::l_paren)
+      return DirectName{pos_ + 2, pos_ + 4, false, true};
+    return direct_name();
+  }
 
   enum class NameUse { ordinary, equality, truth, address };
   std::optional<DirectName> direct_name(NameUse use = NameUse::ordinary) const {
@@ -801,13 +812,26 @@ private:
         const auto& local = calls_->locals[*slot];
         if ((local.flags & sema::local_flag::parameter) && callback_pointer(local.type)) {
           parameter = int_local_designator(builder_, local.type, *slot);
-          const ast::ExprInfo info{local.type, ast::ValueCategory::lvalue, 0};
-          parameter->node = group_designator(parameter->node, info, begin, designator.token);
+          if (designator.dereferenced) {
+            // N3096 §6.3.2.1/4. Read the pointer once. Its function
+            // designator decays without loading any function storage.
+            pos_ = designator.token + 1;
+            auto function = dereference(*parameter, begin + 1, 1);
+            pos_ = designator.after;
+            function = grouped(function, begin, 1, ast::GroupingForm::parenthesized);
+            const auto type = ast::pointer_to(in_, function.type);
+            const auto decay = ast::builtin_conversion(function.node, ast::ConversionKind::function_to_pointer, type);
+            parameter = IntExpression{builder_.add(decay, pos_ - begin), type};
+          } else {
+            const ast::ExprInfo info{local.type, ast::ValueCategory::lvalue, 0};
+            parameter->node = group_designator(parameter->node, info, begin, designator.token);
+          }
           indirect = &*parameter;
         }
       }
     }
     if (!indirect) {
+      if (designator.dereferenced) return fail(designator.token, unsupported_designator);
       const auto resolved = visible_function(name);
       if (!resolved) return fail(designator.token, resolved.error());
       decl = *resolved;
@@ -1243,7 +1267,7 @@ private:
 
   Expression primary(u32& depth, PrimaryUse use = PrimaryUse::ordinary) {
     using enum IntExpressionProblem;
-    if (const auto name = direct_name(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
+    if (const auto name = call_designator(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
       return call(depth, *name);
     switch (kind()) {
       case Tk::identifier: {

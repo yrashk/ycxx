@@ -8335,6 +8335,101 @@ void discarded_void_callbacks() {
   }
 }
 
+// #4734. N3096 §§6.3.2.1, 6.5.2.2 and 6.5.3.2. The unary * produces
+// a function designator. It does not load a second object.
+void grouped_callback_indirection() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int apply(Method cb, int n) { return (*cb)(n); }\n"
+      "int guard(Method cb, int n) { if (!(*cb)(n)) return Stop; return n; }\n";
+  const std::string first = "typedef int (*Method)(int); enum { Stop = 3 };\n";
+  const std::string moved = "typedef int Arg; typedef int (*Method)(Arg); enum { Stop = 7 };\n";
+  field_edits(root, first, moved,
+      {{"typedef int (*Method)(int, int); enum { Stop = 3 };\n", ");"},
+       {"typedef int (*Method)(void *); enum { Stop = 3 };\n", "n);"}},
+      [&](pl::Session& s, const std::string&) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto pointer = in.canonical(slots[0].type);
+      if (!ast::is_pointer(in, pointer)) return false;
+      const auto function = ast::pointee_of(in, pointer);
+      if (!in.types.is<ast::TFunction>(function)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || (i ? !tree.is<ast::If>(body.front().id) : !tree.is<ast::Return>(body.front().id)))
+        return false;
+      auto expr = i ? tree.get<ast::If>(body.front().id).condition : tree.get<ast::Return>(body.front().id).value;
+      auto at = fn.body_offset + body.front().at + expr.at;
+      if (i) {
+        const auto strip = [&](ast::ConversionKind kind) {
+          if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+          const auto conversion = tree.get<ast::ImplicitConversion>(expr.id);
+          expr = conversion.operand;
+          at += expr.at;
+          return conversion.conversion == kind;
+        };
+        if (!strip(ast::ConversionKind::boolean) || !strip(ast::ConversionKind::integral) ||
+            !tree.is<ast::Unary>(expr.id)) return false;
+        const auto negate = tree.get<ast::Unary>(expr.id);
+        if (negate.op != ast::UnaryOp::not_) return false;
+        expr = negate.operand;
+        at += expr.at;
+        if (!strip(ast::ConversionKind::boolean)) return false;
+      }
+      if (!tree.is<ast::Call>(expr.id)) return false;
+      const auto call = tree.get<ast::Call>(expr.id);
+      const auto args = tree.children(call.args);
+      if (call.function != ast::EntityId::none || call.info.type != integer || args.size() != 1 ||
+          !tree.is<ast::ImplicitConversion>(call.callee.id)) return false;
+      const auto decay = tree.get<ast::ImplicitConversion>(call.callee.id);
+      if (decay.conversion != ast::ConversionKind::function_to_pointer || in.canonical(decay.info.type) != pointer ||
+          !tree.is<ast::Paren>(decay.operand.id)) return false;
+      const auto group = tree.get<ast::Paren>(decay.operand.id);
+      if (in.canonical(group.info.type) != function || !tree.is<ast::Unary>(group.operand.id)) return false;
+      const auto deref = tree.get<ast::Unary>(group.operand.id);
+      if (deref.op != ast::UnaryOp::deref || in.canonical(deref.info.type) != function ||
+          !tree.is<ast::ImplicitConversion>(deref.operand.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(deref.operand.id);
+      const auto start = i ? root.rfind("(*cb)") : root.find("(*cb)");
+      const auto receiver = at + call.callee.at + decay.operand.at + group.operand.at + deref.operand.at;
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+          tree.get<ast::LocalRef>(read.operand.id).local != 0 ||
+          s.byte_offset(tu, {fn.item, at}) != start || s.byte_offset(tu, {fn.item, receiver}) != start + 2 ||
+          s.byte_offset(tu, {fn.item, at + args.front().at}) != start + 6) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call_ind) != 1 || count(ir::Op::call) || count(ir::Op::load) != (i ? 3 : 2)) return false;
+      const auto node = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call_ind, &ir::Node::op) - g.nodes.begin());
+      const auto inputs = g.operands_of(node);
+      if (inputs.size() != 3 || g.value(inputs[1]).type != ir::Ty::of(pointer) ||
+          g.node(ir::NodeId(g.value(inputs[1]).def)).op != ir::Op::load ||
+          g.value(inputs[2]).type != ir::Ty::of(integer)) return false;
+      const auto term = g.terminator(ir::BlockId{0});
+      if (i ? g.node(term).op != ir::Op::cond_br : g.operands_of(term).back() != g.results_of(node).back())
+        return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (const auto& text : {first + "int f(Method cb) { return (*cb)(1, 2); }",
+                           first + "int f(Method cb, int *p) { return (*cb)(p); }",
+                           first + "int f(int *cb, int n) { return (*cb)(n); }"}) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset >= text.find("(*cb)") && front.messages.front().offset <= text.rfind(')'), text);
+  }
+}
+
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
 void integer_member_compound_assignments() {
   namespace ast = ycxx::ast;
@@ -17448,6 +17543,7 @@ int main(int argc, char** argv) {
     enumerators_in_scalar_returns();
     ordinary_integer_member_addresses();
     discarded_void_callbacks();
+    grouped_callback_indirection();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();
