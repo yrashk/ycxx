@@ -103,10 +103,10 @@ void callback_results(ast::Interners& in, ast::Fp128 owner) {
     expect_problem(functions, {outside, {type, at(34, 5)}}, FunctionDeclarationProblem::unsupported_type, std::nullopt);
   }
   const auto definition = ast::function_type(in, callback, {}, c_linkage);
-  expect_problem(functions, {outside, {definition, at(35, 5)}, ast::Storage::none, true},
-                 FunctionDeclarationProblem::unsupported_type, std::nullopt);
-  check(!functions.lookup(outside) && !c23::supported_scalar_prototype(in, definition),
-        "callback results are confined to the outer declaration-only check");
+  const auto published = functions.declare({outside, {definition, at(35, 5)}, ast::Storage::none, true});
+  check(published && published->definition && functions.lookup(outside) == *published &&
+        !c23::supported_scalar_prototype(in, definition),
+        "a direct definition can return a callback without admitting nested callback signatures");
 }
 
 // #3830. N3096 §§6.7.6.3 and 6.7.8. Adapt the independent tests from 4c634df4b.

@@ -216,12 +216,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const bool returns_enum = in.types.is<ast::TEnum>(function.ret) && enum_result_integer &&
       (*enum_result_integer == ast::builtin(in, ast::Builtin::int_) ||
        *enum_result_integer == ast::builtin(in, ast::Builtin::unsigned_int));
+  // N3096 §§6.7.6.3, 6.8.6.4. A validated callback result is
+  // an ordinary pointer value. Its pointee is never invoked by return.
+  const bool returns_callback = ast::is_pointer(in, function.ret) && ast::cv_of(function.ret) == ast::Cv::none &&
+                                ast::is_function(in, ast::pointee_of(in, function.ret));
   const bool returns_record_pointer = record_pointer(in, function.ret);
   const bool returns_record = in.types.is<ast::TClass>(function.ret) && lookup_member &&
       admitted_record_parameter(in, function, function.ret, lookup_member->complete(function.ret));
   if (function.linkage != ast::LangLinkage::c || function.variadic ||
       params.size() != prototype.parameters.size() ||
-      (!returns_void && !returns_record_pointer && !returns_record && !returns_enum &&
+      (!returns_void && !returns_record_pointer && !returns_record && !returns_enum && !returns_callback &&
        !admitted_integer_value(in, ast::without_cv(function.ret)) &&
        !admitted_call_pointer(in, function.ret)))
     return failure(unsupported_function_type, 0);
@@ -250,7 +254,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.7.6.3, 6.9.1. A named callback is a pointer object.
     // Its signature was checked with the prototype. Preserve the slot's cv.
     const bool callback_parameter = param.name &&
-        (returns_void || returns_enum || admitted_callback_integer(in, ast::without_cv(function.ret))) &&
+        (returns_void || returns_enum || returns_callback || admitted_callback_integer(in, ast::without_cv(function.ret))) &&
         ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type)) &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     const bool record_value = in.types.is<ast::TClass>(type) && lookup_member &&

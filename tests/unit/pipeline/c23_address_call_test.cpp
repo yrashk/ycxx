@@ -15001,7 +15001,7 @@ void null_pointer_member_stores() {
       constexpr auto wrong_kind =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
           "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
-      constexpr auto callback_rhs = "C callback assignment requires a compatible function, callback parameter or null pointer constant";
+      constexpr auto callback_rhs = "C callback conversion requires a compatible function, callback parameter or null pointer constant";
       for (const auto* rhs : {"nullptr", "0", "(0)", "(9 - 9)"}) {
         const auto text = std::string(include) + "int wipe(EntryRef box) { box->hook = " + rhs + "; return 29; }\n";
         pl::Session cold;
@@ -15911,8 +15911,8 @@ void callback_member_stores() {
                           diagnostic.notes.front().source->first.line == 4 &&
                           diagnostic.notes.front().source->first.column == 19));
       };
-      constexpr auto needs_name = "C callback assignment requires a compatible function, callback parameter or null pointer constant";
-      constexpr auto mismatch = "C callback member assignment currently requires an exactly matching function type";
+      constexpr auto needs_name = "C callback conversion requires a compatible function, callback parameter or null pointer constant";
+      constexpr auto mismatch = "C callback conversion currently requires an exactly matching function type";
       const auto wrong = replace(layout, "int default_alloc", "long default_alloc");
       check(reject(original, wrong, "default_alloc", mismatch, true),
             "a changed return type diagnoses the designator and cites the declared field");

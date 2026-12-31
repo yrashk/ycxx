@@ -365,9 +365,9 @@ public:
     if ((use == ExpressionUse::integer_value || use == ExpressionUse::returned_value) &&
         calls_ && calls_->enum_call && calls_->destination && in_.types.is<ast::TEnum>(*calls_->destination))
       enum_result_site_.emplace(pos_, ast::without_cv(*calls_->destination));
-    // A named callback decays identically in a field initializer and
-    // a later assignment. Nulls use the ordinary pointer conversion.
-    if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
+    // N3096 §§6.3.2.1, 6.8.6.4. A named function decays identically
+    // in initializers and returns. Nulls use ordinary pointer conversion.
+    if ((use == ExpressionUse::integer_value || use == ExpressionUse::returned_value) && calls_ && calls_->destination &&
         callback_pointer(*calls_->destination) && kind() == Tk::identifier && pos_ + 1 == end_)
       return callback_designator(*calls_->destination);
     // N3096 §§6.5.2.2, 6.5.4, 6.7.10/12. A call supplying a

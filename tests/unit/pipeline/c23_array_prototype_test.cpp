@@ -1278,6 +1278,28 @@ void callback_definition_edits(const ast::Target& target, ast::Compatibility mod
             "grouped and typedef callbacks share their type and native object and retain the outer name");
     }
   }
+
+  // #4832. N3096 §6.8.6.4. Changing only the returned pointer's
+  // signature must invalidate function decay at the return operand.
+  const std::string pick = "#include \"action.h\"\nAction pick(void) { return step; }\n";
+  const std::string match = "typedef int (*Action)(int); int step(int);\n";
+  const std::string mismatch = "typedef int (*Action)(int); int step(long long);\n";
+  install(session, pick, match);
+  const auto original = session.get<pl::Tu>({c}).object;
+  for (const auto* declarations : {&mismatch, &match}) {
+    pl::Session cold;
+    for (auto* s : {&session, &cold}) {
+      install(*s, pick, *declarations);
+      const auto& object = s->get<pl::Tu>({c}).object;
+      if (declarations == &match) {
+        check(original && original == object, "restoring returned function signature restores the object");
+      } else {
+        const auto& front = s->get<pl::TuFront>(c);
+        check(!object && front.has_errors() && !front.messages.empty() && front.messages.front().source &&
+              front.messages.front().source->first.line == 2, "changed callback signature invalidates return");
+      }
+    }
+  }
 }
 
 // #3652. A grouped callback has its own prototype scope. The macro

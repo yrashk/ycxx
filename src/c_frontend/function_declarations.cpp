@@ -51,8 +51,8 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     return !callback && in.types.is<ast::TEnum>(component) && lookup_enum_integer &&
            (*lookup_enum_integer)(component).has_value();
   };
-  // N3096 §§6.7.6.1, 6.7.6.3. Direct functions can accept pointers to
-  // first-order C prototypes. Only declarations can return them.
+  // N3096 §§6.7.6.1, 6.7.6.3. Direct functions can accept and return
+  // pointers to first-order C prototypes.
   // Even in a definition the parameter is a pointer, not a call.
   // Validate its signature once. Check record completion and the
   // supported ABI shape at each call in source order.
@@ -69,7 +69,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
       fn.noexcept_ != ast::bool_value(in, false) ||
       (!direct_record(fn.ret) && !definition_record(fn.ret) && !enum_result &&
        !supported_type(in, fn.ret, true, !callback) &&
-       !(direct_declaration && direct_callback(fn.ret))))
+       !direct_callback(fn.ret)))
     return false;
   // A callback typedef can also take an opaque record pointer. It
   // cannot itself accept another callback or return a record pointer.

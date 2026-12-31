@@ -16804,9 +16804,11 @@ int main() {
       "typedef int (*First)(int n); typedef int (*Second)(int values[n]);", "n", {}, [](auto error) {
         return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter;
       });
-  // #4585. N3096 §§6.7.6.3 and 6.9.1. The grouped definition
-  // declarator remains a separate restriction from a named typedef.
+  // #4585, #4828, #4832. N3096 §§6.7.6.3 and 6.9.1. Grouped and
+  // named callback parameters share the same definition path.
   for (auto text : {"typedef int (*Method)(int); int callback_definition(Method method) { return 1; }",
+                    "int apply(int (*method)(int), int x) { return method(x); }",
+                    "typedef int (*Method)(int); Method keep(Method method) { return method; }",
                     "typedef int (*Method)(int); void consume(Method method) { return; }",
                     "typedef int (*Method)(int); int receive(Method); int f(void) { return receive(0); }"}) {
     const auto tokens = pp::preprocess(pointer_session, text, "/c23-unit/callback-definition.c");
