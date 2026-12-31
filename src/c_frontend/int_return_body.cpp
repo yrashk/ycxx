@@ -1550,7 +1550,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §6.7.8. Once an ordinary name resolves to a structure
     // synonym, both spellings share automatic objects, pointers and arrays.
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
-    const bool inline_static_record = is_static && kind(pos) == kw_struct && kind(pos + 1) == l_brace && local_types;
+    // N3096 §6.7.2.3. A tagless definition creates one fresh type
+    // for the entire declarator list, without installing a tag.
+    const bool tagless = (kind(pos) == kw_struct || (!is_static && kind(pos) == kw_union)) &&
+                         kind(pos + 1) == l_brace && local_types;
     if (alias || kind(pos) == kw_struct || kind(pos) == kw_union) {
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
       // the same saved bindings and slot lifetimes as scalar locals.
@@ -1560,7 +1563,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.2.1, 6.7.2.3. Bind before checking the members,
       // so a pointer can name its own still-incomplete record.
       const bool definition = !alias && local_types && kind(pos + 1) == identifier && kind(pos + 2) == l_brace;
-      if (inline_static_record || definition) {
+      if (tagless || definition) {
         auto cursor = begin + pos;
         if (definition && !local_types->declare_tag(cursor, begin + scope.first))
           return failure(unsupported_local_declarator, pos);
@@ -1696,7 +1699,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             (kind(pos + 3) != period && (tagged->members.front().bit_width || !simple_integer_record(*tagged))))
           return failure(unsupported_local_initializer, pos + 2);
       }
-      if (tagged && is_static && !record_array && (!record_list || inline_static_record))
+      if (tagged && is_static && !record_array && (!record_list || tagless))
         return failure(unsupported_local_declarator, pos);
       if (tagged && type == base) {
         const bool initialized = record_copy || record_list || record_array;

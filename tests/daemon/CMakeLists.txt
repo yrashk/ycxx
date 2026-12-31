@@ -37,6 +37,9 @@ set_tests_properties(daemon.c23_flexible_static PROPERTIES LABELS "daemon;compat
 add_test(NAME daemon.c23_callback_storage
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_callback_storage.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_callback_storage PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_block_tagless_records
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_tagless_records.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_block_tagless_records PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_block_record_definitions
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_record_definitions.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_record_definitions PROPERTIES LABELS "daemon;compat")
