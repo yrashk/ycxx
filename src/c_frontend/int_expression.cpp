@@ -334,11 +334,11 @@ public:
                           std::nullopt, limits->volatile_member);
       return structure_value(ast::without_cv(type), depth, CopyUse::initialization);
     }
-    // N3096 §§6.5.2.2, 6.7.10. Only a whole direct call may
-    // supply a nominal enum initializer. The same site check as for
-    // assignment keeps the destination out of nested arguments.
-    if (use == ExpressionUse::integer_value && calls_ && calls_->enum_call && calls_->destination &&
-        in_.types.is<ast::TEnum>(*calls_->destination))
+    // N3096 §§6.5.2.2, 6.7.10, 6.8.6.4. Initializing and returning
+    // an enum both convert as for assignment. Only the outer call
+    // inherits that destination, never a nested argument.
+    if ((use == ExpressionUse::integer_value || use == ExpressionUse::returned_value) &&
+        calls_ && calls_->enum_call && calls_->destination && in_.types.is<ast::TEnum>(*calls_->destination))
       enum_result_site_.emplace(pos_, ast::without_cv(*calls_->destination));
     // A named callback decays identically in a field initializer and
     // a later assignment. Nulls use the ordinary pointer conversion.
@@ -515,7 +515,10 @@ private:
   }
 
   bool matching_pointees(ast::QualType a, ast::QualType b) const {
-    return same_unqualified(a, b) || ast::is_void(in_, a) || ast::is_void(in_, b);
+    // N3096 §6.3.2.3/1. A void pointer interconverts with object
+    // pointers only. A function pointer is not an object pointer.
+    return same_unqualified(a, b) || (ast::is_void(in_, a) && !ast::is_function(in_, b)) ||
+           (ast::is_void(in_, b) && !ast::is_function(in_, a));
   }
 
   // Preserve pointer designators until the enclosing operator either
@@ -688,6 +691,17 @@ private:
     return DirectName{site, cursor};
   }
 
+  // N3096 §§6.2.1, 6.3.2.1. A parameter hides an outer function.
+  // Keep its qualified object until the call or store reads the slot.
+  std::optional<IntExpression> callback_parameter(ast::NameId name) {
+    if (!calls_ || !calls_->find_slot) return std::nullopt;
+    const auto slot = (*calls_->find_slot)(name);
+    if (!slot || *slot >= calls_->locals.size()) return std::nullopt;
+    const auto& local = calls_->locals[*slot];
+    if (!(local.flags & sema::local_flag::parameter) || !callback_pointer(local.type)) return std::nullopt;
+    return int_local_designator(builder_, local.type, *slot);
+  }
+
   std::expected<const ast::DeclSema*, DirectIntCallProblem> visible_function(ast::NameId name) const {
     using enum DirectIntCallProblem;
     if (!calls_ || !calls_->lookup || (calls_->hidden && (*calls_->hidden)(name)))
@@ -837,22 +851,16 @@ private:
     // function. Preserve parentheses and load its pointer just once,
     // using the same indirect call as a callback field.
     std::optional<IntExpression> parameter;
-    if (!indirect && calls_->find_slot) {
-      const auto slot = (*calls_->find_slot)(name);
-      if (slot && *slot < calls_->locals.size()) {
-        const auto& local = calls_->locals[*slot];
-        if ((local.flags & sema::local_flag::parameter) && callback_pointer(local.type)) {
-          parameter = int_local_designator(builder_, local.type, *slot);
-          if (designator.dereferenced) {
-            pos_ = designator.token + 1;
-            parameter = grouped_indirection(*parameter, begin);
-          } else {
-            const ast::ExprInfo info{local.type, ast::ValueCategory::lvalue, 0};
-            parameter->node = group_designator(parameter->node, info, begin, designator.token);
-          }
-          indirect = &*parameter;
-        }
+    if (!indirect) parameter = callback_parameter(name);
+    if (parameter) {
+      if (designator.dereferenced) {
+        pos_ = designator.token + 1;
+        parameter = grouped_indirection(*parameter, begin);
+      } else {
+        const ast::ExprInfo info{parameter->type, ast::ValueCategory::lvalue, 0};
+        parameter->node = group_designator(parameter->node, info, begin, designator.token);
       }
+      indirect = &*parameter;
     }
     if (!indirect) {
       if (designator.dereferenced) return fail(designator.token, unsupported_designator);
@@ -883,7 +891,12 @@ private:
       if (result.distinct)
         return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                           std::nullopt, std::nullopt, result.distinct);
-      if (result.tagless_integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
+      // N3096 §§6.7.2.2, 6.8.6.4. An identical destination supplies
+      // the nominal type even when the enum has a tag. Retain the
+      // narrower admission for discarded calls and comparison guards.
+      const auto integer = enum_result && calls_->lookup_enum_integer && ast::cv_of(fn.ret) == ast::Cv::none
+          ? (*calls_->lookup_enum_integer)(fn.ret) : result.tagless_integer;
+      if (integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
     // this store can return a record pointer. Argument calls have
@@ -969,7 +982,7 @@ private:
             return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                               std::nullopt, std::nullopt, formal.distinct);
           if (!formal.tagless_integer) return fail(designator.token, unsupported_prototype);
-          if (kind() != Tk::l_paren) return fail(at, unsupported_argument);
+          if (kind() != Tk::l_paren && kind() != Tk::identifier) return fail(at, unsupported_argument);
         } else if (!pointer_param && !admitted_integer_value(in_, param)) {
           return fail(designator.token, unsupported_prototype);
         }
@@ -1012,8 +1025,22 @@ private:
         // N3096 §§6.3.2.1/4, 6.5.2.2/2. A bare function argument
         // undergoes the same decay and type check as a callback store.
         const bool function_name = !indirect && named_argument && callback_pointer(param);
+        // N3096 §§6.3.2.1, 6.5.2.2. Forward a matching enum object
+        // directly. Its parameter conversion needs no arithmetic promotion.
+        const auto enum_argument = [&]() -> Expression {
+          if (kind() == Tk::l_paren) return unary(arg_depth, SlotAddress::none, parameter_type);
+          if (!named_argument || !calls_->find_slot) return fail(at, unsupported_argument);
+          const auto slot = (*calls_->find_slot)(in_.names.intern(region_.name(region_.tokens[at])));
+          if (!slot || *slot >= calls_->locals.size()) return fail(at, unsupported_argument);
+          const auto& local = calls_->locals[*slot];
+          if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type) ||
+              !in_.same_type(ast::without_cv(local.type), parameter_type)) return fail(at, unsupported_argument);
+          ++pos_;
+          arg_depth = 1;
+          return integer_object_value(int_local_designator(builder_, local.type, *slot), parameter_type);
+        };
         const auto arg = record ? structure_value(ast::without_cv(parameter_type), arg_depth, CopyUse::argument)
-                       : enumeration ? unary(arg_depth, SlotAddress::none, parameter_type)
+                       : enumeration ? enum_argument()
                        : function_name ? callback_designator(param)
                        : pointer_field ? field_path(arg_depth, FieldUse::pointer_argument)
                        : link ? field_path(arg_depth, FieldUse::link_value)
@@ -1152,7 +1179,15 @@ private:
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
     }
-    if (enum_call && !enum_guard && pos_ != end_) return fail(pos_, unexpected_token_after_call);
+    if (enum_call && !enum_guard && pos_ != end_) {
+      // N3096 §§6.5.1, 6.5.16. A returned assignment may be grouped.
+      // Leave its delimiters to the enclosing parser. The call must
+      // still supply the whole value, without a trailing operation.
+      auto after = pos_;
+      if (enum_result)
+        while (after < end_ && region_.tokens[after].kind == Tk::r_paren) ++after;
+      if (after != end_) return fail(pos_, unexpected_token_after_call);
+    }
     if (enum_call && enum_guard) {
       const auto op = sema::common_binary_operator(kind());
       if (!op || op->precedence != BinaryPrecedence::equality)
@@ -1386,7 +1421,7 @@ private:
               // statement context and the enclosing jump checks.
               const bool arrow = record_operand_site_ == pos_ && pos_ + 1 < end_ &&
                                  region_.tokens[pos_ + 1].kind == Tk::arrow;
-              const bool receiver = (indexed || arrow) && calls_->record_store.has_value();
+              const bool receiver = (indexed && calls_->record_store.has_value()) || arrow;
               const bool assigned_read = (guard_read || assigned_argument_ == pos_ || receiver) &&
                                          calls_->assigned_slot &&
                                          (*calls_->assigned_slot)(*slot);
@@ -1768,7 +1803,7 @@ private:
           (!admitted_call_pointer(in_, type) && !record_pointer(in_, type)))
         return reject(unsupported_context_member_type);
     } else if (scalar) {
-      if ((!integer && !integer_pointer_field(type) && !context_pointer(type)) ||
+      if ((!integer && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type)) ||
           member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
@@ -1794,12 +1829,13 @@ private:
       if (kind() != Tk::equal && !integer_field_store(type) && !displacement)
         return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
+      if (displacement && context_pointer(type)) return failure(invalid_pointer_compound);
       if (displacement && !integer_pointer_field(type))
         return reject(unsupported_assignment_member_type);
       // N3096 §6.5.16.1. Keep the qualified pointee for the same
       // assignment conversion as a pointer slot of the declared type.
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer_store && !displacement && !integer_pointer_field(type) &&
+          (!integer_store && !displacement && !integer_pointer_field(type) && !context_pointer(type) &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
@@ -1936,13 +1972,15 @@ private:
         } else if (updating(begin + 1)) {
           update_receiver = 0;
         } else {
-          const auto use = comparison_site_ == begin ? FieldUse::comparison
+          // A discarded conditional still reads its test.
+          const bool test = tokens.size() >= 4 && tokens[3].kind == Tk::question;
+          const auto use = test ? FieldUse::scalar
+                         : comparison_site_ == begin ? FieldUse::comparison
                          : record_operand_site_ == begin && next == Tk::arrow ? FieldUse::callback
                          : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
           return field_path(depth, use);
         }
-      } else if (discarded_root_ == begin && kind() == Tk::l_paren &&
-                 (next == Tk::identifier || next == Tk::amp)) {
+      } else if (kind() == Tk::l_paren && (next == Tk::identifier || next == Tk::amp)) {
         // N3096 §§6.5.1, 6.5.2.3, 6.5.3.2. The group contains
         // either a pointer read or an address. Let the ordinary
         // primary expression preserve that distinction and the sites.
@@ -1953,10 +1991,14 @@ private:
             (tokens[name + 1].kind == Tk::arrow || tokens[name + 1].kind == Tk::period) &&
             tokens[name + 2].kind == Tk::identifier;
         const auto close = name + (embedded ? 3 : 1);
-        if (tokens.size() >= close + 4 && tokens[name].kind == Tk::identifier &&
-            tokens[close].kind == Tk::r_paren && tokens[close + 1].kind == Tk::arrow &&
-            sema::assignment_operator(tokens[close + 3].kind))
-          return field_path(depth, FieldUse::store, 1);
+        if (tokens.size() >= close + 3 && tokens[name].kind == Tk::identifier &&
+            tokens[close].kind == Tk::r_paren && tokens[close + 1].kind == Tk::arrow) {
+          if (discarded_root_ == begin && tokens.size() >= close + 4 &&
+              sema::assignment_operator(tokens[close + 3].kind))
+            return field_path(depth, FieldUse::store, 1);
+          if (embedded && !updating(begin + close + 1))
+            return field_path(depth, FieldUse::scalar, 1);
+        }
       } else if (tokens.size() >= 5 && kind() == Tk::l_paren && next == Tk::star &&
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
                  tokens[4].kind == Tk::period) {
@@ -2005,8 +2047,8 @@ private:
       // referent for the stride. A later definition cannot supply it.
       const auto pointer = lp ? left->type : right->type;
       const bool record = record_pointer(in_, pointer);
-      if (record && (!calls_ || !calls_->lookup_member ||
-                     !calls_->lookup_member->complete(ast::pointee_of(in_, pointer))))
+      if (callback_pointer(pointer) || (record && (!calls_ || !calls_->lookup_member ||
+          !calls_->lookup_member->complete(ast::pointee_of(in_, pointer)))))
         return failure_at(bracket, IntExpressionProblem::incomplete_subscript_element);
       // E1[E2] is *((E1)+(E2)) in either operand order. The C++ subscript
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
@@ -2450,7 +2492,7 @@ private:
             // the object representation starting at its lowest address.
             // Only an explicit cast permits this change of access type.
             const auto character = ast::builtin_of(in_, to);
-            if (!character || !sema::ordinary_string_element(*character))
+            if (callback_pointer(operand->type) || !character || !sema::ordinary_string_element(*character))
               return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
             const auto node = scalar_conversion(builder_, *operand, type, ast::ConversionKind::reinterpret,
                                                 operand_at - at);
@@ -2479,7 +2521,7 @@ private:
       }
       const bool pointer = ast::is_pointer(in_, operand->type);
       if (!cast && region_.tokens[at].kind == Tk::star) {
-        if (!pointer || ast::is_void(in_, ast::pointee_of(in_, operand->type)))
+        if (!pointer || callback_pointer(operand->type) || ast::is_void(in_, ast::pointee_of(in_, operand->type)))
           return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
         // Only (*p).field and a whole assignment destination consume
         // a record lvalue here. Keep it out of scalar conversions.
@@ -2530,6 +2572,13 @@ private:
   Expression callback_designator(ast::QualType destination, std::optional<u32> declaration = {}) {
     using enum IntExpressionProblem;
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
+    if (const auto parameter = callback_parameter(name)) {
+      if (!in_.same_type(ast::without_cv(parameter->type), ast::without_cv(destination)))
+        return Expression(std::unexpect, pos_, incompatible_callback_assignment_value,
+                          std::nullopt, std::nullopt, declaration);
+      ++pos_;
+      return pointer_value(*parameter);
+    }
     const auto decl = visible_function(name);
     if (!decl) return failure(unsupported_callback_assignment_value);
     const auto type = in_.canonical((*decl)->type);
@@ -2715,6 +2764,15 @@ private:
       if (!cast) return failure_at(type_at, record_store_cast);
       if (*cast != in_.canonical(destination))
         return failure_at(type_at, member ? record_member_cast_type : record_store_type);
+      // N3096 §§6.3.2.3/7, 6.5.4. Interpret an explicitly cast
+      // opaque field exactly as in a fixed argument. Require the
+      // complete initializer or RHS before publishing a first store.
+      if (!member && end_ - pos_ == 3 && region_.tokens[pos_ + 1].kind == Tk::arrow) {
+        pos_ = start;
+        auto field = record_cast_operand(depth, false);
+        if (!field || (*field && pos_ != end_)) return failure_at(start, record_store_value);
+        return *field;
+      }
     }
     const auto operand = pos_;
     if (member) {
@@ -2882,7 +2940,7 @@ private:
       // whole nominal store inherits its destination. Nested calls and
       // unrelated argument expressions still check their own prototypes.
       const auto outer_result = enum_result_site_;
-      if (enum_store && local && kind() == Tk::identifier && pos_ + 1 < end_ &&
+      if (enum_store && kind() == Tk::identifier && pos_ + 1 < end_ &&
           region_.tokens[pos_ + 1].kind == Tk::l_paren)
         enum_result_site_.emplace(start, type);
       const auto outer_row = row_assignment_site_;
@@ -2915,7 +2973,7 @@ private:
         }
         converted = value->node;
       } else if (target.op == A::add && boolean_destination(type) && ast::is_pointer(in_, value->type) &&
-                 !ast::is_void(in_, ast::pointee_of(in_, value->type))) {
+                 !callback_pointer(value->type) && !ast::is_void(in_, ast::pointee_of(in_, value->type))) {
         // N3096 §6.5.16.2/1 excludes a pointer RHS here. Both peers
         // apply /4 despite that constraint. For b += p the old bool is
         // the offset. Only the resulting pointer converts back to bool.
@@ -3207,6 +3265,10 @@ private:
         // pairs. Two void pointers can be compared but have no stride.
         const auto token = region_.tokens[right_at - 1].kind;
         const auto element = ast::pointee_of(in_, lp ? left->type : right->type);
+        // Function pointers admit equality but have neither object
+        // ordering nor a stride for arithmetic (N3096 §§6.5.6, 6.5.8).
+        if (ast::is_function(in_, element) && op->precedence != BinaryPrecedence::equality)
+          return failure_at(right_at - 1, IntExpressionProblem::unsupported_infix_operator);
         const bool compatible = lp && rp &&
             same_unqualified(element, ast::pointee_of(in_, right->type));
         if (op->precedence == BinaryPrecedence::relational) {

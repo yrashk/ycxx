@@ -807,6 +807,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (found == enum_integers.end()) return std::nullopt;
     return found->second.compatible;
   };
+  // N3096 §§6.2.3, 6.7.2.3. Fields, results and local declarations
+  // share tag lookup. Each context checks the compatible type separately.
+  const auto visible_enum = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto tag = file_tags.find(name_at(token));
+    if (tag == file_tags.end() || tag->second.key != kw_enum) return std::nullopt;
+    const auto type = types.enum_type(tag->second.entity);
+    result.enum_tag_uses.emplace_back(token, tag->second.first);
+    return type;
+  };
   const auto enum_call = [&](ast::NameId name, ast::QualType type) {
     const auto group = functions.lookup(name);
     const auto found = enum_integers.find(types.enum_of(type));
@@ -916,10 +925,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(keyword_at) == kw_enum) {
           // N3096 §§6.2.3, 6.7.2.3. conflicting_tag checked the kind.
           // An ordinary enum must already have its compatible integer.
-          const auto tag = file_tags.find(name_at(tag_token));
-          if (tag == file_tags.end()) return failure(tag_token, incomplete_record_member);
-          member_type = in.qualified(types.enum_type(tag->second.entity), specs.qualifiers());
-          result.member_enum_tags.emplace_back(tag_token, tag->second.first);
+          const auto type = visible_enum(tag_token);
+          if (!type) return failure(tag_token, incomplete_record_member);
+          member_type = in.qualified(*type, specs.qualifiers());
           type_site = keyword_at;
         } else if (kind(pos) == star) {
           // Implicit tag links currently support structure pointers only.
@@ -1830,11 +1838,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              remaining_table_bytes, source_item, warn, declare_extern,
                                                              StaticLocalContext::Definition{begin, name_token}},
                                           members, LookupIntEnumerator{body_enumerator},
-                                          va_list_parameter, LookupLocalStruct{local_struct, nested_record},
+                                          va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum},
                                           LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
-            problem && *problem == IntReturnBodyProblem::unknown_local_struct_tag) {
+            problem && (*problem == IntReturnBodyProblem::unknown_local_struct_tag ||
+                        *problem == IntReturnBodyProblem::unknown_local_enum_tag)) {
           if (const auto prior = conflicting_tag(sema.error().token - 1))
             return failure(sema.error().token, conflicting_tag_kind, prior);
         }
@@ -2328,7 +2337,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         continue;
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
-      } else if ((token == kw_struct || (is_typedef && token == kw_union)) && kind(pos + 1) == identifier) {
+      } else if ((token == kw_struct || (is_typedef && token == kw_union) ||
+                  (!is_typedef && token == kw_enum)) && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_constexpr ||
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
@@ -2357,7 +2367,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
              (single_tagged && storage == ast::Storage::extern_ && kind(token + 1) == semi));
     };
     std::optional<PrototypeStructTagUse> return_struct_tag;
-    if (tag_specifier) {
+    const bool enum_tag = kind(pos) == kw_enum;
+    if (enum_tag) {
+      // N3096 §§6.2.3, 6.7.2.3, 6.7.6.3. A result tag uses the
+      // tag namespace. As for a field, retain the reference separately
+      // from the ordinary typedef namespace and the canonical type.
+      if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
+      const auto token = pos + 1;
+      const auto result_type = visible_enum(token);
+      if (!result_type || !enum_integer(*result_type)) return failure(token, unsupported_enum_declarator);
+      pos += 2;
+      if (specifiers.qualifiers() != ast::Cv::none || kind(pos) == kw_const || kind(pos) == kw_volatile)
+        return failure(token, unsupported_qualified_enum_result, ast::Loc{source_item, result.enum_tag_uses.back().second});
+      *type = *result_type;
+    } else if (tag_specifier) {
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto keyword = pos++;
       const auto token = pos++;
@@ -2411,7 +2434,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (function_alias && specifiers.qualifiers() != ast::Cv::none)
       return failure(begin, unsupported_typedef_declarator);
     std::optional<PrototypeTypedefUse> return_enum_typedef;
-    if (enum_alias && !is_typedef) {
+    if (enum_alias && !is_typedef && !enum_tag) {
       if (!alias_specifier || !enum_integer(**type)) return failure(pos, unsupported_enum_declarator);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
       return_enum_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
@@ -2573,6 +2596,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A direct pointer result can use the same complete tagless
       // referent as a parameter (N3096 §§6.7.6.1, 6.7.8/3).
       const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
+      if (enum_tag && (!direct || !in.same_type(object_type, **type)))
+        return failure(pos, unsupported_enum_declarator);
       if (return_enum_typedef) {
         if (!direct) return failure(pos, unsupported_enum_declarator);
         // N3096 §6.7.6.3/4. Check even inherited qualifiers before
@@ -2991,7 +3016,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case asm_label_after_use: return "first C function asm label must precede its first use or definition";
       case duplicate_definition: return "redefinition of C function";
       case unsupported_enum_prototype_definition:
-        return "C definitions with enum parameters or mixed integer and enum prototypes are unsupported";
+        return "C definitions with mixed integer and enum prototypes are unsupported";
       case unsupported_enum_prototype_after_use:
         return "C prototypes with an enum parameter or result are currently unsupported after a use of the function";
       case conflicting_gnu_purity: return "combining GNU const and pure on the same C function is unsupported";
@@ -3052,6 +3077,7 @@ std::string describe(const TranslationUnitFailure& failure) {
   if (const auto* problem = std::get_if<IntReturnBodyProblem>(&body.problem)) {
     using enum IntReturnBodyProblem;
     switch (*problem) {
+      case unknown_local_enum_tag: return "C local declaration requires a prior visible enum tag";
       case unknown_local_struct_tag: return "C local declaration requires a prior visible struct tag";
       case incomplete_local_struct: return "C automatic struct object requires a complete type";
       case local_struct_storage_limit: return "C automatic struct storage exceeds the 1 MiB function limit";
@@ -3167,7 +3193,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_volatile_structure_initializer: return "volatile C structure copy initialization is not supported";
       case incompatible_structure_source: return "C structure assignment requires compatible structure types";
       case unsupported_volatile_structure_copy: return "volatile C structure assignment is not supported";
-      case incomplete_subscript_element: return "C subscript requires a complete structure element type";
+      case incomplete_subscript_element: return "C subscript requires a complete object element type";
       case unsupported_scalar_member_base: return "C scalar member read requires a visible complete struct";
       case unsupported_context_member_type: return "C argument requires a supported nonvolatile pointer field";
       case context_discards_qualifiers: return "C context argument discards pointed-to qualifiers";
@@ -3176,7 +3202,7 @@ std::string describe(const TranslationUnitFailure& failure) {
                "to a nonvolatile integer";
       case unsupported_scalar_member_type:
         return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
-               "complete nonfixed enum, integer pointer or void pointer field without a bit width";
+               "complete nonfixed enum, integer pointer, void pointer or function pointer field without a bit width";
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
@@ -3188,7 +3214,7 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C indexed member access requires a fixed array of structures or supported integers, or a pointer to a supported integer";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-               "short, unsigned short, ordinary enum, integer pointer, record pointer, or C function pointer field";
+               "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
       case expected_member_assignment_operator: return "unsupported C member assignment operator for this field";
       case unsupported_member_chain:
         return "C chained member assignment currently requires distinct integer fields of one structure "
@@ -3196,7 +3222,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_member_assignment_value:
         return "C pointer member assignment requires a compatible pointer or null pointer constant";
       case unsupported_callback_assignment_value:
-        return "C callback member assignment currently requires one visible C function name";
+        return "C callback assignment requires a visible function or callback parameter";
       case incompatible_callback_assignment_value:
         return "C callback member assignment currently requires an exactly matching function type";
       default: break;
@@ -3216,7 +3242,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::invalid_update_target)
       return "C increment or decrement requires a supported modifiable integer or object pointer";
     if (*problem == IntExpressionProblem::invalid_pointer_compound)
-      return "C pointer compound assignment requires += or -= with an integer offset";
+      return "C pointer compound assignment requires += or -= with an integer offset and a complete object pointee";
     if (*problem == IntExpressionProblem::invalid_assignment_target)
       return "C assignment requires a supported modifiable integer or pointer lvalue";
     if (*problem == IntExpressionProblem::nonzero_null_pointer_cast)
@@ -3230,7 +3256,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::record_store_operator)
       return "C record pointer first assignment requires '='";
     if (*problem == IntExpressionProblem::unsupported_enum_call_result)
-      return "C enum call requires an unqualified tagless enum result compatible with int";
+      return "C enum call requires an unqualified result compatible with int and a matching destination for a tagged result";
     if (*problem == IntExpressionProblem::mixed_enum_call_prototypes)
       return "C enum call requires identical adjusted prototypes";
     if (*problem == IntExpressionProblem::expected_enum_guard_equality)

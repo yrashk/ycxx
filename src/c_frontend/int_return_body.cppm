@@ -21,6 +21,7 @@ enum class IntReturnBodyProblem {
   unsupported_local_declarator,
   duplicate_local_name,
   unknown_local_struct_tag,
+  unknown_local_enum_tag,
   incomplete_local_struct,
   local_struct_storage_limit,
   missing_local_initializer,
@@ -118,10 +119,11 @@ struct LocalStructBinding {
 };
 // An ordinary typedef has already passed block-scope lookup. A tag
 // instead uses the separate tag namespace at the written token.
-struct LookupLocalStruct {
+struct LookupLocalTypes {
   std::function_ref<std::optional<LocalStructBinding>(ast::u32, std::optional<ast::QualType>)> named;
   // A nested field carries its resolved tag identity, including unions.
   std::function_ref<std::optional<LocalStructBinding>(ast::QualType)> nested;
+  std::function_ref<std::optional<ast::QualType>(ast::u32)> enum_tag;
 };
 
 struct IntReturnBodyError {
@@ -209,7 +211,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupStructMember> lookup_member = std::nullopt,
     std::optional<LookupIntEnumerator> lookup_enumerator = std::nullopt,
     std::optional<ast::QualType> va_list_parameter = std::nullopt,
-    std::optional<LookupLocalStruct> lookup_struct = std::nullopt,
+    std::optional<LookupLocalTypes> local_types = std::nullopt,
     std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt,
     std::optional<LookupEnumCall> enum_call = std::nullopt);
 

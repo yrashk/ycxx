@@ -170,7 +170,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
-    std::optional<LookupLocalStruct> lookup_struct, std::optional<LookupEnumInteger> lookup_enum_integer,
+    std::optional<LookupLocalTypes> local_types, std::optional<LookupEnumInteger> lookup_enum_integer,
     std::optional<LookupEnumCall> enum_call) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
@@ -240,12 +240,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.7.6.3, 6.9.1. A named callback is a pointer object.
     // Its signature was checked with the prototype. Preserve the slot's cv.
     const bool callback_parameter = param.name &&
-        (returns_void || admitted_callback_integer(in, ast::without_cv(function.ret))) &&
+        (returns_void || returns_enum || admitted_callback_integer(in, ast::without_cv(function.ret))) &&
         ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type)) &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     const bool record_value = in.types.is<ast::TClass>(type) && lookup_member &&
         admitted_record_parameter(in, function, type, lookup_member->complete(type));
-    if (!record_parameter && !record_value && !callback_parameter && !admitted_scalar_object(in, type)) {
+    // N3096 §§6.7.6.3, 6.9.1. Keep the nominal type on the incoming
+    // object. The ordinary enum operand path handles value conversion.
+    const bool enum_value = in.types.is<ast::TEnum>(type) && lookup_enum_integer &&
+        sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
+        (*lookup_enum_integer)(ast::without_cv(type)).has_value();
+    if (!record_parameter && !record_value && !callback_parameter && !enum_value && !admitted_scalar_object(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }
@@ -277,14 +282,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto component = [&](ast::QualType type, u32 first, u32 last, bool adjusted) {
       if (first > last || last > region.tokens.size()) return false;
       std::optional<u32> written;
-      bool tag = false, qualified = false;
+      std::string_view tag;
+      bool qualified = false;
       unsigned stars = 0;
       for (auto i = first; i < last; ++i) {
         const auto token = region.tokens[i].kind;
         if (token == identifier) {
           if (written) return false;
           written = i;
-        } else if (token == kw_struct) tag = true;
+        } else if (token == kw_struct) tag = "struct ";
+        else if (token == kw_enum) tag = "enum ";
         else if (token == kw_const && !stars) qualified = true;
         else if (token == star) ++stars;
         else if (token == l_paren || token == kw_volatile || token == kw_restrict ||
@@ -293,7 +300,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (written) {
         if (adjusted) ++stars;
         if (qualified && !append("const ")) return false;
-        if (tag && !append("struct ")) return false;
+        if (!append(tag)) return false;
         if (!append(region.name(region.tokens[*written]))) return false;
         if (stars && !append(" ")) return false;
         while (stars) {
@@ -429,7 +436,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // resolve names before conversion to the destination type.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
   const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
-    const auto tag = lookup_struct ? lookup_struct->named(token, std::nullopt) : std::nullopt;
+    const auto tag = local_types ? local_types->named(token, std::nullopt) : std::nullopt;
     if (!tag) return std::nullopt;
     return tag->type;
   };
@@ -498,7 +505,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       while (kind(at) == kw_const || kind(at) == kw_volatile) ++at;
       return kind(at) == kw_struct || record_alias(at);
     }
-    return kind(at) == kw_struct || kind(at) == kw_typedef || kind(at) == kw_extern ||
+    return kind(at) == kw_struct || kind(at) == kw_enum || kind(at) == kw_typedef || kind(at) == kw_extern ||
            (statics && kind(at) == kw_static) ||
            kind(at) == kw_int || kind(at) == kw_long ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
@@ -989,13 +996,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (ast::cv_of(leaf) != ast::Cv::none && leaf != ast::builtin(in, ast::Builtin::int_, ast::Cv::const_))
           return failure(unsupported_local_initializer, pos);
         if (in.types.is<ast::TClass>(leaf)) {
-          if (!types.rec(type).bound || !lookup_struct || !lookup_struct->nested(leaf))
+          if (!types.rec(type).bound || !local_types || !local_types->nested(leaf))
             return failure(unsupported_local_initializer, pos);
         } else if (!types.fixed_scalar_placement(type)) {
           return failure(unsupported_local_initializer, pos);
         }
       } else if (in.types.is<ast::TClass>(type)) {
-        if (lookup_struct) child = lookup_struct->nested(type);
+        if (local_types) child = local_types->nested(type);
         if (!child) return failure(unsupported_local_initializer, pos);
       } else if (!(enumeration || admitted_scalar_object(in, type) || callback || record_pointer(in, type))) {
         return failure(unsupported_local_initializer, pos);
@@ -1146,6 +1153,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.3, 6.7.2.3, 6.7.6.1. A tag uses its own namespace.
     // Resolve the base here, then let the normal declarator qualify the
     // pointer separately and bind the automatic slot, even for an opaque tag.
+    // N3096 §§6.2.3, 6.7.2.3. Resolve the tag independently of
+    // ordinary names, then use the enum typedef declarator below.
+    if (kind(pos) == kw_enum) {
+      if (*resolved || kind(pos + 1) != identifier) return failure(unsupported_local_declarator, pos);
+      ++pos;
+      const auto enumeration = local_types ? local_types->enum_tag(begin + pos) : std::nullopt;
+      if (!enumeration) return failure(unknown_local_enum_tag, pos);
+      ++pos;
+      while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
+        specs.add(kind(pos), pos);
+        ++pos;
+      }
+      *resolved = in.qualified(*enumeration, specs.qualifiers());
+    }
     LocalStructBinding record_binding{};
     const LocalStructBinding* tagged = nullptr;
     // N3096 §6.7.8. Once an ordinary name resolves to a structure
@@ -1158,7 +1179,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (*resolved || storage != eof || scope.switch_entry || returns_record)
         return failure(unsupported_local_declarator, pos);
       if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
-      const auto found = lookup_struct ? lookup_struct->named(begin + pos, alias) : std::nullopt;
+      const auto found = local_types ? local_types->named(begin + pos, alias) : std::nullopt;
       if (!found) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
       record_binding = *found;
       tagged = &record_binding;
@@ -1430,7 +1451,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return slot < written_record_pointers.size() &&
            written_record_pointers[slot].unconditional_at > last_named_label;
   };
-  const auto build_return = [&](u32 at, u32 semicolon_at, bool outside_loop_and_switch) -> std::expected<ast::NodeId, IntReturnBodyError> {
+  const auto build_return = [&](u32 at, u32 semicolon_at, bool allow_assigned_reads) -> std::expected<ast::NodeId, IntReturnBodyError> {
     if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
     // N3096 §§6.3.2.3, 6.8.6.4. Let the ordinary pointer conversion
@@ -1474,7 +1495,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.3.1.3, 6.8.6.4. Enumerator lookup yields the integer
     // operand. Convert to the nominal result as for an enum field store.
     auto calls = call_context(true);
-    if (outside_loop_and_switch) calls.assigned_slot.emplace(assigned_slot);
+    if (allow_assigned_reads) calls.assigned_slot.emplace(assigned_slot);
+    // A returned direct call checks enum formals against the same
+    // visible prototype group as a discarded call (N3096 §6.5.2.2).
+    if (enum_call) calls.enum_call.emplace(*enum_call);
     calls.destination = function.ret;
     const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
                                               ResolveIntLocal{resolve}, &calls, ExpressionUse::returned_value);
@@ -1521,7 +1545,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
     // the nominal enum result. Check this independently of the
     // flow facts used for uninitialized record pointer stores.
-    const bool assignment_start = kind(at) == identifier && kind(at + 1) == equal;
+    const bool assignment_start = kind(at) == identifier &&
+        (kind(at + 1) == equal || kind(at + 1) == arrow || kind(at + 1) == period);
     if (site == OperationSite::statement && (call_start || assignment_start) && enum_call)
       calls.enum_call.emplace(*enum_call);
     if (store) {
@@ -1635,13 +1660,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto close = clause_end(at + 2);
     return kind(close) == r_paren && kind(close + 1) == semi && kind(close + 2) == kw_return;
   };
-  const auto condition = [&](u32 condition_at, u32 close_paren, bool returning_guard = false)
+  const auto condition = [&](u32 condition_at, u32 close_paren, bool allow_assigned_reads, bool straight_if = false)
       -> std::expected<ast::NodeId, IntReturnBodyError> {
     // N3096 §§6.8.4.1, 6.8.5. Scalar conditions use ordinary names
     // regardless of the enclosing function's return type.
     auto calls = call_context(true);
-    if (returning_guard) {
-      calls.assigned_slot.emplace(assigned_slot);
+    // N3096 §§6.3.2.1, 6.5.2.3. Field reads use the same proof
+    // as stores, independently of what the controlled statement does.
+    if (allow_assigned_reads) calls.assigned_slot.emplace(assigned_slot);
+    if (straight_if && starts_returning_arm(close_paren + 1)) {
       calls.returning_guard = true;
       if (enum_call) calls.enum_call.emplace(*enum_call);
     }
@@ -1663,6 +1690,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   struct Control {
     Selection* selection;
     bool in_loop;
+  };
+  // N3096 §§6.8.4–6. A switch can dispatch past a store. A goto into
+  // a loop can bypass it even via a later label and the back edge.
+  // Otherwise an unconditional store before the loop dominates the
+  // body and tests. Never publish a loop store as unconditional.
+  const auto allow_assigned_reads = [&](const Control* control) {
+    if (!control) return true;
+    if (control->selection || written_record_pointers.empty()) return false;
+    if (!has_goto)
+      has_goto = std::ranges::any_of(tokens, [](const auto& t) { return t.kind == kw_goto; });
+    return !*has_goto;
   };
   struct LabelPoint {
     ast::NameId name;
@@ -1717,12 +1755,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const bool local_path = !enclosing && block && !straight;
         store.emplace(&written_record_pointers, straight || local_path ? at : 0u,
                       local_path ? block->first_local : 0u);
-        // N3096 §§6.8.5–6. A store before a structured loop dominates
-        // every iteration. A jump into the loop could bypass it even at
-        // a later label via the back edge. Never publish a loop store.
-        if (enclosing && !enclosing->selection && !written_record_pointers.empty() && !has_goto)
-          has_goto = std::ranges::any_of(tokens, [](const auto& t) { return t.kind == kw_goto; });
-        if (!enclosing || (!enclosing->selection && has_goto == false))
+        if (allow_assigned_reads(enclosing))
           store->assigned.emplace(assigned_slot);
       }
       return operation_statement(at, *semicolon, OperationSite::statement, store);
@@ -1730,7 +1763,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (token == kw_return) {
       const auto semicolon = return_end(at);
       if (!semicolon) return std::unexpected(semicolon.error());
-      const auto result = build_return(at, *semicolon, !enclosing);
+      const auto result = build_return(at, *semicolon, allow_assigned_reads(enclosing));
       if (!result) return std::unexpected(result.error());
       return success(std::pair{*result, *semicolon + 1});
     }
@@ -1866,7 +1899,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(test_end) != semi) return failure(expected_for_header_semicolon, test_end);
       ast::Child truth, increment;
       if (test_at != test_end) {
-        const auto test = condition(test_at, test_end);
+        const auto test = condition(test_at, test_end, allow_assigned_reads(&loop_context));
         if (!test) return std::unexpected(test.error());
         truth = {*test, test_at - at};
       }
@@ -1905,8 +1938,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return std::unexpected(IntReturnBodyError{begin + close, IntExpressionProblem::unsupported_token});
     if (kind(close) != r_paren) return failure(looping ? expected_while_close_paren : expected_if_close_paren, close);
     // A jump into a loop below a nested guard can reach it on a back edge.
-    const bool returning_guard = straight && token == kw_if && starts_returning_arm(close + 1);
-    const auto test = condition(control + 2, close, returning_guard);
+    const auto test = condition(control + 2, close, allow_assigned_reads(looping ? &loop_context : enclosing),
+                                straight && token == kw_if);
     if (!test) return std::unexpected(test.error());
     const ast::Child truth{*test, control + 2 - at};
     if (post_test) {

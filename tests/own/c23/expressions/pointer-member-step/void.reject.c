@@ -4,6 +4,6 @@ struct Erased { void *data; };
 void bad(struct Erased *p, int n) {
     p->data += n;
 }
-//! error[ycxx]@5:8
+//! error[ycxx]@5:13
 //! error[gcc]@5:13
 //! error[clang]@5:13
