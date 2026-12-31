@@ -8635,8 +8635,10 @@ void null_pointer_member_stores() {
             rejected("ReadEntryRef", "box->memo = ((void *)0);", "memo", immutable, layout, "memo;"),
             "the null callback operand and qualified targets diagnose their respective tokens");
       check(rejected("EntryRef", "box->memo = 73;", "73", pointer_rhs, layout) &&
-            rejected("EntryRef", "box->memo += 0;", "+=", "C member assignment currently requires '='", layout),
+            rejected("EntryRef", "box->memo *= 0;", "*=", "C member assignment currently requires '='", layout),
             "an inadmissible operand or assignment operator preserves its exact site");
+      install(warm, std::string(include) + "int wipe(EntryRef box) { box->memo += 0; return 29; }\n");
+      check(warm.get<pl::Tu>({tu}).object.has_value(), "pointer arithmetic preserves the const character pointee");
       check(rejected("EntryRef", "box->memo = nullptr; box->spare = 7;", "7;", pointer_rhs, layout),
             "a bad operand in the second store refuses the complete body at that operand");
       check(rejected("EntryRef", "box->memo = ((void *)3);", "((void *)3)", pointer_rhs, layout) &&
@@ -11815,6 +11817,152 @@ void pointer_member_arguments() {
         check(before && warm.get<pl::Tu>({tu}).object == before && inspect(warm, text, layout, named, false),
               "repair restores the argument field sites, typed reads, and target object");
       }
+    }
+  }
+}
+
+// #4720. N3096 §§6.5.2.3, 6.5.6 and 6.5.16.2.
+void integer_pointer_member_steps() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/pointer-step/use.c";
+  constexpr auto header = "/pointer-step/cursor.h";
+  const std::string first = "struct Cursor { const unsigned char *source; int *target; };\n";
+  const std::string moved = "struct Cursor { int *target; const unsigned char *source; };\n";
+  const std::string include = "#include \"cursor.h\"\n";
+  const auto root = include +
+      "int advance(struct Cursor *p, int n) { p->source += n++; p->target -= n; return n; }";
+  const auto frozen = include + "void f(const struct Cursor *p, int n) { p->target -= n; }";
+  const auto wrong = include + "void f(struct Cursor *p, int *n) { p->target += n; }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& layout, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto byte = ast::builtin(in, ast::Builtin::unsigned_char, ast::Cv::const_);
+    const std::array types{ast::pointer_to(in, byte), ast::pointer_to(in, integer)};
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 3) return false;
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::ptr_member) != 2 || count(ir::Op::ptr_add) != 2 ||
+        count(ir::Op::neg) != 1 || count(ir::Op::add) != 1) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto ordinal = layout == moved ? 1u - i : i;
+      if (!cpp) {
+        if (!tree.is<ast::ExprStmt>(stmts[i].id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts[i].id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+          return false;
+        const auto step = tree.get<ast::ScalarAssign>(discard.operand.id);
+        if (step.op != (i ? ast::AssignOp::sub : ast::AssignOp::add) || step.info.type != types[i] ||
+            step.info.category != ast::ValueCategory::prvalue || step.computation != types[i] ||
+            !tree.is<ast::Member>(step.lhs.id)) return false;
+        const auto member = tree.get<ast::Member>(step.lhs.id);
+        if (!member.arrow || member.info.category != ast::ValueCategory::lvalue ||
+            member.info.type != types[i] || member.field != ordinal) return false;
+        if (!i && (!tree.is<ast::Unary>(step.rhs.id) ||
+                   tree.get<ast::Unary>(step.rhs.id).op != ast::UnaryOp::post_inc)) return false;
+        const auto name = i ? "target" : "source";
+        const auto use = root.find(name);
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+        const auto at = fn.body_offset + stmts[i].at + expr.at + discard.operand.at;
+        if (!site || site->path != header || site->offset != layout.find(name) ||
+            s.byte_offset(tu, {fn.item, at + step.lhs.at + 2}) != use ||
+            s.byte_offset(tu, {fn.item, at + step.rhs.at}) != root.find(i ? "n;" : "n++", use)) return false;
+      }
+
+      std::optional<ir::ValueId> address, old;
+      unsigned writes = 0;
+      for (auto node : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(node).op;
+        const auto inputs = graph.operands_of(node);
+        if (op == ir::Op::ptr_member) {
+          const auto path = graph.imms_of(node);
+          if (path.size() == 3 && path.back() == ir::encode({ir::Step::field, ordinal}))
+            address = graph.results_of(node).front();
+        }
+        if (!address || (op != ir::Op::load && op != ir::Op::store) || inputs[1] != *address) continue;
+        if (graph.node(node).flags & ir::bit(ir::Flag::volatile_)) return false;
+        if (op == ir::Op::load) {
+          if (old) return false;
+          old = graph.results_of(node).back();
+          if (graph.value(*old).type != ir::Ty::of(types[i])) return false;
+          continue;
+        }
+        const auto value = graph.value(inputs.back());
+        if (!old || value.param || value.type != ir::Ty::of(types[i])) return false;
+        const auto advance = ir::NodeId(value.def);
+        const auto args = graph.operands_of(advance);
+        if (graph.node(advance).op != ir::Op::ptr_add || args.size() != 2 || args.front() != *old ||
+            graph.value(args.back()).param) return false;
+        const auto delta = ir::NodeId(graph.value(args.back()).def);
+        if ((graph.node(delta).op == ir::Op::neg) != (i == 1)) return false;
+        ++writes;
+      }
+      if (writes != 1) return false;
+    }
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (!lowered.body) return false;
+    const auto& native = lowered.body->f;
+    unsigned scaled = 0;
+    for (ast::u32 n = 0; n < native.nodes.size(); ++n) {
+      if (native.nodes[n].op != l2::Op::mul) continue;
+      for (auto operand : native.operands_of(ir::NodeId(n))) {
+        const auto value = native.value(operand);
+        if (value.param || native.nodes[value.def].op != l2::Op::const_) continue;
+        const auto imms = native.imms_of(ir::NodeId(value.def));
+        if (!imms.empty() && imms.front() == 4) ++scaled;
+      }
+    }
+    return scaled == 1;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, std::string_view error = {}) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (error.empty()) check(object(*s) && inspect(*s, layout, false), layout);
+          else check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                     front.messages.front().offset == text.find(error), text);
+        }
+        check(object(warm) == object(cold), "pointer member updates agree cold and resident");
+      };
+      verify(root, first);
+      const auto before = object(warm);
+      verify(root, moved);
+      check(before && before != object(warm), "reordering the header moves both pointer stores");
+      verify(frozen, first, "target");
+      verify(wrong, first, "+=");
+      verify(root, "struct Cursor { const unsigned char *const source; int *target; };", "source");
+      verify(root, "struct Cursor { const unsigned char *volatile source; int *target; };", "source");
+      if (mode == ast::Compatibility::spec)
+        verify(root, "struct Cursor { void *source; int *target; };", "source");
+      verify(root, first);
+      check(before && object(warm) == before, "repair restores both pointer updates and their strides");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), first);
+      cpp.set_source(tu, "/pointer-step/use.cpp", root, "use.o", {}, config);
+      check(object(cpp) && inspect(cpp, first, true), "C++ uses the same byte and int pointer strides");
     }
   }
 }
@@ -16364,6 +16512,7 @@ int main(int argc, char** argv) {
     automatic_callback_dispatch();
     callback_member_calls();
     pointer_member_arguments();
+    integer_pointer_member_steps();
     integer_pointer_field_arguments();
     record_size_call_arguments();
     callback_pointer_results();

@@ -1575,6 +1575,13 @@ private:
     return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
   }
 
+  // N3096 §§6.5.6, 6.5.16.2. A pointer field has the same
+  // scaled displacement as a local. Keep the pointed-to cv intact.
+  bool pointer_field_step(ast::QualType type, u32 begin, Tk op) const {
+    return discarded_root_ == begin && (op == Tk::plusequal || op == Tk::minusequal) &&
+           ast::is_pointer(in_, type);
+  }
+
   enum class FieldUse { store, link, link_value, callback, comparison, scalar, pointer_argument, update,
                         indexed_member, indexed_read, indirect_store };
 
@@ -1703,14 +1710,18 @@ private:
       if (!record_pointer(in_, type) || sema::Types::is_volatile(type))
         return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_assignment_member_type);
     } else {
-      if (kind() != Tk::equal && builtin != ast::Builtin::int_ && !short_field_addition(type, begin, kind()))
+      const bool displacement = pointer_field_step(type, begin, kind());
+      if (kind() != Tk::equal && builtin != ast::Builtin::int_ && !displacement &&
+          !short_field_addition(type, begin, kind()))
         return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
+      if (displacement && !admitted_integer_object(in_, ast::pointee_of(in_, type)))
+        return reject(unsupported_assignment_member_type);
       const bool character_pointer = ast::is_pointer(in_, type) &&
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
           !sema::Types::is_volatile(ast::pointee_of(in_, type));
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer_store && !character_pointer &&
+          (!integer_store && !displacement && !character_pointer &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
@@ -2636,7 +2647,8 @@ private:
       // Its usual arithmetic conversions and store also apply to members.
       const bool field_compound = op != A::assign &&
           (type == ast::builtin(in_, ast::Builtin::int_) ||
-           (member && ast::cv_of(type) == ast::Cv::none && short_field_addition(type, start, kind())));
+           (member && ast::cv_of(type) == ast::Cv::none &&
+            (short_field_addition(type, start, kind()) || pointer_field_step(type, start, kind()))));
       if ((value->member_declaration && !field_store && !field_compound) ||
           (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
