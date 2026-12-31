@@ -309,6 +309,13 @@ struct LiteralStorage {
   std::vector<ast::QualType> slots{};
 };
 
+// An already checked static initializer owns this occurrence. Its
+// expression is an lvalue, with no automatic slot or runtime store.
+struct StaticLiteral {
+  ast::u32 begin, end;
+  ast::DeclRef object;
+};
+
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.
   std::optional<LookupReturnFunction> lookup = std::nullopt;
@@ -333,11 +340,12 @@ struct IntCallContext {
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;
   std::optional<LookupEnumCall> enum_call = std::nullopt;
-  // Root-block expressions draft private object slots after locals. Publish
+  // Compound statements draft private object slots after locals. Publish
   // them only after a complete statement succeeds, never during lookup.
   LiteralStorage* pending_literals = nullptr;
   // Local enumerators can themselves hide a file-scope ordinary name.
   std::optional<LookupIntEnumerator> block_enumerator = std::nullopt;
+  const StaticLiteral* static_literal = nullptr;
 };
 
 // A single pointer layer with a nominal, possibly qualified enum referent.

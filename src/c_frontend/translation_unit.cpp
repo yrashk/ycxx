@@ -493,13 +493,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §§6.2.1/7, 6.5.3.4, 6.6, 6.7.10/12. Scalars and array
   // elements see the completed declarator, including its type in sizeof.
   // Only the list context needs element-specific syntax diagnostics.
-  const auto file_scalar = [&](ast::QualType type, ScalarInitializerRange range, bool element)
+  const auto file_scalar = [&](ast::QualType type, ScalarInitializerRange range, bool element,
+                               const StaticLiteral* literal = nullptr)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     if (range.empty_braces()) return static_scalar_zero(in, target, type);
     auto first = range.begin;
     const auto end = range.end;
     if (end - first > ast::max_node_index / 8) return failure(first, unsupported_object_initializer);
     auto scope = file_scope;
+    scope.static_literal = literal;
     if (callback_object(type)) {
       // N3096 §§6.3.2.1/4, 6.5.3.2, 6.6. For a single function
       // designator, &f and decay of f denote the same address. Check
@@ -3545,9 +3547,39 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!range) return failure(range.error(), unsupported_object_initializer);
           pos = range->next;
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
-          const auto value = file_scalar(canonical, *range, false);
+          // N3096 §§6.2.4, 6.5.2.5, 6.6. Each expanded occurrence
+          // denotes an unnamed object. Check its own initializer before
+          // converting the address with the ordinary pointer rules.
+          const auto first = range->begin;
+          std::optional<FileScopeIntObject> backing;
+          std::optional<StaticLiteral> literal;
+          if (ast::is_pointer(in, canonical) && range->end - first >= 6 &&
+              kind(first) == amp && kind(first + 1) == l_paren && kind(first + 2) == kw_int &&
+              kind(first + 3) == r_paren && kind(first + 4) == l_brace) {
+            const auto inner = scalar_initializer_range(tokens, first + 4);
+            if (!inner) return failure(inner.error(), unsupported_object_initializer);
+            if (inner->next != range->end) return failure(inner->next, unsupported_object_initializer);
+            const auto type = ast::builtin(in, ast::Builtin::int_);
+            const auto initial = file_scalar(type, *inner, false);
+            if (!initial) return std::unexpected(initial.error());
+            if (!charge_image(type)) return failure(first + 1, unsupported_object_initializer);
+            // One direct address per declarator. Value and source offset
+            // edits must not change identity. Never enter ordinary lookup.
+            const auto domain = ast::mix(ast::seed("ycxx.c23.file_literal"), owner);
+            const auto key = ast::mix(ast::mix(domain, in.names.fp(name)), 0u);
+            const auto id = register_entity({.kind = sema::EntityKind::variable, .name = in.names.intern(""),
+                .type = type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none,
+                .head = ast::mix(key, in.types.fp(type))});
+            const auto symbol = in.names.intern(std::format("__ycxx.compound.{}.0", in.names.spelling(name)));
+            backing.emplace(FileScopeIntObject{symbol, id, ast::Linkage::none, type, first + 1, std::nullopt,
+                                               FileScopeIntInitializer{first + 1, *initial}});
+            literal.emplace(StaticLiteral{first + 1, range->end, {{type, ast::ValueCategory::lvalue, 0}, id}});
+          }
+          const auto value = file_scalar(canonical, *range, false, literal ? &*literal : nullptr);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
+          // Appending may invalidate declared. Finish using it first.
+          if (backing) result.objects.push_back(std::move(*backing));
         }
       } else if (storage != ast::Storage::extern_) {
         if (!declared.first_tentative) declared.first_tentative = name_token;

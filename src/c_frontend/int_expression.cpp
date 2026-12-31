@@ -1595,7 +1595,14 @@ private:
   Expression compound_literal(u32& depth, u32 brace, bool copy_source = false) {
     using enum IntExpressionProblem;
     const auto begin = pos_;
-    if (!pending_literals_ || constant_ || unevaluated_) return failure(unsupported_compound_literal_context);
+    if (constant_ || unevaluated_) return failure(unsupported_compound_literal_context);
+    if (const auto* literal = calls_ ? calls_->static_literal : nullptr;
+        literal && literal->begin == begin && literal->end == end_) {
+      pos_ = literal->end;
+      const auto& object = literal->object;
+      return IntExpression{builder_.add(object, pos_ - begin), object.info.type, object.info.category};
+    }
+    if (!pending_literals_) return failure(unsupported_compound_literal_context);
     const auto type_at = begin + 1;
     switch (region_.tokens[type_at].kind) {
       case Tk::kw_void:

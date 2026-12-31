@@ -766,6 +766,11 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     return publish_aliases_before(end);
   };
   std::vector<std::pair<std::uint32_t, Variable>> object_definitions;
+  // A raw external asm label may use punctuation unavailable to a
+  // C identifier. Keep generated private names distinct on both ABIs.
+  std::set<std::string> reserved_labels;
+  for (const auto& fn : analyzed->functions)
+    if (fn.written_asm_label) reserved_labels.emplace(in.names.spelling(fn.written_asm_label->spelling));
   const auto publish_int_object = [&](const c23::FileScopeIntObject& object) {
     if (!publish_types_before(object.first_token)) return false;
     // An explicit initializer overrides end-of-TU zero initialization.
@@ -784,8 +789,17 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     // both its declaration and the defining storage.
     const auto type = in.canonical(object.type);
     out.declared.emplace_back(entity, *first);
-    out.unit.entities.push_back({.id = entity, .name = std::string(spelling), .type = type,
-                                 .lang = ast::LangLinkage::c, .linkage = object.linkage, .at = *first});
+    // An unnamed file-scope literal has no language linkage. Only its
+    // backing storage needs a private native symbol.
+    const bool unnamed = object.linkage == ast::Linkage::none;
+    std::string symbol(spelling);
+    if (unnamed) {
+      while (reserved_labels.contains(symbol) || reserved_labels.contains("_" + symbol))
+        symbol += '.';
+    }
+    out.unit.entities.push_back({.id = entity, .name = std::move(symbol), .type = type,
+                                 .lang = ast::LangLinkage::c,
+                                 .linkage = unnamed ? ast::Linkage::internal : object.linkage, .at = *first});
     if (definition_token) {
       const auto definition = anchor(*definition_token);
       if (!definition) return false;
