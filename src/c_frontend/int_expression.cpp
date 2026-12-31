@@ -1381,8 +1381,13 @@ private:
                   (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind != Tk::arrow);
               // N3096 §§6.3.2.1, 6.5.2.1. The subscript reads the
               // pointer, then follows the ordinary element designation path.
-              const bool indexed_statement = indexed && calls_->record_store.has_value();
-              const bool assigned_read = (guard_read || assigned_argument_ == pos_ || indexed_statement) &&
+              // N3096 §6.5.2.3. An arrow receiver needs the same
+              // dominating assignment as a subscript base. Retain the
+              // statement context and the enclosing jump checks.
+              const bool arrow = record_operand_site_ == pos_ && pos_ + 1 < end_ &&
+                                 region_.tokens[pos_ + 1].kind == Tk::arrow;
+              const bool receiver = (indexed || arrow) && calls_->record_store.has_value();
+              const bool assigned_read = (guard_read || assigned_argument_ == pos_ || receiver) &&
                                          calls_->assigned_slot &&
                                          (*calls_->assigned_slot)(*slot);
               if (use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
@@ -1710,7 +1715,10 @@ private:
     const bool integer = member->enum_integer || admitted_integer_value(in_, ast::without_cv(type));
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
     // designator without loading its value or choosing a union arm.
-    const bool payload = kind() == Tk::period && in_.types.is<ast::TClass>(type) &&
+    // N3096 §6.5.3.2. Taking an embedded object's address likewise
+    // preserves its qualified field designator through the unary operator.
+    const bool payload = (kind() == Tk::period || address_name_ == begin) &&
+                         in_.types.is<ast::TClass>(type) &&
                          (use == FieldUse::scalar || use == FieldUse::link_value || use == FieldUse::store || guard);
     const bool scalar = (use == FieldUse::scalar && !payload) ||
                         (guard && integer && kind() != Tk::l_paren);
@@ -1723,6 +1731,10 @@ private:
     if (use == FieldUse::indirect_store) {
       if (kind() != Tk::equal || member->field.bit_width || !integer_pointer_field(type))
         return reject(unsupported_indirect_store_member);
+    } else if (use == FieldUse::indexed_member && integer_pointer_field(type)) {
+      // N3096 §§6.5.2.1, 6.5.16. Check modifiability on the pointed-to
+      // element, independently of top-level const on the pointer field.
+      if (member->field.bit_width) return reject(unsupported_indexed_member);
     } else if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
@@ -1843,7 +1855,8 @@ private:
     const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar || use == FieldUse::comparison;
     auto value = primary(depth, read ? PrimaryUse::field_receiver : PrimaryUse::ordinary);
     record_operand_site_ = saved;
-    if (!value && use == FieldUse::link_value) return value;
+    if (!value && (use == FieldUse::link_value ||
+                   (receiver_offset == 1 && region_.tokens[begin + 1].kind == Tk::amp))) return value;
     if (!value) return failure_at(begin, member_base_problem(use));
     return field_suffix(value, begin, depth, use);
   }
@@ -1917,7 +1930,7 @@ private:
         if (compound(1)) return field_path(depth, FieldUse::store);
         // N3096 §§6.5.2.1, 6.5.2.3. Feed the decayed member into
         // the same subscript as a named array or pointer.
-        if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square && !prefix_update) {
+        if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square) {
           indexed_member = context == PostfixUse::copy_source || discarded_root_ == begin
               ? FieldUse::indexed_member : FieldUse::indexed_read;
         } else if (updating(begin + 1)) {
@@ -1934,9 +1947,15 @@ private:
         // either a pointer read or an address. Let the ordinary
         // primary expression preserve that distinction and the sites.
         const u32 name = next == Tk::amp ? 2 : 1;
-        if (tokens.size() >= name + 5 && tokens[name].kind == Tk::identifier &&
-            tokens[name + 1].kind == Tk::r_paren && tokens[name + 2].kind == Tk::arrow &&
-            sema::assignment_operator(tokens[name + 4].kind))
+        // The grouped address can designate a member of the named
+        // object. Keep the receiver and field offsets in the normal path.
+        const bool embedded = next == Tk::amp && tokens.size() >= name + 3 &&
+            (tokens[name + 1].kind == Tk::arrow || tokens[name + 1].kind == Tk::period) &&
+            tokens[name + 2].kind == Tk::identifier;
+        const auto close = name + (embedded ? 3 : 1);
+        if (tokens.size() >= close + 4 && tokens[name].kind == Tk::identifier &&
+            tokens[close].kind == Tk::r_paren && tokens[close + 1].kind == Tk::arrow &&
+            sema::assignment_operator(tokens[close + 3].kind))
           return field_path(depth, FieldUse::store, 1);
       } else if (tokens.size() >= 5 && kind() == Tk::l_paren && next == Tk::star &&
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
@@ -1949,7 +1968,9 @@ private:
     const bool member_read = indexed_member == FieldUse::indexed_read;
     auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
-    if (member_read && left) {
+    // N3096 §§6.3.2.1, 6.5.2.1. A buffer field already has
+    // pointer type. The subscript reads it once via pointer_binary.
+    if (member_read && left && !integer_pointer_field(left->type)) {
       sema::Types types(in_, target_);
       if (!left->array_type || (!record_pointer(in_, left->type) &&
                                 !admitted_integer_object(in_, types.innermost_array_element(*left->array_type))))
@@ -1991,6 +2012,12 @@ private:
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
       const auto address = pointer_binary(*left, *right, ast::BinaryOp::add, begin, right_at);
       left = dereference(address, begin, 0);
+      // N3096 §§6.5.2.4, 6.5.3.1. Both updates consume the same
+      // element lvalue. Never reparse the index or update a decayed row.
+      if (indexed_member && !record && !left->array_type) {
+        if (step(kind())) continue;
+        if (prefix_update) return left;
+      }
       // N3096 §§6.3.2.1, 6.5.2.1. Preserve the row stride through
       // array decay. Only the final integer undergoes lvalue conversion.
       if (member_read) {
@@ -2031,7 +2058,7 @@ private:
           if (kind() == Tk::l_square) continue;
           return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
         }
-        if (discarded_root_ == begin && (kind() == Tk::equal || kind() == Tk::plusequal)) return left;
+        if (discarded_root_ == begin && sema::assignment_operator(kind())) return left;
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
       if (record) {
