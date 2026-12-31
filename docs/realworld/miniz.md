@@ -79,7 +79,10 @@ when the engine checks unchanged dependencies, or a reused Build on a hit.
 Each request is immediately repeated. All 18 `provider-reuse` rows require
 a reused Build. Both stages require zero execution and identical output
 bytes. For repeats and provider replays, both `executed` and `cutoff` in
-the trace summary must be zero. A [cutoff](../TRACE.md#the-summary)
+the trace summary must be zero. The driver counts every event by outcome
+and checks the total and all ten outcome counts against the JSON summary.
+This catches a reused root with an executed dependency even if the summary
+claims zero executions. A [cutoff](../TRACE.md#the-summary)
 means the cell ran and produced an unchanged result. Unavailable pairs,
 edits, repeats, replays and restorations count as failures.
 

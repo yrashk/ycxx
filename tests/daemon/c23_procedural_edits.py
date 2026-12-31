@@ -42,15 +42,35 @@ def execute(output, expected, stage):
     return stage['sha256']
 
 
+# docs/TRACE.md. The JSON writer emits every outcome, including zeros.
+OUTCOMES = ('executed', 'cutoff', 'verified', 'reused', 'durable', 'input',
+            'recomputed', 'waited', 'failed', 'stopped')
+
+
 def trace(records, rc, stage, workers=None):
     require(all(isinstance(r, dict) and 'error' not in r for r in records), 'invalid trace record')
     end, = [r for r in records if 'exit_status' in r]
     summary, = [r['summary'] for r in records if 'summary' in r]
+    require(isinstance(summary, dict), 'invalid engine trace summary')
     root, = [r for r in records if r.get('kind') == 'Build' and r['parent'] == 0]
+    # A reused root alone cannot rule out an executed dependency. Count
+    # the events independently before trusting an edit or reuse result.
+    counts = dict.fromkeys(OUTCOMES, 0)
+    for event in records:
+        if 'id' not in event:
+            require('outcome' not in event, 'engine trace outcome without event id')
+            continue
+        require(type(event['id']) is int, 'invalid engine trace event id')
+        outcome = event.get('outcome')
+        require(outcome in OUTCOMES, 'unknown engine trace outcome')
+        counts[outcome] += 1
+    counts['events'] = sum(counts.values())
+    require('id' in root and end['exit_status'] == rc, 'inconsistent engine trace')
+    for key, count in counts.items():
+        require(type(summary.get(key)) is int and summary[key] == count,
+                f'inconsistent engine trace count for {key}')
     stage.update(compile=end['exit_status'], root=root['outcome'], diagnostic=end['diagnostics'],
                  executed=summary['executed'], reused=summary['reused'], events=summary['events'])
-    require(end['exit_status'] == rc and summary['events'] == sum('id' in r for r in records),
-            'inconsistent engine trace')
     require('ignoring YCXX_THREADS' not in end['diagnostics'], 'worker count was not honored')
     if workers is not None:
         # In docs/TRACE.md, -1 is the requesting thread, outside the pool.
@@ -58,6 +78,7 @@ def trace(records, rc, stage, workers=None):
         stage['workers'] = sorted(ids)
         require(summary['executed'] > 0 and ids and all(-1 <= i < workers for i in ids),
                 'cold trace has no execution or an out-of-range worker')
+    return summary
 
 
 def watch(world, args, output, header, contents, reference, stages):
