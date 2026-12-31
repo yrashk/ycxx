@@ -11832,6 +11832,82 @@ void file_scope_enum_typedefs(const ast::Target& target) {
         "typedef enum { jammed = -2, ready = 1 } Status;\n"
         "typedef Status View;\n"
         "typedef enum { queued, running = 4 } Mode;\n";
+    // #4511. N3096 §§6.2.7, 6.7.2.2/12, 6.7.6.3/14. Each expected
+    // string gives the visible type after each successful declaration.
+    // A shorter string ends just before the first conflict. The prior
+    // index names the declaration that actually conflicts, even if the
+    // first declaration used the compatible integer.
+    const bool clang = mode == ast::Compatibility::clang;
+    struct Redeclarations {
+      std::string_view written, spec, clang;
+      unsigned prior = 0;
+    };
+    constexpr std::array orders{
+        Redeclarations{"AI", "AA", "AI"}, Redeclarations{"IA", "IA", "II"},
+        Redeclarations{"ABI", "A", "A"}, Redeclarations{"BAI", "B", "B"},
+        Redeclarations{"AIB", "AA", "AII"}, Redeclarations{"BIA", "BB", "BII"},
+        Redeclarations{"IAB", "IA", "III", 1}, Redeclarations{"IBA", "IB", "III", 1},
+        Redeclarations{"AU", "A", "A"}, Redeclarations{"UA", "U", "U"},
+    };
+    for (const auto& order : orders) {
+      const auto expected = clang ? order.clang : order.spec;
+      for (const bool result_slot : {true, false}) {
+        std::string text = "typedef enum { a0 = -2, a1 = 1 } A; typedef enum { b0 = -2, b1 = 1 } B;\n";
+        std::array<std::size_t, 3> names{}, uses{};
+        for (std::size_t i = 0; i < order.written.size(); ++i) {
+          const auto code = order.written[i];
+          const auto spelling = code == 'I' ? "int" : code == 'U' ? "unsigned int" : code == 'A' ? "A" : "B";
+          const auto start = text.size();
+          text += result_slot ? std::format("{} probe(void);\n", spelling) : std::format("int probe({});\n", spelling);
+          names[i] = text.find("probe", start);
+          uses[i] = result_slot ? start : text.find('(', start) + 1;
+        }
+        const auto words = pp::preprocess(session, text, path);
+        const auto parsed = analyze(words.region);
+        if (expected.size() < order.written.size()) {
+          const auto* error = parsed ? nullptr : std::get_if<c23::FunctionDeclarationError>(&parsed.error().failure);
+          check(words.diags.empty() && error && error->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+                words.region.site(parsed.error().at.offset).offset == names[expected.size()] &&
+                parsed.error().previous && words.region.site(parsed.error().previous->offset).offset == names[order.prior],
+                text);
+          continue;
+        }
+        const auto inspect = [&] {
+          if (!words.diags.empty() || !parsed || parsed->functions.size() != expected.size() ||
+              parsed->standalone_aliases.size() != 2 || parsed->enums.size() != 2) return false;
+          const auto integer = ast::builtin(in, ast::Builtin::int_);
+          const auto signature = [&](char code) {
+            const auto type = code == 'I' ? integer : parsed->enums[code == 'A' ? 0 : 1].type;
+            if (result_slot) return ast::function_type(in, type, {}, {.linkage = ast::LangLinkage::c});
+            return ast::function_type(in, integer, std::array{type}, {.linkage = ast::LangLinkage::c});
+          };
+          const auto& first = parsed->functions.front();
+          for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto& fn = parsed->functions[i];
+            const auto& group = fn.group;
+            const auto code = order.written[i];
+            if (fn.declaration.type != signature(code) || group.visible.type != signature(expected[i]) ||
+                group.first != first.group.first || group.identity != first.group.identity ||
+                fn.declaration.entity != first.declaration.entity ||
+                words.region.site(group.visible.at.offset).offset != names[i] ||
+                fn.written_parameters.size() != (result_slot ? 0u : 1u)) return false;
+            if (i && (!group.first_distinct || group.first_distinct->type != signature(order.written[1]) ||
+                      words.region.site(group.first_distinct->at.offset).offset != names[1])) return false;
+            const auto& use = result_slot ? fn.return_enum_typedef : fn.written_parameters.front().enum_typedef;
+            const auto written = result_slot ? fn.written_return_type : fn.written_parameters.front().object_type;
+            if (code == 'I') {
+              if (use || written != integer) return false;
+            } else {
+              const auto& alias = parsed->standalone_aliases[code == 'A' ? 0 : 1];
+              if (!use || written != alias.type || use->declaration_token != alias.first_token ||
+                  words.region.site(use->use_token).offset != uses[i]) return false;
+            }
+          }
+          return true;
+        };
+        check(inspect(), text);
+      }
+    }
     // #3870. N3096 §§6.2.7/1–4, 6.7.2.2/12 and 6.7.6.3/14.
     // Each declaration refines a different component of the signature.
     const auto grouped = aliases +
@@ -11855,8 +11931,8 @@ void file_scope_enum_typedefs(const ast::Target& target) {
         if (fn.definition || fn.declaration.entity != functions.front().declaration.entity ||
             group.identity != functions.front().group.identity || group.first.at != functions.front().group.first.at ||
             written.linkage != ast::LangLinkage::c || visible.linkage != ast::LangLinkage::c ||
-            visible.ret != (i == 0 ? integer : status) || parameters.size() != 1 ||
-            parameters[0] != (i < 2 ? positive : mode_type) ||
+            visible.ret != (clang || i == 0 ? integer : status) || parameters.size() != 1 ||
+            parameters[0] != (clang || i < 2 ? positive : mode_type) ||
             written.ret != (i % 2 ? status : integer)) return false;
         if (i == 0) {
           if (group.first_enum_component) return false;

@@ -607,7 +607,11 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
     return params.size() == 1 && in.types.is<ast::TEnum>(params.front()) &&
            ast::cv_of(params.front()) == ast::Cv::none;
   };
-  check(before && after && before->id == after->id && before->type != after->type && nominal(*after) &&
+  // #4511. N3096 §§6.2.7, 6.7.6.3. The written declaration and
+  // navigation survive even when the compatible integer stays visible.
+  const bool integer = mode == ast::Compatibility::clang;
+  check(before && after && before->id == after->id && (before->type == after->type) == integer &&
+        nominal(*after) != integer &&
         reference && reference->path == header && reference->offset == original_header.find("Reading") &&
         trace.contains(std::format("C enum prototype inspect at {}:2:{}", file, scalar_col)) &&
         trace.contains(std::format("C enum prototype inspect at {}:3:{}", file, enum_col)) &&
@@ -615,7 +619,7 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
                                    result ? "result enum" : "enum", file, enum_decl.find("Reading") + 1, header)) &&
         trace.contains("compatible with unsigned int") && object && object->symbols.empty() &&
         resident.get<pl::Tu>({tu}).object == object,
-        "an enum refines the visible signature and adds a typedef reference without replacing the scalar entity");
+        "an enum adds a typedef reference without replacing the scalar entity");
 
   update_header(changed_header);
   const auto& failed = resident.get<pl::TuFront>(tu);
@@ -641,13 +645,21 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
   // compatible with one another. A note must identify an actual conflict.
   update_source(include + enum_decl + scalar_decl);
   const auto reversed = function();
-  check(reversed && after && nominal(*reversed) && reversed->type == after->type &&
+  check(reversed && after && nominal(*reversed) != integer && reversed->type == after->type &&
         resident.get<pl::Tu>({tu}).object == object,
-        "the composite retains the enum in either declaration order");
+        "the visible composite is independent of declaration order");
   update_header(original_header + "typedef enum { idle, busy } Other;\n");
   for (const bool scalar_first : {false, true}) {
     const auto declarations = scalar_first ? scalar_decl + enum_decl : enum_decl + scalar_decl;
-    update_source(include + declarations + other_decl);
+    const auto bridge = include + declarations + other_decl;
+    update_source(bridge);
+    if (integer) {
+      const auto accepted = function();
+      check(accepted && before && accepted->type == before->type &&
+            resident.get<pl::Tu>({tu}).object == object, "Clang keeps the compatible integer across the bridge");
+      config.compatibility = ast::Compatibility::spec;
+      update_source(bridge);
+    }
     const auto& bad = resident.get<pl::TuFront>(tu);
     check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().source &&
           bad.messages.front().source->first.line == 4 &&
@@ -656,6 +668,12 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
           bad.messages.front().notes.front().source->first.line == (scalar_first ? 3u : 2u) &&
           bad.messages.front().notes.front().source->first.column == enum_col && !resident.get<pl::Tu>({tu}).object,
           "the enum declaration is the incompatible predecessor, even with an intervening integer");
+    config.compatibility = ast::Compatibility::clang;
+    update_source(bridge);
+    const auto restored_bridge = function();
+    check(restored_bridge && before && restored_bridge->type == before->type &&
+          resident.get<pl::Tu>({tu}).object == object, "restoring Clang mode recovers the integer composite");
+    config.compatibility = mode;
   }
 }
 

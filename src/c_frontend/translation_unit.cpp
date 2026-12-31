@@ -359,7 +359,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     while (kind(cursor) == kw___extension__) ++cursor;
   };
   const auto declarator_end = [&](u32 token) { return kind(token) == semi || kind(token) == comma; };
-  FileScopeFunctions functions(in, owner);
+  FileScopeFunctions functions(in, owner, compatibility);
   std::unordered_map<ast::NameId, TypedefBinding> typedefs;
   const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
   const auto declared_typedef = [&](u32 token) -> std::optional<ast::QualType> {
