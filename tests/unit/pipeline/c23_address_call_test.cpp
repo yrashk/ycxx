@@ -13544,6 +13544,101 @@ void assigned_buffer_null_tests() {
   reject(first + "int f(struct Buffer *p) { if (" + assignment + " != 2) return 1; return 0; }", "2)");
 }
 
+// #4787. N3096 §§6.5.2.2, 6.5.9 and 6.8.4–5. Only the
+// unsuccessful edge runs cleanup. The loop repeats its provider test.
+void fallthrough_enum_conditions() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string api = "typedef enum { Stop, Go } Action;\n"
+      "Status step(Action); Status poll(int); void cleanup(void *);\n";
+  const auto first = "typedef enum { Failed = -1, Good = 0 } Status;\n" + api;
+  const auto moved = "\ntypedef enum { Failed = -1, Good = 17 } Status;\n" + api;
+  const auto root = std::string(field_include) +
+      "int run(Action mode, void *ctx) { if (step(mode) != Good) { cleanup(ctx); } return 0; }\n"
+      "int loop(int n) { while (poll(n) == Good) { n = 0; } return n; }\n";
+  field_edits(root, first, moved,
+      {{first + "Status poll(Status);\n", "poll"},
+       {"typedef enum { Failed = -1, Other = 0 } Status;\n" + api, "Good"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto cleanup = std::ranges::find(unit.entities, std::string_view("cleanup"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 2 || cleanup == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const std::string_view name = i ? "poll" : "step";
+      const auto provider = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (provider == unit.entities.end() || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto nominal = in.canonical(in.types.get<ast::TFunction>(in.canonical(provider->type)).ret);
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (!in.types.is<ast::TEnum>(nominal) || body.size() != 2 || !tree.is<ast::Return>(body.back().id) ||
+          (i ? !tree.is<ast::While>(body.front().id) : !tree.is<ast::If>(body.front().id))) return false;
+      auto test = i ? tree.get<ast::While>(body.front().id).condition : tree.get<ast::If>(body.front().id).condition;
+      for (auto kind : {ast::ConversionKind::boolean, ast::ConversionKind::integral}) {
+        if (!tree.is<ast::ImplicitConversion>(test.id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(test.id);
+        if (cast.conversion != kind) return false;
+        test = cast.operand;
+      }
+      if (!tree.is<ast::Binary>(test.id)) return false;
+      const auto cmp = tree.get<ast::Binary>(test.id);
+      if (cmp.op != (i ? ast::BinaryOp::eq : ast::BinaryOp::ne) || !tree.is<ast::ImplicitConversion>(cmp.lhs.id) ||
+          !tree.is<ast::Literal>(cmp.rhs.id) ||
+          ast::int_bits(in, tree.get<ast::Literal>(cmp.rhs.id).value) != ast::Bits128{layout == first ? 0u : 17u, 0})
+        return false;
+      const auto promote = tree.get<ast::ImplicitConversion>(cmp.lhs.id);
+      if (promote.conversion != ast::ConversionKind::integral || !tree.is<ast::Call>(promote.operand.id)) return false;
+      const auto call = tree.get<ast::Call>(promote.operand.id);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find(name))});
+      if (call.function != provider->id || in.canonical(call.info.type) != nominal ||
+          !site || site->path != field_header || site->offset != layout.find(name)) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      auto head = ir::BlockId{0};
+      if (i) {
+        const auto begin = g.succs_of(g.terminator(head));
+        if (begin.size() != 1) return false;
+        head = begin.front().target;
+      }
+      const auto branch = g.terminator(head);
+      const auto edges = g.succs_of(branch);
+      if (g.node(branch).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target ||
+          std::ranges::count(g.nodes, ir::Op::call, &ir::Node::op) != 2 - i) return false;
+      const auto invokes = [&](ir::BlockId block, ast::EntityId id) {
+        for (auto node : g.nodes_of(block))
+          if (g.node(node).op == ir::Op::call && g.imms_of(node).front() == std::to_underlying(id)) return true;
+        return false;
+      };
+      if (!invokes(head, provider->id)) return false;
+      if (!i) {
+        if (!invokes(edges[0].target, cleanup->id)) return false;
+      } else {
+        const auto back = g.succs_of(g.terminator(edges[0].target));
+        if (back.size() != 1 || back.front().target != head) return false;
+      }
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject(first + "int f(int Good) { if (poll(1) == Good) Good = 0; return 1; }", "Good)");
+  reject(first + "int f(int poll) { while (poll(1) != Good) poll = 0; return 1; }", "poll(");
+  const auto cells = first + "struct Cell { int key; }; struct Cell *pick(int); Status check(struct Cell *);\n";
+  const std::string use = "if (check(q) != Good) n = 0; return n; }";
+  const auto start = cells + "int f(int n) { struct Cell *q; ";
+  const auto valid = start + "q = pick(n); " + use;
+  source(s, field_file, valid);
+  check(s.get<pl::Tu>({tu}).object.has_value(), valid);
+  reject(start + "if (n) { q = pick(n); } " + use, "q)");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21963,6 +22058,7 @@ int main(int argc, char** argv) {
     assigned_record_cleanup();
     void_parameter_record_initializers();
     assigned_buffer_null_tests();
+    fallthrough_enum_conditions();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

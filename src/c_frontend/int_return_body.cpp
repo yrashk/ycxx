@@ -1738,10 +1738,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.3.2.1, 6.5.2.3. Field reads use the same proof
     // as stores, independently of what the controlled statement does.
     if (allow_assigned_reads) calls.assigned_slot.emplace(assigned_slot);
-    if (straight_if && starts_returning_arm(close_paren + 1)) {
-      calls.returning_guard = true;
-      if (enum_call) calls.enum_call.emplace(*enum_call);
-    }
+    // N3096 §§6.5.2.2, 6.5.9, 6.8.4–5. Prototype visibility does
+    // not depend on whether control can leave the selected arm.
+    if (enum_call) calls.enum_call.emplace(*enum_call);
+    calls.returning_guard = straight_if && starts_returning_arm(close_paren + 1);
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve}, &calls, ExpressionUse::scalar_condition);
     if (!test) return std::unexpected(expression_error(test.error()));
