@@ -20,6 +20,7 @@ std::expected<std::vector<std::uint8_t>, std::string> write_object(const object&
 // and for objects in COMDAT payloads.
 // Retained sections and symbols keep file order. Preserve COMDAT signatures and member sections.
 // A supported GNU property note contributes its x86 FEATURE_1_AND mask to the object.
+// AArch64 build attributes without feature assertions can be consumed for final links.
 std::expected<object, std::string> read_object(std::span<const std::uint8_t> file, std::string name);
 
 }  // namespace ycxx::obj::elf
@@ -34,12 +35,14 @@ constexpr std::uint64_t symbol_size = 24, rela_size = 24;
 constexpr std::uint32_t sht_progbits = 1, sht_symtab = 2, sht_strtab = 3, sht_rela = 4, sht_nobits = 8;
 constexpr std::uint32_t sht_note = 7, sht_init_array = 14, sht_group = 17, grp_comdat = 1;
 constexpr std::uint32_t sht_x86_64_unwind = 0x70000001;
+constexpr std::uint32_t sht_aarch64_attributes = 0x70000003;
 constexpr std::uint64_t shf_write = 1, shf_alloc = 2, shf_execinstr = 4, shf_info_link = 0x40;
 constexpr std::uint64_t shf_merge = 0x10, shf_strings = 0x20, shf_group = 0x200;
 constexpr std::uint8_t stt_notype = 0, stt_object = 1, stt_func = 2, stt_section = 3, stt_file = 4;
 constexpr std::uint8_t stb_local = 0, stb_global = 1, stb_weak = 2;
 constexpr std::uint8_t stv_default = 0, stv_hidden = 2;
 constexpr std::string_view gnu_property_section_name = ".note.gnu.property";
+constexpr std::string_view aarch64_attributes_section_name = ".ARM.attributes";
 constexpr std::uint32_t nt_gnu_property_type_0 = 5, gnu_property_x86_feature_1_and = 0xc0000002;
 constexpr std::uint32_t gnu_property_x86_feature_1_ibt = 1, gnu_property_x86_feature_1_shstk = 2;
 
@@ -408,6 +411,93 @@ std::string_view name_at(std::string_view table, std::uint32_t offset) {
   return tail.substr(0, tail.find('\0'));
 }
 
+std::optional<std::string_view> take_attribute_string(std::string_view& data) {
+  const auto end = data.find('\0');
+  if (end == std::string_view::npos) return std::nullopt;
+  const auto value = data.substr(0, end);
+  data.remove_prefix(end + 1);
+  return value;
+}
+
+// BuildAttr64 does not require minimal ULEB128 encodings. Compare the meaningful digits
+// without imposing a native integer width on private tags and values.
+using attribute_integer = std::pair<std::string_view, std::uint8_t>;
+
+std::optional<attribute_integer> take_attribute_integer(std::string_view& data) {
+  const auto terminal = std::ranges::find_if(data, [](unsigned char byte) { return byte < 0x80; });
+  if (terminal == data.end()) return std::nullopt;
+  auto last = static_cast<std::size_t>(terminal - data.begin());
+  const auto encoded = data.substr(0, last + 1);
+  data.remove_prefix(encoded.size());
+  while (last != 0 && (encoded[last] & 0x7f) == 0) --last;
+  return attribute_integer{encoded.substr(0, last), static_cast<std::uint8_t>(encoded[last] & 0x7f)};
+}
+
+// Arm BuildAttr64 2026Q3, Formal Syntax and aeabi_feature_and_bits. Zero or omitted
+// feature contributions need no property in a final executable (#3471). The merger
+// for asserted features and their equivalent GNU program properties is #2024.
+std::expected<void, std::string_view> validate_aarch64_attributes(const section_header& h,
+                                                                 std::span<const std::uint8_t> data) {
+  if (h.flags != 0 || h.link != 0 || h.info != 0 || h.align != 1 || h.entsize != 0)
+    return std::unexpected("invalid AArch64 build attributes section header");
+  if (data.empty() || data.front() != 'A')
+    return std::unexpected("invalid AArch64 build attributes format version");
+  data = data.subspan(1);
+  std::set<std::string_view> names;
+  while (!data.empty()) {
+    // The inclusive length accounts for its own word, the name with NUL, and two header bytes.
+    if (data.size() < 4) return std::unexpected("truncated AArch64 build attributes subsection length");
+    const auto length = load<std::uint32_t>(data, 0);
+    if (length < 8 || length > data.size())
+      return std::unexpected("invalid AArch64 build attributes subsection length");
+    auto contents = string_data(data.subspan(4, length - 4));
+    data = data.subspan(length);
+    const auto name = take_attribute_string(contents);
+    if (!name || name->empty() || contents.size() < 2)
+      return std::unexpected("invalid AArch64 build attributes subsection name or header");
+    if (!names.insert(*name).second)
+      return std::unexpected("duplicate AArch64 build attributes subsection name");
+    const auto comprehension = contents[0], encoding = contents[1];
+    contents.remove_prefix(2);
+    const bool features = *name == "aeabi_feature_and_bits";
+    const bool pointer_auth = *name == "aeabi_pauthabi";
+    if ((comprehension != 0 && comprehension != 1) || (encoding != 0 && encoding != 1) ||
+        (features && (comprehension != 1 || encoding != 0)) ||
+        (pointer_auth && (comprehension != 0 || encoding != 0)))
+      return std::unexpected("invalid AArch64 build attributes comprehension or encoding");
+
+    using value_type = std::variant<attribute_integer, std::string_view>;
+    std::map<attribute_integer, value_type> values;
+    bool asserts_feature = false;
+    while (!contents.empty()) {
+      const auto tag = take_attribute_integer(contents);
+      if (!tag) return std::unexpected("incomplete AArch64 build attributes tag");
+      value_type value;
+      if (encoding == 0) {
+        const auto number = take_attribute_integer(contents);
+        if (!number) return std::unexpected("incomplete AArch64 build attributes integer value");
+        if (features) {
+          const bool known = tag->first.empty() && tag->second <= 2;  // BTI, PAC, GCS
+          if (known && (!number->first.empty() || number->second > 1))
+            return std::unexpected("invalid AArch64 build feature value");
+          asserts_feature |= !number->first.empty() || number->second != 0;
+        }
+        value = *number;
+      } else {
+        const auto string = take_attribute_string(contents);
+        if (!string) return std::unexpected("incomplete AArch64 build attributes string value");
+        value = *string;
+      }
+      const auto [existing, inserted] = values.emplace(*tag, value);
+      if (!inserted && existing->second != value)
+        return std::unexpected("conflicting AArch64 build attributes values");
+    }
+    if (comprehension == 0) return std::unexpected("unsupported mandatory AArch64 build attributes subsection");
+    if (asserts_feature) return std::unexpected("unsupported AArch64 build feature assertion");
+  }
+  return {};
+}
+
 void write_header(bytes& file, std::uint16_t machine, std::uint64_t shoff, std::uint16_t shnum, std::uint16_t shstrndx) {
   bytes header(elf_ident.begin(), elf_ident.end());  // ELFCLASS64, ELFDATA2LSB, EV_CURRENT, ELFOSABI_NONE
   header.resize(16, 0);
@@ -758,16 +848,29 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
   std::vector<std::optional<std::uint32_t>> sections(shnum);
   std::vector<bool> debug_sections(shnum), dropped_sections(shnum);
   std::optional<std::uint32_t> gnu_property_section;
+  bool has_aarch64_attributes = false;
   for (std::uint32_t i = 1; i < shnum; ++i) {
     const auto& h = headers[i];
     if (h.name >= names.size()) return fail(std::format("invalid name for ELF section {}", i));
     const auto section_name = name_at(names, h.name);
     if (section_name == gnu_property_section_name) {
+      if (arch == target::aarch64_linux) return fail("unsupported AArch64 ELF GNU property section");
       if (gnu_property_section) return fail("multiple ELF GNU property sections");
       auto features = gnu_property_features(h, file);
       if (!features) return fail(features.error());
       gnu_property_section = i;
       o.elf_x86_feature_1_and = *features;
+      continue;
+    }
+    if (section_name == aarch64_attributes_section_name ||
+        (arch == target::aarch64_linux && h.type == sht_aarch64_attributes)) {
+      if (arch != target::aarch64_linux || h.type != sht_aarch64_attributes ||
+          section_name != aarch64_attributes_section_name)
+        return fail("unexpected machine, name or type for AArch64 build attributes section");
+      if (has_aarch64_attributes) return fail("multiple AArch64 build attributes sections");
+      if (auto validated = validate_aarch64_attributes(h, contents(h)); !validated) return fail(validated.error());
+      has_aarch64_attributes = true;
+      dropped_sections[i] = true;
       continue;
     }
     const auto owner = group_owners[i];
@@ -869,6 +972,14 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
       // GCC's AArch64 objects name every section, the dropped stack marker and comments too. A
       // relocation against one finds no retained symbol and is refused below.
       if (index < shnum && dropped_sections[index]) continue;
+    }
+    // AAELF64 mapping symbols label byte ranges. A data mapping in a discarded `.comment`
+    // has no retained address. As with dropped section symbols, a relocation to it is refused.
+    if (arch == target::aarch64_linux && local && type == stt_notype && name_index != 0 && index < shnum &&
+        dropped_sections[index] && value < headers[index].size &&
+        name_at(names, headers[index].name) == ".comment") {
+      const auto name = read_name(i, name_index).view();
+      if (name == "$d" || (name.starts_with("$d.") && name.size() > 3)) continue;
     }
     if (gnu_property_section == index) return fail("ELF GNU property notes cannot define symbols");
     if (index == 0) {

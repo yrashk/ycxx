@@ -373,9 +373,14 @@ struct Ops {
     if (p.past) return m.fail(Reason::past_end_access);
     auto path = imm_path(f, n, 1);
     bool past = false;
-    auto pl = m.resolve(p, path, past);
-    if (!pl) return m.fail(Reason::pointer_bounds);
-    if (!m.similar(pl->type, imm_type(f, n))) return m.fail(Reason::access_type);
+    // [basic.life] Taking the address of an inactive variant does
+    // not read it. Descending into its members requires a live object.
+    M::InactiveVariant inactive;
+    const auto place = m.resolve(p, path, past, &inactive);
+    if (inactive.field && !inactive.terminal) return m.fail(Reason::inactive_union_member);
+    if (!place && (!inactive.field || inactive.field->bit_width)) return m.fail(Reason::pointer_bounds);
+    const auto type = place ? place->type : inactive.field->type;
+    if (!m.similar(type, imm_type(f, n))) return m.fail(Reason::access_type);
     return m.set(f, n, Value{VKind::object, false, p.ref, m.extend(u32(p.bits), path)});
   }
 

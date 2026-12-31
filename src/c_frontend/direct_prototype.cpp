@@ -236,9 +236,11 @@ private:
       if (restrict_qualifier(kind())) return failure(PrototypeProblem::unsupported_parameter_restrict, token());
       if (specifiers.add(kind(), token()))
         return Result(std::unexpect, BuiltinSpecifierError{token(), BuiltinSpecifierProblem::incompatible});
-      // A pointer needs only the visible union identity. Passing the
-      // union itself would require separate ABI classification.
-      if (union_tag && kind() != Tk::star)
+      // A direct union parameter, like a structure, needs a layout
+      // at the definition or call. Keep derived declarators separate.
+      if (union_tag && kind() != Tk::star &&
+          (context_ != PrototypeContext::direct_declaration ||
+           (kind() != Tk::identifier && kind() != Tk::comma && kind() != Tk::r_paren)))
         return failure(PrototypeProblem::unsupported_parameter_declarator, token(), tag->declaration_token);
       *base = in_.qualified(tag->type, specifiers.qualifiers());
       struct_tag = PrototypeStructTagUse{use, tag->declaration_token};

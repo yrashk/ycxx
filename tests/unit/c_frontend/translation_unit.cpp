@@ -3579,7 +3579,7 @@ void record_typedef_parameters(const ast::Target& target) {
     reject(extra_star_definition, unsupported_parameter_declarator, extra_star_definition.rfind('*'),
            extra_star_definition.find("Alias"));
     constexpr std::string_view by_value_definition =
-        "typedef struct H { unsigned int member; } Alias; int f(Alias value) { return 0; }";
+        "typedef struct H { volatile unsigned int member; } Alias; int f(Alias value) { return 0; }";
     reject(by_value_definition, unsupported_record_value_parameter_definition, by_value_definition.rfind("Alias"),
            by_value_definition.find("Alias"));
     constexpr std::string_view array = "typedef struct H Alias; int f(Alias *values[]);";
@@ -3810,6 +3810,18 @@ void record_typedef_value_parameters(const ast::Target& target) {
     for (auto field : {"const int x[2]", "volatile int x[6]", "unsigned int x[2]", "int x[2]; int y"})
       reject(std::format("typedef struct H {{ {}; }} Alias; int f(Alias value) {{ return 0; }}", field),
              unsupported_record_value_parameter_definition, "Alias", "Alias");
+    // #4859. Both children fit independently. Reject a fourth level
+    // even at four bytes, and a 36-byte parent at just two levels.
+    reject("struct A { int n; }; struct B { struct A a; }; struct C { struct B b; }; "
+           "struct H { struct C c; }; int f(struct H value) { return 0; }",
+           unsupported_record_value_parameter_definition, "H", "H");
+    reject("struct Row { int lane[8]; }; struct H { struct Row row; int n; }; "
+           "int f(struct H value) { return 0; }",
+           unsupported_record_value_parameter_definition, "H", "H");
+    reject("struct H { int * const p; }; int f(struct H value) { return 0; }",
+           unsupported_record_value_parameter_definition, "H", "H");
+    reject("union H { int x[6]; }; int f(union H value) { return 0; }",
+           unsupported_record_value_parameter_definition, "H", "H");
     reject("struct H { int x[6]; }; int f(volatile struct H value) { return 0; }",
            unsupported_record_value_parameter_definition, "H", "H");
     reject("struct H { int x[2]; }; int f(struct H value, ...) { return 0; }",
@@ -5267,6 +5279,10 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
       const auto unit = analyze(words.region);
       check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.rfind(site), text);
     };
+    // #4861. ABI eligibility alone cannot enable initialization
+    // of a compound literal containing an array of structures.
+    reject_result("struct Item { int x; int y; }; struct Pair { struct Item elements[2]; }; "
+                  "int use(struct Pair value); int f(void) { return use((struct Pair){}); }", "Pair");
     // #4836. N3096 §§6.5.2.2 and 6.7.10. An aggregate call already
     // produces a value. The local consumes the call without a second read.
     const auto caller = [&](unsigned count) {
@@ -5316,7 +5332,8 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
     reject_result(block + "struct Block f(struct Block b) { return 17; }", "17");
     reject_result(block + "struct Block f(volatile struct Block b) { return b; }", "Block b");
     reject_result(block + "struct Block make(void); int f(void) { return make(); }", "make");
-    for (auto field : {"unsigned int code", "volatile int lane[2]", "int lane[9]"})
+    reject_result("struct Block { unsigned int code; }; struct Block make(void) { return 0; }", "0");
+    for (auto field : {"volatile unsigned int code", "volatile int lane[2]", "int lane[9]"})
       reject_result(std::format("struct Block {{ {}; }}; struct Block make(void) {{ return 0; }}", field), "make");
 
     constexpr std::string_view value =

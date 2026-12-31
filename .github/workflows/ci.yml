@@ -77,6 +77,24 @@ jobs:
       - name: Build and CTest suites (tools/build --all-tests)
         run: tools/build --all-tests -j 4
 
+      # PARITY: by design: Linux runs the process supervisor in its container.
+      - name: C23 native record ABI in both directions (#4857)
+        env:
+          YCXX_GCC: gcc
+          YCXX_GXX: g++
+        run: >-
+          python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py
+          --record-abi build/bin/ycxx > build/record-abi.jsonl
+
+      - name: Record ABI evidence (linux-x86_64)
+        if: always() && hashFiles('build/record-abi.jsonl') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: c23-record-abi-linux-x86_64
+          path: build/record-abi.jsonl
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Standalone YCXX Bench install and external consumer
         run: tools/ci/bench-package 4
 
@@ -300,6 +318,21 @@ jobs:
             build/src/pipeline/libgcc-int128.a
           if-no-files-found: error
           retention-days: 1
+
+      # PARITY: by design: Linux runs the process supervisor in its container.
+      - name: C23 native record ABI in both directions (#4857)
+        run: >-
+          python3 -B tests/daemon/c23_structures_peers.py
+          --record-abi build/bin/ycxx > build/record-abi.jsonl
+
+      - name: Record ABI evidence (darwin-arm64)
+        if: always() && hashFiles('build/record-abi.jsonl') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: c23-record-abi-darwin-arm64
+          path: build/record-abi.jsonl
+          if-no-files-found: error
+          retention-days: 30
 
       # The feature map (DECISIONS §6.9, #366): every feature's probe built and run by ycxx, then
       # a status its probe contradicts fails the run.
@@ -627,6 +660,24 @@ jobs:
         run: >-
           ctest --test-dir build --output-on-failure
           -R '^(unit\.(elf_aarch64|elf_aarch64_link|aarch64_linux|aarch64_linux_shared|elf|elf_link)|daemon\.project_targets)$'
+
+      # PARITY: by design: Linux runs the process supervisor in its container.
+      - name: C23 native record ABI in both directions (#4857)
+        env:
+          YCXX_GCC: gcc
+          YCXX_GXX: g++
+        run: >-
+          python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py
+          --record-abi build/bin/ycxx > build/record-abi.jsonl
+
+      - name: Record ABI evidence (linux-arm64)
+        if: always() && hashFiles('build/record-abi.jsonl') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: c23-record-abi-linux-arm64
+          path: build/record-abi.jsonl
+          if-no-files-found: error
+          retention-days: 30
 
       # The driver's fail-fast state (DECISIONS §9.6), as the linux-x86_64 job keeps it.
       - name: Restore test state

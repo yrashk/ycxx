@@ -1,83 +1,145 @@
-"""Run pinned peer and cross-compiler checks for #4401 on x86-64 Linux.
+"""Run pinned peer and cross-compiler checks for #4401 and #4857 on native hosts.
 
     python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py build/bin/ycxx
 
 Require 32 peer workloads, four additional wide mixed controls and 96 ABI
 runs. The ABI runs use both directions and both header variants, with the
 consumer's linker. Pass --peers-only for just the 36 independent controls.
+Use --record-abi to run a separate set of 28 peer controls and 336 ABI runs.
 """
 
 import argparse
 import json
+import os
+import platform
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 
 from c23_procedural_peers import PEERS, command, digest, peer_driver, version, warmup
-from c23_structures import ERRORS, PROFILES, PROGRAMS, TARGET, flags, prepare, variant
+from c23_structures import CORPUS, ERRORS, PROFILES, PROGRAMS, TARGET, flags, prepare, variant
 from process import Env, failures
+
+
+# N3096 §§6.5.2.2–3, 6.7.2.1, 6.7.6.3 and AMD64 psABI §3.2.3.
+# Each C provider has one C++ observer. Preserve the original headers.
+RECORDS = {
+    'value_bit_fields': ('values.run.c', 'values.h'),
+    'array_transport': ('transport.run.c', 'provider.h'),
+    'pointer_transport': ('transport.run.c', 'provider.h'),
+    'nested_transport': ('transport.run.c', 'provider.h'),
+    'union_transport': ('transport.run.c', 'provider.h'),
+    'union_bit_fields': ('union.run.c', 'access.h'),
+    'record_factory_callback': ('factory.run.c', 'factory.h'),
+}
+
+
+def record_target():
+    targets = {('linux', 'x86_64'): TARGET,
+               ('linux', 'aarch64'): 'aarch64-unknown-linux-gnu',
+               ('darwin', 'arm64'): 'arm64-apple-darwin'}
+    return targets[sys.platform, platform.machine()]
 
 
 def measure(world, work, row):
     name, peer = row['name'], row['peer']
-    row['inputs'] = prepare(work, name)
+    darwin = row['target'] == 'arm64-apple-darwin'
+    if name in RECORDS:
+        # PARITY: by design: the provisioned Darwin oracle and Linux packages
+        # use different patch releases. Preserve the measured version per row.
+        versions = ('23.1.5', '23.1.8') if darwin else ('23.1.6', '23.1.8', '23.1.9')
+        native = [f"--target={row['target']}", '-nostdinc', '-fcompat=' + row['profile']]
+        provider, header = RECORDS[name]
+        sources = provider, 'observer.cpp'
+        row['inputs'] = {}
+        for source in (*sources, header, 'api.h'):
+            shutil.copyfile(CORPUS.parent / 'expressions' / name / source, work / source)
+            row['inputs'][source] = digest(work / source)
+    else:
+        versions = ('23.1.6',)
+        native = flags(row['profile'])
+        sources = PROGRAMS[name]
+        row['inputs'] = prepare(work, name)
     if row['wide']:
         header = work / 'mixed/library.h'
         header.write_text(variant(header.read_text(), True, True))
         row['inputs']['mixed/library.h'] = digest(header)
     if row['kind'] == 'abi':
         row['versions']['ycxx'] = version(world.ycxx)
-    for source in PROGRAMS[name]:
+    for source in sources:
         cpp = source.endswith('.cpp')
         ycxx = row['consumer' if cpp else 'provider'] == 'ycxx'
         obj = Path(source).stem + '.o'
         if ycxx:
-            args = flags(row['profile'])
+            args = native
         else:
-            args = [peer_driver(peer, cpp, row), row['opt'], '-std=c++26' if cpp else '-std=c23',
+            args = [peer_driver(peer, cpp, row, clang_versions=versions), row['opt'], '-std=c++26' if cpp else '-std=c23',
                     '-pedantic-errors', '-nostdinc', '-fno-lto']
-            if peer == 'clang':
+            if peer == 'clang' and not darwin:
                 args.append('-fno-addrsig')  # Unsupported ELF metadata (#489).
         command(world, work, row, source, [*args, '-c', source, '-o', obj], ycxx=ycxx)
         row['objects'][obj] = digest(work / obj)
     ycxx_link = row['consumer'] == 'ycxx'
-    link = ([*flags(row['profile']), '-nostdlib'] if ycxx_link
-            else [peer_driver(peer, name == 'mixed', row), '-no-pie'])
+    # PARITY: by design: Mach-O uses the hosted driver and no ELF linker flags.
+    if ycxx_link:
+        link = native if darwin else [*native, '-nostdlib']
+    else:
+        cpp = any(source.endswith('.cpp') for source in sources)
+        link = [peer_driver(peer, cpp, row, clang_versions=versions)]
+        if not darwin:
+            link.append('-no-pie')
     command(world, work, row, 'link', [*link, *row['objects'], '-o', 'program'], ycxx=ycxx_link)
     row['sha256'] = digest(work / 'program')
     command(world, work, row, 'run', ['./program'])
 
 
-def cases(peer, peers_only):
-    for name in PROGRAMS:
+def cases(peer, peers_only, records=False):
+    for name in RECORDS if records else PROGRAMS:
         yield 'peer', name, False, peer, peer, '', 'peer'
-    yield 'wide', 'mixed', True, peer, peer, '', 'peer'
+    if not records:
+        yield 'wide', 'mixed', True, peer, peer, '', 'peer'
     if not peers_only:
-        for wide in (False, True):
+        variants = [(name, False) for name in RECORDS] if records else [('mixed', False), ('mixed', True)]
+        for name, wide in variants:
             for profile in PROFILES:
                 for provider, consumer in ((peer, 'ycxx'), ('ycxx', peer)):
                     for mode in ('cold', 'resident'):
-                        yield 'abi', 'mixed', wide, provider, consumer, profile, mode
+                        yield 'abi', name, wide, provider, consumer, profile, mode
 
 
-def matrix(world, scope, peers_only):
+def matrix(world, scope, peers_only, records=False):
+    target = record_target() if records else TARGET
+    compiler = digest(Path(world.ycxx)) if records and world else None
     passed = dict(peer=0, wide=0, abi=0)
+    seen = set()
+    unique = True
     pid = None
     if world:
         try:
-            pid = warmup(world)
+            pid = warmup(world, target)
         except ERRORS as error:
             reason = str(error)
     for peer in PEERS:
         for opt in ('-O0', '-O2'):
-            for kind, name, wide, provider, consumer, profile, mode in cases(peer, peers_only):
-                row = dict(kind=kind, name=name, wide=wide, target=TARGET, peer=peer, opt=opt,
+            for kind, name, wide, provider, consumer, profile, mode in cases(peer, peers_only, records):
+                row = dict(kind=kind, name=name, wide=wide, target=target, peer=peer, opt=opt,
                            provider=provider, consumer=consumer, profile=profile, mode=mode,
                            versions={}, objects={}, stage='setup', status={}, diagnostics={}, passed=False)
+                if records:
+                    row['commands'] = {}
+                    row['revision'] = os.environ.get('GITHUB_SHA')
+                    if kind == 'abi':
+                        row['compiler_sha256'] = compiler
                 if mode == 'cold':
                     reference = None
                 try:
+                    key = peer, opt, kind, name, wide, provider, consumer, profile, mode
+                    if key in seen:
+                        unique = False
+                        raise ValueError('duplicate matrix case')
+                    seen.add(key)
                     if kind == 'abi' and world is None:
                         raise ValueError('missing YCXX driver')
                     if mode == 'resident' and not pid:
@@ -105,22 +167,33 @@ def matrix(world, scope, peers_only):
                 print(json.dumps(row), flush=True)
     if pid:
         world.same_daemon('C structures peer matrix', pid)
+    if not unique:
+        return False
+    if records:
+        return (len(seen) == (28 if peers_only else 364)
+                and passed == dict(peer=28, wide=0, abi=0 if peers_only else 336)
+                and (not world or compiler == digest(Path(world.ycxx))) and not failures)
     return passed == dict(peer=32, wide=4, abi=0 if peers_only else 96) and not failures
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--record-abi', action='store_true')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--peers-only', action='store_true')
     group.add_argument('ycxx', nargs='?', type=Path)
     args = parser.parse_args()
+    if args.record_abi:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from tests.driver.toolchain import load_toolchains_env
+        load_toolchains_env()
     if args.ycxx and args.ycxx.is_file():
         world = Env(str(args.ycxx.resolve()))
         try:
-            success = matrix(world, world.scope, False)
+            success = matrix(world, world.scope, False, args.record_abi)
         finally:
             world.close()
     else:
         with tempfile.TemporaryDirectory() as root:
-            success = matrix(None, root, args.peers_only)
+            success = matrix(None, root, args.peers_only, args.record_abi)
     sys.exit(int(not success or bool(failures)))

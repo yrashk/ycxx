@@ -41,6 +41,8 @@ class Ctx:
     host: str = toolchain.HOST   # the target's host name (tools/test --target), for features and XFAILs
     emulator: tuple = ()         # runs a cross target's programs (tools/test --emulator)
 
+    c23_compat: str | None = None
+
     @property
     def platform(self):
         return self.host.split('-', 1)[0]
@@ -891,6 +893,15 @@ def execute(test, ctx, *, named_results=None, report_details=None):
             cxx_only = {'DRAFT-PART', 'DRAFT-UNIT', 'DRAFT-DIAGNOSTICS', 'DRAFT-PP-IMPORTS', 'PP-MODULES'}
             if unsupported := sorted(cxx_only & test.directives.keys()):
                 raise Unresolved(f'C23 fixtures do not support {", ".join(unsupported)}')
+            if ctx.cut.name == 'ycxx' and ctx.c23_compat:
+                requested = f'-fcompat={ctx.c23_compat}'
+                selectors = [f for f in flags if f.startswith('-fcompat=')]
+                if len(selectors) > 1:
+                    raise Unresolved('multiple C23 compatibility selectors')
+                if selectors and selectors[0] != requested:
+                    raise Unsupported(f'fixture requires {selectors[0]}, selected {requested}')
+                if not selectors:
+                    flags.append(requested)
         if 'DRAFT-PART' in test.directives and test.kind not in ('accept', 'reject', 'preprocess'):
             raise Unresolved('DRAFT-PART needs an accept, reject or preprocess test')
         if 'DRAFT-DIAGNOSTICS' in test.directives and ('DRAFT-UNIT' not in test.directives or test.kind != 'reject'):

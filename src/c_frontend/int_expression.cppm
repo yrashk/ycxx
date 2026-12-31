@@ -259,7 +259,8 @@ struct OffsetStep {
   ast::ConstId index = ast::ConstId::none;
 };
 struct LookupStructMember {
-  std::function_ref<const StructureCopyLimits*(ast::QualType)> complete;
+  std::function_ref<const StructureCopyLimits*(ast::QualType, bool)> complete_record;
+  const StructureCopyLimits* complete(ast::QualType type) const { return complete_record(type, false); }
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
   std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType, bool, bool)> placement;
   std::function_ref<std::optional<ast::QualType>(ast::u32, std::optional<ast::QualType>)> layout_type;

@@ -6164,6 +6164,67 @@ void bit_field_list_edits(const ast::Target& target, ast::Compatibility mode) {
   }
 }
 
+void record_value_edits(const ast::Target& target, ast::Compatibility mode, bool nested) {
+  pl::Session warm;
+  const auto root = nested
+      ? "#include \"bits.h\"\nstruct Envelope echo(struct Envelope v) { return v; }\n"
+      : "#include \"bits.h\"\nunion Bits echo(union Bits v) { return v; }\n"
+        "int read_code(union Bits v) { return v.code; }\n";
+  const auto path = pp::path_id("/c23-named-int-bit-fields/bits.h");
+  bit_field_source(warm, root, target, mode);
+  const auto edit = [&](std::string text, bool valid) {
+    pl::Session cold;
+    bit_field_source(cold, root, target, mode);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(path, text);
+      check(session->get<pl::TuSema>(tu).has_errors() == !valid &&
+            session->get<pl::Tu>({tu}).object.has_value() == valid,
+            "a by-value record needs a supported layout at the function body");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "cold and resident record transport agree");
+    return object;
+  };
+  if (nested) {
+    // N3096 §§6.5.2.2, 6.7.2.1. Changing an arm crosses the ABI's
+    // register limit without changing the enclosing nominal types.
+    const auto layout = [](int lanes) {
+      return std::format("struct Row {{ int lane[{}]; }}; union Data {{ int n; struct Row row; }};"
+                         " struct Envelope {{ union Data data; }};\n", lanes);
+    };
+    const auto before = edit(layout(2), true);
+    check(edit(layout(6), true) != before, "a 24-byte nested result needs indirect transport");
+    edit(layout(9), false);
+    check(edit(layout(2), true) == before, "restoring the small arm restores register transport");
+    // #4860. Only the pointer contributes storage. Completing its
+    // referent must not be needed to classify this parameter.
+    const auto pointer = "struct Context; struct Envelope { struct Context *owner; unsigned int id; };\n";
+    const auto small = edit(pointer, true);
+    const auto callback = "struct Context; struct Envelope { struct Context *owner; unsigned int id;"
+                          " int (*apply)(int); };\n";
+    check(edit(callback, true) != small, "adding a callback moves the return into memory");
+    edit("struct Envelope { int *slot; volatile unsigned int id; };\n", false);
+    check(edit(pointer, true) == small, "repair restores pointer transport");
+    // #4861. The embedded array retains its bound across a call.
+    const auto table = [](int count) {
+      return std::format("struct Item {{ int x; int y; }}; struct Envelope {{ struct Item data[{}]; }};\n", count);
+    };
+    const auto pair = edit(table(2), true);
+    check(edit(table(3), true) != pair, "a third element moves the return into memory");
+    edit(table(5), false);
+    check(edit(table(2), true) == pair, "repair restores the two-element array layout");
+    return;
+  }
+  // N3096 §§6.5.2.2–3, 6.7.2.1, 6.9.1. The union tag survives a
+  // width edit. Its member extraction changes even at unchanged size.
+  const auto first = "union Bits { int x; unsigned int code:5; };\n";
+  const auto before = edit(first, true);
+  check(edit("union Bits { int x; unsigned int code:13; };\n", true) != before,
+        "changed width invalidates the by-value member read");
+  edit("union Bits;\n", false);
+  check(edit(first, true) == before, "restoring the union definition restores the original code");
+}
+
 // #4826. N3096 §§6.3.1.2, 6.7.2.1. A nonzero even initializer
 // converts to true before the one-bit store.
 void bool_bit_field_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -11866,6 +11927,7 @@ int main() {
       static_bit_field_edits(*target, mode);
       bit_field_list_edits(*target, mode);
       bool_bit_field_edits(*target, mode);
+      for (bool nested : {false, true}) record_value_edits(*target, mode, nested);
       published_record_reads(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);

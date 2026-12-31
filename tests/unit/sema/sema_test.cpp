@@ -452,11 +452,31 @@ void unsupported_bit_fields() {
     check(!Analysed(source).diags().empty(), source);
   }
   check(Analysed("union F { unsigned a : 1; };").diags().empty(), "named union bit-field (#4850)");
-  // [class.union.general], [expr.const]. Read only the initialized variant.
-  check(Analysed("union F { int a : 3; unsigned b : 3; }; constexpr F f{-1}; static_assert(f.a == -1);").diags().empty(),
-        "active signed union bit-field");
-  check(!Analysed("union F { int a : 3; unsigned b : 3; }; constexpr F f{-1}; constexpr unsigned n = f.b;").diags().empty(),
-        "inactive union bit-field is not a constant expression");
+  // #4856. [class.union.general], [basic.life], [expr.const].
+  // A path to an inactive variant is distinct from a one-past pointer.
+  const auto reason = [](const std::string& source, interp::Reason expected) {
+    Analysed a(source);
+    const auto diagnostics = a.diags();
+    check(a.pre.diags.empty() && diagnostics.size() == 1 &&
+          diagnostics.front().id == sema::diag_id(sema::Diag::not_constant) &&
+          a.p->byte_offset(diagnostics.front().at) == source.rfind(" = ") + 3 &&
+          diagnostics.front().args.size() == 1 &&
+          diagnostics.front().args.front().raw == sema::reason_arg({expected, 0, {}}), source);
+  };
+  for (const std::string declaration : {"union F { int a; unsigned b; }; ",
+                                        "union F { int a : 3; unsigned b : 3; }; "}) {
+    const auto direct = declaration + "constexpr F f{-1}; ";
+    const auto nested = declaration + "struct Box { int key; F value; }; constexpr Box box{7, {-1}}; ";
+    check(Analysed(direct + "static_assert(f.a == -1);").diags().empty(), "active signed union member");
+    check(Analysed(nested + "static_assert(box.value.a == -1);").diags().empty(), "nested active signed member");
+    reason(direct + "constexpr unsigned n = f.b;", interp::Reason::inactive_union_member);
+    reason(nested + "constexpr unsigned n = box.value.b;", interp::Reason::inactive_union_member);
+  }
+  const std::string aggregate = "struct S { int x; }; union U { int i; S s; }; constexpr U u{1}; ";
+  reason(aggregate + "constexpr int n = u.s.x;", interp::Reason::inactive_union_member);
+  check(!Analysed(aggregate + "static_assert(&u.s + 1 == &u.s);").diags().empty(),
+        "an inactive aggregate cannot have zero stride");
+  reason("constexpr int values[1] = {7}; constexpr int n = values[1];", interp::Reason::past_end_access);
   check(Analysed("struct F { unsigned a : 33; };").diags().empty(), "an over-width unsigned bit-field");
   check(Analysed("struct F { long a : 1; };").diags().empty(), "a long bit-field");
   check(Analysed("struct F { unsigned : 1, : 0; char c; };").diags().empty(), "unnamed bit-fields (#307)");

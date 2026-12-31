@@ -47,6 +47,8 @@ unresolved weak symbol contains zero. [#979](https://github.com/yrashk/ycxx/issu
   freestanding ELF links with `-nostdlib`. Check for a repeated link input or for a non-inline
   function defined in both translation units.
   [C++ one-definition rule](https://eel.is/c++draft/basic.def.odr)
+- Freestanding AArch64 Linux links accept Clang's producer metadata in `.comment` and its local
+  data mapping symbols. [#3452](https://github.com/yrashk/ycxx/issues/3452)
 - Namespace-scope objects with destructors, and block-scope statics, work in freestanding
   (`-nostdlib`) x86-64 and AArch64 Linux executables. The startup supplies `__cxa_atexit`, a
   hidden `__dso_handle` and single-threaded `__cxa_guard_*` functions when the objects reference
@@ -54,6 +56,10 @@ unresolved weak symbol contains zero. [#979](https://github.com/yrashk/ycxx/issu
   last registered first, after main returns. Past 32768 registrations, `__cxa_atexit` returns -1.
   Hosted links take these from glibc and libycxx.
   [#400](https://github.com/yrashk/ycxx/issues/400), [#655](https://github.com/yrashk/ycxx/issues/655)
+- AArch64 Linux static links accept GCC objects with valid `.ARM.attributes` and zero or omitted
+  BTI, PAC and GCS feature flags. Feature assertions and mandatory subsections that ycxx cannot
+  interpret still produce diagnostics. [#3471](https://github.com/yrashk/ycxx/issues/3471),
+  [#2024](https://github.com/yrashk/ycxx/issues/2024)
 
 ### Package Linux objects into a static library
 

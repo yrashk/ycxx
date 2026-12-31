@@ -1,0 +1,245 @@
+"""Independent #4857 matrix controls. No compiler, linker, program or daemon is launched."""
+from collections import Counter
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
+from itertools import product
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'daemon'))
+try:
+    import c23_procedural_peers as peers
+    import c23_structures_peers as gate
+finally:
+    sys.path.pop(0)
+
+
+RECORDS = {'value_bit_fields': ('values.run.c', 'values.h'),
+           'array_transport': ('transport.run.c', 'provider.h'),
+           'pointer_transport': ('transport.run.c', 'provider.h'),
+           'nested_transport': ('transport.run.c', 'provider.h'),
+           'union_transport': ('transport.run.c', 'provider.h'),
+           'union_bit_fields': ('union.run.c', 'access.h'),
+           'record_factory_callback': ('factory.run.c', 'factory.h')}
+KEY = 'peer opt kind name wide provider consumer profile mode'.split()
+HOSTS = [('linux', 'x86_64', 'x86_64-pc-linux-gnu', '23.1.6'),
+         ('linux', 'aarch64', 'aarch64-unknown-linux-gnu', '23.1.8'),
+         ('darwin', 'arm64', 'arm64-apple-darwin', '23.1.5')]
+
+
+def expected(records, peers_only):
+    names = RECORDS if records else 'list tree hash ring evaluator machine sort mixed'.split()
+    for peer, opt in product(('gcc', 'clang'), ('-O0', '-O2')):
+        for name in names:
+            yield peer, opt, 'peer', name, False, peer, peer, '', 'peer'
+        if not records:
+            yield peer, opt, 'wide', 'mixed', True, peer, peer, '', 'peer'
+        if not peers_only:
+            variants = [(n, False) for n in RECORDS] if records else [('mixed', False), ('mixed', True)]
+            for (name, wide), profile, pair, mode in product(
+                    variants, ('spec', 'gcc', 'clang'), ((peer, 'ycxx'), ('ycxx', peer)), ('cold', 'resident')):
+                yield peer, opt, 'abi', name, wide, *pair, profile, mode
+
+
+class RecordAbiPeers(unittest.TestCase):
+    def sweep(self, host=HOSTS[0], *, records=True, peers_only=False, clang=None, fault=None):
+        system, machine, target, pin = host
+        capture = StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            driver = root / 'ycxx'
+            driver.write_bytes(b'driver')
+            world = SimpleNamespace(scope=root, ycxx=str(driver), driver=str(driver), cold={}, daemon={'resident': 'yes'},
+                                    pid=Mock(return_value=41), same_daemon=Mock())
+            seen = []
+
+            def fake(args, work, env=None):
+                if '-fsyntax-only' in args:
+                    self.assertEqual(args, ['--target=' + target, '-nostdinc', '-fsyntax-only', 'warmup.c'])
+                    self.assertIs(env, world.daemon)
+                    return 0, b'', b''
+                if env is not None:
+                    seen.append(env is world.daemon)
+                if fault == 'restart' and env is world.daemon:
+                    world.pid.return_value = 42
+                if fault == 'replace':
+                    driver.write_bytes(b'changed')
+                if '-o' in args:
+                    output = args[args.index('-o') + 1]
+                    if fault == 'timeout' and output == 'observer.o':
+                        raise subprocess.TimeoutExpired(args, 60, stderr=b'compile timeout')
+                    if fault == 'link' and output == 'program':
+                        return 1, b'', b'link failed'
+                    data = b'different' if fault == output and env is world.daemon else output.encode()
+                    (Path(work) / output).write_bytes(data)
+                elif fault == 'run':
+                    return 0, b'unexpected output', b''
+                return 0, b'', b''
+
+            world.cxx = lambda args, cwd, env, timeout: fake(args, cwd, env)
+
+            def external(args, *, cwd, **kwargs):
+                return subprocess.CompletedProcess(args, *fake(args, cwd))
+
+            def banner(exe):
+                if exe == str(driver):
+                    return 'YCXX'
+                return 'clang version ' + (clang or pin) if 'clang' in exe else 'gcc 16.2.0'
+
+            with (patch.object(sys, 'platform', system), patch.object(gate.platform, 'machine', return_value=machine),
+                  patch.dict(os.environ, {'GITHUB_SHA': 'a' * 40, 'YCXX_GCC': 'gcc', 'YCXX_GXX': 'g++',
+                                          'YCXX_CLANG': 'clang', 'YCXX_CLANGXX': 'clang++'}),
+                  patch.object(peers.shutil, 'which', side_effect=lambda name: str(root / name)),
+                  patch.object(peers, 'version', side_effect=banner), patch.object(gate, 'version', side_effect=banner),
+                  patch.object(peers, 'gcc_version', return_value='16.2.1' if fault == 'gcc' else '16.2.0'),
+                  patch.object(subprocess, 'run', side_effect=external), patch.object(gate, 'failures', []),
+                  redirect_stdout(capture)):
+                ok = gate.matrix(None if peers_only else world, root, peers_only, records)
+            if ok and not peers_only:
+                world.same_daemon.assert_called_once_with('C structures peer matrix', 41)
+                self.assertEqual(seen.count(True), seen.count(False))
+                self.assertGreater(seen.count(True), 0)
+        return ok, [json.loads(line) for line in capture.getvalue().splitlines()]
+
+    def test_record_abi_cli(self):
+        # Exercise the real argument parser and peer-only path without loading local pins.
+        output = StringIO()
+        with (patch.object(sys, 'argv', [gate.__file__, '--record-abi', '--peers-only']),
+              patch.object(sys, 'path', sys.path.copy()), patch.object(sys, 'platform', 'linux'),
+              patch.object(gate.platform, 'machine', return_value='x86_64'),
+              patch('tests.driver.toolchain.load_toolchains_env') as load,
+              patch.object(peers, 'peer_driver', side_effect=ValueError('pin mismatch')),
+              patch.object(subprocess, 'run', side_effect=AssertionError('unexpected command')),
+              redirect_stdout(output), self.assertRaises(SystemExit) as exit_status):
+            runpy.run_path(gate.__file__, run_name='__main__')
+        load.assert_called_once_with()
+        self.assertEqual(exit_status.exception.code, 1)
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(True, True))
+        self.assertTrue(all(r['error'] == 'pin mismatch' for r in rows))
+
+    def test_exact_matrix(self):
+        for records, peers_only in product((False, True), repeat=2):
+            with self.subTest(records=records, peers_only=peers_only):
+                ok, rows = self.sweep(records=records, peers_only=peers_only)
+                self.assertTrue(ok)
+                keys = [tuple(row[k] for k in KEY) for row in rows]
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertCountEqual(keys, expected(records, peers_only))
+                totals = dict(peer=28, abi=336) if records else dict(peer=32, wide=4, abi=96)
+                if peers_only:
+                    del totals['abi']
+                self.assertEqual(Counter(r['kind'] for r in rows), totals)
+                self.assertTrue(all(r['passed'] and ('commands' in r) == records for r in rows))
+
+    def test_record_commands_and_receipts(self):
+        for host in HOSTS:
+            with self.subTest(host=host):
+                ok, rows = self.sweep(host)
+                self.assertTrue(ok)
+                darwin = host[0] == 'darwin'
+                for r in rows:
+                    self.assertEqual(r['target'], host[2])
+                    self.assertEqual(r['revision'], 'a' * 40)
+                    provider, header = RECORDS[r['name']]
+                    sources = (provider, 'observer.cpp', header, 'api.h')
+                    base = gate.CORPUS.parent / 'expressions' / r['name']
+                    self.assertEqual(r['inputs'], {s: sha256((base / s).read_bytes()).hexdigest() for s in sources})
+                    commands = r['commands']
+                    self.assertEqual(set(commands), {provider, 'observer.cpp', 'link', 'run'})
+                    self.assertEqual(commands['run'], ['./program'])
+                    objects = (Path(provider).stem + '.o', 'observer.o')
+                    self.assertEqual(r['objects'], {obj: sha256(obj.encode()).hexdigest() for obj in objects})
+                    self.assertEqual(r['sha256'], sha256(b'program').hexdigest())
+                    self.assertEqual(commands['link'][-4:], [*objects, '-o', 'program'])
+                    self.assertEqual(r['status'], dict.fromkeys(commands, 0))
+                    if r['kind'] == 'abi':
+                        self.assertEqual(r['compiler_sha256'], sha256(b'driver').hexdigest())
+                    if r['mode'] == 'resident':
+                        self.assertEqual(r['pid'], 41)
+                    for src, role in ((provider, 'provider'), ('observer.cpp', 'consumer'), ('link', 'consumer')):
+                        cmd, compiler = commands[src], r[role]
+                        ycxx, cpp = compiler == 'ycxx', role == 'consumer'
+                        executable = 'ycxx' if ycxx else {'gcc': ('gcc', 'g++'), 'clang': ('clang', 'clang++')}[compiler][cpp]
+                        self.assertEqual(Path(cmd[0]).name, executable)
+                        if ycxx:
+                            self.assertEqual(cmd[1:5], ['cxx', '--target=' + host[2], '-nostdinc', '-fcompat=' + r['profile']])
+                        else:
+                            self.assertFalse(any(a.startswith('-fcompat=') for a in cmd))
+                            if src != 'link':
+                                self.assertIn(r['opt'], cmd)
+                                self.assertIn('-std=c++26' if cpp else '-std=c23', cmd)
+                                self.assertIn('-pedantic-errors', cmd)
+                        self.assertEqual('-fno-addrsig' in cmd, compiler == 'clang' and not darwin and src != 'link')
+                        self.assertEqual('-no-pie' in cmd, not ycxx and not darwin and src == 'link')
+                        self.assertEqual('-nostdlib' in cmd, ycxx and not darwin and src == 'link')
+
+    def test_duplicate_replacing_missing_case_fails(self):
+        original = gate.cases
+
+        def repeat(*args):
+            rows = list(original(*args))
+            rows[1] = rows[0]
+            return rows
+
+        with patch.object(gate, 'cases', side_effect=repeat):
+            ok, rows = self.sweep(peers_only=True)
+        self.assertFalse(ok)
+        self.assertEqual(len(rows), 28)
+        self.assertEqual([r['error'] for r in rows if not r['passed']], ['duplicate matrix case'] * 4)
+
+    def test_failures_keep_denominator(self):
+        for fault in ('timeout', 'link', 'run', 'restart', 'values.run.o', 'program', 'replace'):
+            with self.subTest(fault=fault):
+                ok, rows = self.sweep(fault=fault)
+                self.assertFalse(ok)
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(True, False))
+                failed = [r for r in rows if not r['passed']]
+                if fault != 'replace':
+                    self.assertTrue(failed)
+                    self.assertTrue(all(r['error'] for r in failed))
+                if fault == 'timeout':
+                    self.assertEqual(failed[0]['diagnostics']['observer.cpp']['stderr'], 'compile timeout')
+                if fault in ('restart', 'values.run.o', 'program'):
+                    self.assertEqual({r['mode'] for r in failed}, {'resident'})
+
+    def test_linux_record_clang_patch_receipts(self):
+        for host in HOSTS[:2]:
+            with self.subTest(host=host):
+                ok, rows = self.sweep(host, peers_only=True, clang='23.1.9')
+                self.assertTrue(ok)
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(True, True))
+                for row in rows:
+                    if row['peer'] == 'clang':
+                        self.assertTrue(row['passed'])
+                        self.assertEqual(row['target'], host[2])
+                        self.assertEqual(row['versions'], {'c': 'clang version 23.1.9', 'c++': 'clang version 23.1.9'})
+
+    def test_linux_record_clang_patch_boundaries(self):
+        for records, host, clang in ((True, HOSTS[0], '23.1.10'), (True, HOSTS[1], '23.1.90'),
+                                     (True, HOSTS[2], '23.1.9'), (False, HOSTS[0], '23.1.9')):
+            with self.subTest(records=records, host=host, clang=clang):
+                ok, rows = self.sweep(host, records=records, peers_only=True, clang=clang)
+                self.assertFalse(ok)
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(records, True))
+                for row in rows:
+                    self.assertEqual(row['passed'], row['peer'] == 'gcc')
+                    if row['peer'] == 'clang':
+                        self.assertIn('clang version ' + clang, row['error'])
+
+    def test_profile_specific_pins(self):
+        for records, host, clang, fault in ((False, HOSTS[0], '23.1.8', None), (True, HOSTS[0], '23.1.5', None),
+                                            (True, HOSTS[2], '23.1.6', None), (True, HOSTS[0], None, 'gcc')):
+            with self.subTest(records=records, host=host, clang=clang, fault=fault):
+                ok, rows = self.sweep(host, records=records, peers_only=True, clang=clang, fault=fault)
+                self.assertFalse(ok)
+                self.assertEqual({r['peer'] for r in rows if not r['passed']}, {'gcc' if fault else 'clang'})

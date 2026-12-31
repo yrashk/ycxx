@@ -222,7 +222,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                 ast::is_function(in, ast::pointee_of(in, function.ret));
   const bool returns_record_pointer = record_pointer(in, function.ret);
   const bool returns_record = in.types.is<ast::TClass>(function.ret) && lookup_member &&
-      admitted_record_parameter(in, function, function.ret, lookup_member->complete(function.ret));
+      admitted_record_parameter(in, function, function.ret, lookup_member->complete_record(function.ret, true));
   if (function.linkage != ast::LangLinkage::c || function.variadic ||
       params.size() != prototype.parameters.size() ||
       (!returns_void && !returns_record_pointer && !returns_record && !returns_enum && !returns_callback &&
@@ -259,7 +259,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type)) &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     const bool record_value = in.types.is<ast::TClass>(type) && lookup_member &&
-        admitted_record_parameter(in, function, type, lookup_member->complete(type));
+        admitted_record_parameter(in, function, type, lookup_member->complete_record(type, true));
     // N3096 §§6.7.6.3, 6.9.1. Keep the nominal type on the incoming
     // object. The ordinary enum operand path handles value conversion.
     const bool enum_value = in.types.is<ast::TEnum>(type) && lookup_enum_integer &&
@@ -1359,7 +1359,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // Reuse the by-value layout check for fixed int arrays too. The
     // declaration initializer already emits their typed ValueInit.
     const auto* layout = lookup_member ? lookup_member->complete(record->type) : nullptr;
-    if (!(layout && layout->integer_parameter_shape) && !simple_integer_record(*record, true))
+    const auto array_record = [&] {
+      if (!layout || !layout->integer_parameter_shape || record->members.size() != 1) return false;
+      const auto field = in.canonical(record->members.front().type);
+      sema::Types types(in, target);
+      return types.is_array(field) && in.canonical(types.rec(field).inner) == ast::builtin(in, ast::Builtin::int_);
+    }();
+    if (!array_record && !simple_integer_record(*record, true))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     // Charge both the automatic slot and aggregate copy scratch. Reuse
     // the local declaration initializer's expansion and storage checks.

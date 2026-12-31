@@ -823,7 +823,11 @@ What is true of the code today. Work in progress and its owners are tracked in
   `pageoff12`), CALL26 and JUMP26 (by B or BL), ADR_GOT_PAGE and LD64_GOT_LO12_NC. The reader
   accepts GCC's `.rodata.str*`/`.rodata.cst*`, `.data.rel.local`, ungrouped `.text.*` (`-O2`'s
   `.text.startup`) and section symbols of the dropped
-  `.note.GNU-stack` and `.comment`; `ycxx archive` requires members of one machine.
+  `.note.GNU-stack` and `.comment`. Local AArch64 data mapping symbols in discarded `.comment`
+  are dropped with the section (#3452). `ycxx archive` requires members of one machine.
+- The AArch64 reader validates `.ARM.attributes` and accepts GCC's zero or omitted feature flags
+  for final links (#3471). GNU property notes and feature assertions need the merge support in
+  #2024.
 - The static ELF linker applies those relocations (a definition's GOT access relaxed to ADRP and
   ADD, other GOT slots filled at link time; a slot's nonzero addend is refused), writes
   `EM_AARCH64`, and aligns load segments to 64 KiB pages by an address bias per segment, given to
