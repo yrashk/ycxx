@@ -334,11 +334,11 @@ public:
                           std::nullopt, limits->volatile_member);
       return structure_value(ast::without_cv(type), depth, CopyUse::initialization);
     }
-    // N3096 §§6.5.2.2, 6.7.10. Only a whole direct call may
-    // supply a nominal enum initializer. The same site check as for
-    // assignment keeps the destination out of nested arguments.
-    if (use == ExpressionUse::integer_value && calls_ && calls_->enum_call && calls_->destination &&
-        in_.types.is<ast::TEnum>(*calls_->destination))
+    // N3096 §§6.5.2.2, 6.7.10, 6.8.6.4. Initializing and returning
+    // an enum both convert as for assignment. Only the outer call
+    // inherits that destination, never a nested argument.
+    if ((use == ExpressionUse::integer_value || use == ExpressionUse::returned_value) &&
+        calls_ && calls_->enum_call && calls_->destination && in_.types.is<ast::TEnum>(*calls_->destination))
       enum_result_site_.emplace(pos_, ast::without_cv(*calls_->destination));
     // A named callback decays identically in a field initializer and
     // a later assignment. Nulls use the ordinary pointer conversion.

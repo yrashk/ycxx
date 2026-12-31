@@ -12246,6 +12246,93 @@ void callback_field_conditions() {
   }
 }
 
+// #4769. N3096 §§6.5.2.2, 6.5.16.1 and 6.8.6.4. The callee's
+// enum result reaches the return without a detour through int.
+void forward_enum_call_results() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string status = "typedef enum { Failed = -1, Done = 7 } Status;\n";
+  const std::string types = "struct Box { int key; }; typedef enum { Stop, Go } Action;\n";
+  const std::string args = "(struct Box *, const void *, unsigned long *, void *, unsigned long *, Action);\n";
+  const auto api = types + "Status send" + args + "Status simple(int);\n";
+  const auto first = status + api + "#define CODE 3\n";
+  const auto moved = "\n" + status + api + "Status simple(int);\n#define CODE 17\n";
+  const auto root = std::string(field_include) +
+      "Status forward(struct Box *p, const void *data, unsigned long size, Action mode) { "
+      "return send(p, data, &size, 0, nullptr, mode); }\n"
+      "Status fixed(void) { return simple(CODE); }\n";
+  field_edits(root, first, moved,
+      {{"typedef enum { Failed = 0, Done = 7 } Status;\n" + api + "#define CODE 3\n", "send"},
+       {status + types + "typedef enum { Bad = -1, Good = 7 } Other; Other send" + args +
+            "Status simple(int);\n#define CODE 3\n", "send"},
+       {first + "Status simple(Status);\n", "simple"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const std::string_view name = i ? "simple" : "send";
+      const auto caller = std::ranges::find(unit.entities, fn.entity, &pl::Entity::id);
+      const auto callee = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (caller == unit.entities.end() || callee == unit.entities.end() ||
+          !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto expr = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::Call>(expr.id)) return false;
+      const auto call = tree.get<ast::Call>(expr.id);
+      const auto prototype = in.types.get<ast::TFunction>(in.canonical(callee->type));
+      const auto nominal = in.canonical(prototype.ret);
+      const auto formals = in.seqs.elements(prototype.params);
+      const auto actual = tree.children(call.args);
+      if (!in.types.is<ast::TEnum>(nominal) || in.canonical(call.info.type) != nominal ||
+          in.canonical(in.types.get<ast::TFunction>(in.canonical(caller->type)).ret) != nominal ||
+          call.function != callee->id || formals.size() != (i ? 1u : 6u) || actual.size() != formals.size()) return false;
+      const auto use = root.find(name);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      const auto at = fn.body_offset + body.front().at + expr.at;
+      if (!site || site->path != field_header || site->offset != layout.find(name) ||
+          s.byte_offset(tu, {fn.item, at}) != use) return false;
+      if (!i) {
+        if (!tree.is<ast::Unary>(actual[2].id)) return false;
+        const auto addr = tree.get<ast::Unary>(actual[2].id);
+        if (addr.op != ast::UnaryOp::address_of || !tree.is<ast::LocalRef>(addr.operand.id) ||
+            tree.get<ast::LocalRef>(addr.operand.id).local != 2 ||
+            s.byte_offset(tu, {fn.item, at + actual[2].at}) != root.find("&size")) return false;
+        for (auto j : {3u, 4u}) {
+          if (!tree.is<ast::ImplicitConversion>(actual[j].id)) return false;
+          const auto cast = tree.get<ast::ImplicitConversion>(actual[j].id);
+          if (cast.conversion != ast::ConversionKind::null_pointer ||
+              in.canonical(cast.info.type) != in.canonical(formals[j])) return false;
+        }
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      if (std::ranges::count(g.nodes, ir::Op::call, &ir::Node::op) != 1) return false;
+      const auto node = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call, &ir::Node::op) - g.nodes.begin());
+      const auto inputs = g.operands_of(node);
+      const auto value = g.results_of(node).back();
+      const auto ret = g.terminator(ir::BlockId{0});
+      if (inputs.size() != formals.size() + 1 || g.value(value).type != ir::Ty::of(nominal) ||
+          g.node(ret).op != ir::Op::ret || g.operands_of(ret).back() != value) return false;
+      for (unsigned j = 0; j < formals.size(); ++j)
+        if (g.value(inputs[j + 1]).type != ir::Ty::of(in.canonical(formals[j]))) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (auto body : {"Status f(int simple) { return simple(1); }", "Status f(void) { return simple(1) + 1; }"}) {
+    const auto text = first + body;
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(text.contains('+') ? "+" : "simple"), text);
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -20646,6 +20733,7 @@ int main(int argc, char** argv) {
     enum_call_field_stores();
     assigned_pointer_loop_reads();
     callback_field_conditions();
+    forward_enum_call_results();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
