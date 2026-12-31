@@ -212,6 +212,30 @@ class RecordAbiPeers(unittest.TestCase):
                 if fault in ('restart', 'values.run.o', 'program'):
                     self.assertEqual({r['mode'] for r in failed}, {'resident'})
 
+    def test_linux_record_clang_patch_receipts(self):
+        for host in HOSTS[:2]:
+            with self.subTest(host=host):
+                ok, rows = self.sweep(host, peers_only=True, clang='23.1.9')
+                self.assertTrue(ok)
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(True, True))
+                for row in rows:
+                    if row['peer'] == 'clang':
+                        self.assertTrue(row['passed'])
+                        self.assertEqual(row['target'], host[2])
+                        self.assertEqual(row['versions'], {'c': 'clang version 23.1.9', 'c++': 'clang version 23.1.9'})
+
+    def test_linux_record_clang_patch_boundaries(self):
+        for records, host, clang in ((True, HOSTS[0], '23.1.10'), (True, HOSTS[1], '23.1.90'),
+                                     (True, HOSTS[2], '23.1.9'), (False, HOSTS[0], '23.1.9')):
+            with self.subTest(records=records, host=host, clang=clang):
+                ok, rows = self.sweep(host, records=records, peers_only=True, clang=clang)
+                self.assertFalse(ok)
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(records, True))
+                for row in rows:
+                    self.assertEqual(row['passed'], row['peer'] == 'gcc')
+                    if row['peer'] == 'clang':
+                        self.assertIn('clang version ' + clang, row['error'])
+
     def test_profile_specific_pins(self):
         for records, host, clang, fault in ((False, HOSTS[0], '23.1.8', None), (True, HOSTS[0], '23.1.5', None),
                                             (True, HOSTS[2], '23.1.6', None), (True, HOSTS[0], None, 'gcc')):
