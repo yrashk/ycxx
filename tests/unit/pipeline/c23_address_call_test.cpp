@@ -13065,6 +13065,100 @@ void subscripted_record_sizes() {
   }
 }
 
+// #4780. N3096 §§6.5.2.2, 6.5.9 and 6.5.16.1. Convert the
+// nominal result for comparison, then assign the C int truth value.
+void assigned_enum_comparisons() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string decl = "Status run(int);\n";
+  const auto first = "typedef enum { Bad = -1, Good = 0 } Status;\n" + decl;
+  const auto moved = "\ntypedef enum { Bad = -1, Good = 9 } Status;\n" + decl;
+  const auto root = std::string(field_include) +
+      "int equal(int x) { int ok; ok = (run(x) == Good); return ok; }\n"
+      "int different(int x) { int ok; ok = (run(x) != Good); return ok; }\n";
+  field_edits(root, first, moved,
+      {{"typedef enum { Bad = -1, Other = 0 } Status;\n" + decl, "Good"},
+       {"typedef enum { Bad = 1, Good = 0 } Status;\n" + decl, "run"},
+       {first + "Status run(Status);\n", "run"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto callee = std::ranges::find(unit.entities, std::string_view("run"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 2 || callee == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto result = in.canonical(in.types.get<ast::TFunction>(in.canonical(callee->type)).ret);
+    if (!in.types.is<ast::TEnum>(result)) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 3 || !tree.is<ast::ExprStmt>(body[1].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(body[1].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (store.op != ast::AssignOp::assign || store.info.type != integer || !tree.is<ast::LocalRef>(store.lhs.id) ||
+          tree.get<ast::LocalRef>(store.lhs.id).local != 1 || !tree.is<ast::Paren>(store.rhs.id)) return false;
+      const auto group = tree.get<ast::Paren>(store.rhs.id);
+      if (group.info.type != integer || !tree.is<ast::ImplicitConversion>(group.operand.id)) return false;
+      const auto truth = tree.get<ast::ImplicitConversion>(group.operand.id);
+      if (truth.conversion != ast::ConversionKind::integral || truth.info.type != integer ||
+          !tree.is<ast::Binary>(truth.operand.id)) return false;
+      const auto cmp = tree.get<ast::Binary>(truth.operand.id);
+      if (cmp.op != (i ? ast::BinaryOp::ne : ast::BinaryOp::eq) || cmp.info.type != ast::builtin(in, ast::Builtin::bool_) ||
+          !tree.is<ast::ImplicitConversion>(cmp.lhs.id) || !tree.is<ast::Literal>(cmp.rhs.id)) return false;
+      const auto promote = tree.get<ast::ImplicitConversion>(cmp.lhs.id);
+      if (promote.conversion != ast::ConversionKind::integral || promote.info.type != integer ||
+          !tree.is<ast::Call>(promote.operand.id)) return false;
+      const auto call = tree.get<ast::Call>(promote.operand.id);
+      const auto value = tree.get<ast::Literal>(cmp.rhs.id);
+      if (call.function != callee->id || in.canonical(call.info.type) != result || value.info.type != integer ||
+          ast::int_bits(in, value.value) != ast::Bits128{layout == first ? 0u : 9u, 0}) return false;
+      for (auto name : {"run", "Good"}) {
+        const auto pos = i ? root.rfind(name) : root.find(name);
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+        if (!site || site->path != field_header || site->offset != layout.find(name)) return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::icmp) != 1 || count(ir::Op::call_ind)) return false;
+      const auto node = [&](ir::Op op) {
+        return ir::NodeId(std::ranges::find(g.nodes, op, &ir::Node::op) - g.nodes.begin());
+      };
+      const auto compared = node(ir::Op::icmp);
+      const auto lhs = ir::NodeId(g.value(g.operands_of(compared).front()).def);
+      if (g.imms_of(compared).front() != std::to_underlying(i ? ir::Pred::ne : ir::Pred::eq) ||
+          g.node(lhs).op != ir::Op::iconv || g.operands_of(lhs).front() != g.results_of(node(ir::Op::call)).back())
+        return false;
+      unsigned writes = 0;
+      for (auto id : g.nodes_of(ir::BlockId{0})) {
+        if (g.node(id).op != ir::Op::store) continue;
+        const auto input = g.value(g.operands_of(id).back());
+        if (input.param) continue;
+        const auto cast = ir::NodeId(input.def);
+        if (input.type != ir::Ty::of(integer) || g.node(cast).op != ir::Op::iconv ||
+            g.operands_of(cast).front() != g.results_of(compared).front()) return false;
+        ++writes;
+      }
+      if (writes != 1) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (auto name : {"Good", "run"}) {
+    const auto text = first + "int f(int x) { int ok; int " + name + " = 0; ok = (run(x) == Good); return ok; }";
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(name), text);
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21479,6 +21573,7 @@ int main(int argc, char** argv) {
     static_table_enumerators();
     callback_parameter_guards();
     subscripted_record_sizes();
+    assigned_enum_comparisons();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

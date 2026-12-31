@@ -1194,7 +1194,10 @@ private:
         return failure(IntExpressionProblem::expected_enum_guard_equality);
       if (pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::identifier)
         return failure_at(pos_ + 1, IntExpressionProblem::expected_guard_enumerator);
-      if (pos_ + 2 != end_) return failure_at(pos_ + 2, IntExpressionProblem::trailing_enum_guard_operand);
+      auto after = pos_ + 2;
+      if (assigned_guard_)
+        while (after < end_ && region_.tokens[after].kind == Tk::r_paren) ++after;
+      if (after != end_) return failure_at(pos_ + 2, IntExpressionProblem::trailing_enum_guard_operand);
       guard_enumerator_ = pos_ + 1;
     }
     const auto callee = indirect ? pointer_value(*indirect).node : decay_function(name, *decl, begin, designator.token);
@@ -2989,12 +2992,27 @@ private:
       if (enum_store && kind() == Tk::identifier && pos_ + 1 < end_ &&
           region_.tokens[pos_ + 1].kind == Tk::l_paren)
         enum_result_site_.emplace(start, type);
+      // N3096 §§6.5.9, 6.5.16.1. A comparison stored in an int has
+      // the same operand conversions as a controlling expression.
+      const auto outer_guard = enum_guard_start_;
+      const auto outer_assigned = assigned_guard_;
+      if (simple && local && type == ast::builtin(in_, ast::Builtin::int_) && calls_ && calls_->enum_call) {
+        auto first = start;
+        while (first < end_ && region_.tokens[first].kind == Tk::l_paren) ++first;
+        if (first + 1 < end_ && region_.tokens[first].kind == Tk::identifier &&
+            region_.tokens[first + 1].kind == Tk::l_paren) {
+          enum_guard_start_ = first;
+          assigned_guard_ = true;
+        }
+      }
       const auto outer_row = row_assignment_site_;
       if (simple && local && discarded_root_ == stores.back().start && ast::is_pointer(in_, type) &&
           admitted_integer_object(in_, ast::pointee_of(in_, type)))
         row_assignment_site_ = start;
       value = expression(depth);
       row_assignment_site_ = outer_row;
+      enum_guard_start_ = outer_guard;
+      assigned_guard_ = outer_assigned;
       enum_result_site_ = outer_result;
       allow_enumerator_ = outer_enumerator;
       if (!value && member && ast::is_pointer(in_, type) &&
@@ -3376,6 +3394,7 @@ private:
   std::optional<u32> negated_name_;
   std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_, row_argument_;
   std::optional<u32> enum_guard_start_, guard_enumerator_;
+  bool assigned_guard_ = false;
   std::optional<std::pair<u32, ast::QualType>> enum_result_site_;
   std::optional<u32> discarded_root_;
   std::optional<u32> first_store_slot_;
