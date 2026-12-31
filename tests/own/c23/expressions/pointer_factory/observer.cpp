@@ -32,5 +32,12 @@ int main() {
     if (implicit_result() != nullptr || creates != 4) return 4;
     if (typed_result(47) != &second || queries != 1 || last != 47) return 5;
     if (typed_result(-5) != nullptr || queries != 2 || last != -5) return 6;
-    return failed || creates != 4;
+    available = &second;
+    if (explicit_const_slot() != &second || creates != 5) return 7;
+    available = &first;
+    if (implicit_const_slot() != &first || creates != 6) return 8;
+    available = nullptr;
+    if (explicit_const_slot() != nullptr || creates != 7) return 9;
+    if (implicit_const_slot() != nullptr || creates != 8) return 10;
+    return failed || queries != 2;
 }

@@ -18,4 +18,14 @@ Sample *typed_result(int key) {
     Sample *p = lookup(key);
     return p;
 }
+
+Sample *explicit_const_slot() {
+    Sample *const p = static_cast<Sample *>(create(sizeof(Sample)));
+    return p;
+}
+
+Sample *implicit_const_slot() {
+    Sample *const p = static_cast<Sample *>(create(sizeof(Sample)));
+    return p;
+}
 }

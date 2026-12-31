@@ -353,7 +353,7 @@ public:
       auto callee = pos_;
       if ((kind() != Tk::l_paren || record_cast_type(callee)) && end_ - callee >= 2 &&
           region_.tokens[callee].kind == Tk::identifier && region_.tokens[callee + 1].kind == Tk::l_paren)
-        return converted_record_store(*calls_->destination, depth, false);
+        return converted_record_store(ast::without_cv(*calls_->destination), depth, false);
     }
     // N3096 §§6.7.10/12, 6.5.16.1. Read a link as for a member
     // store. Literal nulls follow the ordinary expression path below.

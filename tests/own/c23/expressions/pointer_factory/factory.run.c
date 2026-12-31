@@ -17,3 +17,13 @@ Sample *typed_result(int key) {
     Sample *p = lookup(key);
     return p;
 }
+
+Sample *explicit_const_slot(void) {
+    Sample *const p = (Sample *)create(sizeof(Sample));
+    return p;
+}
+
+Sample *implicit_const_slot(void) {
+    Sample *const p = create(sizeof(Sample));
+    return p;
+}
