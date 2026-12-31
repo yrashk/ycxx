@@ -669,6 +669,8 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     out.parameter_struct_tags.push_back({tag.use_token, tag.declaration_token});
   for (const auto& reference : analyzed->record_parameter_typedefs)
     out.record_parameter_typedefs.push_back({reference.use_token, reference.declaration_token});
+  for (const auto& reference : analyzed->callback_parameter_typedefs)
+    out.callback_parameter_typedefs.push_back({reference.use_token, reference.declaration_token});
   for (const auto& reference : analyzed->local_record_typedefs)
     out.local_record_typedefs.push_back({reference.use_token, reference.declaration_token});
   const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {
@@ -877,6 +879,26 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     }
     out.bodies.push_back({id, offset, definition.body.tree});
     out.unit.functions.push_back({declaration.entity, declaration, definition.body, id, offset});
+    // N3096 §§6.2.1, 6.7.6.3. Parameter slots lead the local table.
+    // Use the definition's spelling, even after a differently named
+    // prototype. A shadowing object has a different slot.
+    const auto& parameters = function.written_parameters;
+    const auto callback = [&](const auto& parameter) {
+      const auto type = in.canonical(parameter.object_type);
+      return parameter.name && ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
+    };
+    if (std::ranges::any_of(parameters, callback)) {
+      const auto visit = [&](this auto&& self, const ast::Red& node) -> void {
+        if (node.is<ast::LocalRef>()) {
+          const auto slot = node.get<ast::LocalRef>().local;
+          if (slot < parameters.size() && callback(parameters[slot]))
+            out.callback_parameters.push_back({node.offset(), *parameters[slot].name});
+          return;
+        }
+        node.for_each_child(self);
+      };
+      visit(ast::Red(in.ast, definition.body.tree, definition.begin));
+    }
     for (const auto& [index, token] : definition.static_locals) {
       if (!publish_types_before(token)) return out;
       const auto slot = in.seqs.at(definition.body.locals, index);

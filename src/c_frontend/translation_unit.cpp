@@ -1323,7 +1323,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto found = typedefs.find(name_at(token));
       if (found != typedefs.end() && found->second.va_list_alias) return found->second.type;
     }
-    return lookup_typedef(token);
+    // N3096 §§6.2.1, 6.7.8. The prototype reader has excluded names
+    // hidden by earlier parameters. Keep the written alias before adjustment.
+    const auto type = lookup_typedef(token);
+    if (type && ast::is_pointer(in, *type) && ast::is_function(in, ast::pointee_of(in, *type)))
+      result.callback_parameter_typedefs.push_back({token, typedefs.at(name_at(token)).at.offset});
+    return type;
   };
   const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
     const auto tag = file_tags.find(name_at(token));

@@ -303,6 +303,7 @@ struct FileScopeDeclarations {
   std::vector<std::pair<ast::NameId, ParameterArray>> prototype_arrays;
   std::vector<PrototypeStructTagUse> parameter_struct_tags;
   std::vector<PrototypeTypedefUse> record_parameter_typedefs;
+  std::vector<PrototypeTypedefUse> callback_parameter_typedefs;
   std::vector<PrototypeTypedefUse> local_record_typedefs;
   std::vector<PrototypeTypedefUse> function_member_typedefs;
   std::vector<FileScopeIntObject> objects;

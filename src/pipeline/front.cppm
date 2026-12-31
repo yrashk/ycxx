@@ -137,6 +137,8 @@ struct SemaResult {
   std::vector<PrototypeAttributeSite> prototype_attributes;
   std::vector<SourceDeclarationReference> function_member_typedefs;
   std::vector<SourceDeclarationReference> record_parameter_typedefs;
+  std::vector<SourceDeclarationReference> callback_parameter_typedefs;
+  std::vector<SourceDeclarationReference> callback_parameters;
   std::vector<SourceDeclarationReference> parameter_struct_tags;
   std::vector<SourceDeclarationReference> result_struct_tags;
   std::vector<SourceDeclarationReference> local_record_typedefs;
@@ -4325,6 +4327,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   };
   for (const auto& reference : sema.function_member_typedefs) place_typedef(reference, "function member");
   for (const auto& reference : sema.record_parameter_typedefs) place_typedef(reference, "prototype record");
+  for (const auto& reference : sema.callback_parameter_typedefs) place_typedef(reference, "prototype callback");
   for (const auto& reference : sema.local_record_typedefs) place_typedef(reference, "local record");
   for (const auto& reference : sema.enum_result_typedefs) place_typedef(reference, "prototype result enum");
   for (const auto& reference : sema.record_result_typedefs) place_typedef(reference, "prototype result record");
@@ -4415,6 +4418,8 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   for (const auto& site : sema.member_bound_enumerators)
     place_reference(site, "C member bound enumerator");
   const bool bounds_full = full;
+  for (const auto& site : sema.callback_parameters)
+    place_reference(site, "C callback parameter");
   // Body uses normalize to integer literals. Their distinct source
   // declarations still matter for navigation after value-only edits.
   for (const auto& site : sema.body_enumerators)

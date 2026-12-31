@@ -12567,6 +12567,48 @@ void enum_provider_callback_parameters() {
   check(s.get<pl::Tu>({tu}).object.has_value(), invoke);
 }
 
+// #4782. N3096 §§6.2.1, 6.7.6.3 and 6.7.8. The prototype
+// spelling is independent of the definition's parameter binding.
+void callback_parameter_navigation() {
+  namespace ast = ycxx::ast;
+  const std::string status = "typedef enum { Failed = -1, Done = 7 } Status;\n";
+  const std::string callback = "typedef void (*Visit)(void *);\n";
+  const auto first = status + callback;
+  const auto moved = "\n" + callback + "typedef enum { Failed = -3, Done = 11 } Status;\n";
+  const auto root = std::string(field_include) +
+      "Status run(Visit earlier, void *context, int flag);\n"
+      "Status run(Visit cb, void *ctx, int stop) {\n"
+      "  if (stop || !cb) return Failed;\n"
+      "  { int cb = 0; stop = cb; }\n"
+      "  cb(ctx); return Done;\n"
+      "}\n"
+      "int missing(const Visit cb) { return !cb; }\n";
+  field_edits(root, first, moved, {{status + "typedef void (*Visit)(int);\n", "ctx);"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto resolves = [&](std::size_t pos, std::string_view path, std::size_t offset) {
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      return site && site->path == path && site->offset == offset;
+    };
+    for (auto spelling : {"Visit earlier", "Visit cb,", "Visit cb)"}) {
+      const auto use = root.find(spelling);
+      if (!resolves(use, field_header, layout.find("Visit")) ||
+          !resolves(use + 4, field_header, layout.find("Visit"))) return false;
+    }
+    // Automatic scalar references may have no definition site. They
+    // must never navigate to the callback that the scalar hides.
+    const auto hidden = s.get<pl::DefinitionAt>(
+        {tu, pp::path_id(field_file), static_cast<ast::u32>(root.find("cb;"))});
+    if (hidden && (hidden->path != field_file || hidden->offset != root.find("cb = 0"))) return false;
+    const auto parameter = root.find("cb,");
+    const auto second = root.find("cb) { return");
+    return resolves(root.find("!cb") + 1, field_file, parameter) &&
+           resolves(root.find("cb(ctx)") + 1, field_file, parameter) &&
+           resolves(root.rfind("!cb") + 1, field_file, second) &&
+           resolves(root.find("Failed"), field_header, layout.find("Failed")) &&
+           resolves(root.find("Done"), field_header, layout.find("Done"));
+  });
+}
+
 // #4773. N3096 §§6.5, 6.5.16 and 6.5.16.1. Narrow first, then
 // propagate that value outwards through every intervening assignment.
 void long_member_chains() {
@@ -22138,6 +22180,7 @@ int main(int argc, char** argv) {
     named_enum_call_results();
     automatic_named_enums();
     enum_provider_callback_parameters();
+    callback_parameter_navigation();
     long_member_chains();
     block_static_record_tables();
     tagless_block_tables();
