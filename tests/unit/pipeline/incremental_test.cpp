@@ -781,6 +781,35 @@ int main() {
         "editing a bit-field width republishes the layout and static object bytes");
 }
 
+// #4856. [class.union.general], [expr.const]. Edit only the selected
+// member. A failed read must not change which variant is active.
+void union_constant_edits() {
+  constexpr auto path = "/constant/variant.cpp";
+  for (const std::string declaration : {"union F { int a; unsigned b; };\n",
+                                        "union F { int a : 3; unsigned b : 3; };\n"}) {
+    const auto prefix = declaration + "constexpr F f{-1};\nconstexpr int n = f.";
+    pl::Session warm;
+    for (const bool active : {true, false, true}) {
+      const auto text = prefix + (active ? "a;\n" : "b;\n");
+      pl::Session cold;
+      for (auto* session : {&warm, &cold}) {
+        session->set_source(tu, path, text, "variant.o");
+        const auto& front = session->get<pl::TuFront>(tu);
+        if (active) {
+          check(!front.has_errors(), pl::TuFront::errors(front));
+          continue;
+        }
+        check(front.has_errors() && front.messages.size() == 1 &&
+              front.messages.front().where.contains(":3:") &&
+              front.messages.front().text.contains("inactive") && front.messages.front().text.contains("union"),
+              "a constant read of an inactive variant diagnoses the initializer on line three");
+      }
+      check(pl::TuFront::errors(warm.get<pl::TuFront>(tu)) == pl::TuFront::errors(cold.get<pl::TuFront>(tu)),
+            "union constant diagnostics agree with a cold analysis after each edit and repair");
+    }
+  }
+}
+
 void unnamed_union_members() {
   const std::string value = "union { unsigned code; char bytes[12]; } value, mirror;\n";
   const std::string spare = "union { unsigned code; char bytes[12]; } spare;\n";
@@ -1126,6 +1155,7 @@ int main() {
   records();
   virtual_declarations();
   bit_fields();
+  union_constant_edits();
   unnamed_union_members();
   unnamed_struct_members();
   too_deep();

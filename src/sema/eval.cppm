@@ -759,6 +759,14 @@ private:
     // The currently supported union aggregate initializer gives a value to its first
     // variant only. Its other variants share storage without supplying constant values.
     const std::size_t fields = record->union_ ? std::min<std::size_t>(record->fields.size(), 1) : record->fields.size();
+    // [expr.const] Retain declarations for inactive variants so that
+    // address formation and lvalue-to-rvalue conversion remain distinct.
+    // These variants never participate in filling or capturing the value.
+    for (std::size_t i = fields; i < record->fields.size(); ++i) {
+      const auto& field = record->fields[i];
+      result.inactive_union_members.push_back(
+          {s_->field_access_type(field, type), layout->offsets[i], field.mutable_, field.bit_width});
+    }
     result.fields.reserve(fields);
     for (std::size_t i = 0; i < fields; ++i) {
       const FieldRec& field = record->fields[i];

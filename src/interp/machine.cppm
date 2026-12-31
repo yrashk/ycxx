@@ -72,6 +72,9 @@ struct ConstantRecordLayout {
   bool dynamic = false;
   std::optional<ConstantRecordBase> primary_base{};
   bool flat_array_element = false;
+  // [class.union.general] The C++ constant evaluator can form the other
+  // members' addresses without adding cells to the initialized aggregate.
+  std::vector<ConstantRecordField> inactive_union_members{};
 };
 
 struct VirtualTarget {
@@ -255,6 +258,11 @@ private:
     bool dynamic;
     std::optional<ConstantRecordBase> primary_base;
     bool flat_array_element;
+    std::vector<ConstantRecordField> inactive_union_members{};
+    const ConstantRecordField* inactive_member(u64 index) const {
+      if (index < fields.size() || index - fields.size() >= inactive_union_members.size()) return nullptr;
+      return &inactive_union_members[index - fields.size()];
+    }
   };
   struct Object {
     QualType type{};
@@ -358,7 +366,12 @@ private:
   void fill_zero(QualType t, u32 cell, const RecordStorage* record);
   bool fill_constant(QualType t, u32 cell, ConstId value, const RecordStorage* array_record = nullptr);
   bool fill_record_constant(const RecordStorage& record, u32 cell, ConstId value);
-  std::optional<Place> resolve(const Value& p, std::span<const u64> extra, bool& past);
+  struct InactiveVariant {
+    const ConstantRecordField* field = nullptr;
+    bool terminal = false;
+  };
+  std::optional<Place> resolve(const Value& p, std::span<const u64> extra, bool& past,
+                               InactiveVariant* inactive = nullptr);
   Flow locate(const Value& p, std::span<const u64> extra, QualType t, Use use, bool volatile_, Place& out);
   bool pending_subobject(const Place& p) const;
   void set_lifetime(const Place& p, bool complete, Life life);
@@ -651,6 +664,7 @@ const Machine::RecordStorage* Machine::local_scalar_array_storage(QualType t) {
 std::optional<Machine::RecordStorage> Machine::build_record_storage(QualType type,
                                                                    const ConstantRecordLayout& layout) {
   RecordStorage record{type, layout.size, 0, {}, {}, layout.dynamic, layout.primary_base, layout.flat_array_element};
+  if (config_.mode == Mode::constant) record.inactive_union_members = layout.inactive_union_members;
   record.bases.reserve(layout.bases.size());
   for (const auto& base : layout.bases) {
     const auto* nested = record_storage(base.type);
@@ -778,8 +792,10 @@ bool Machine::fill_record_constant(const RecordStorage& record, u32 cell, ConstI
 
 // The subobject `p` designates, followed by `extra`. `past` is set when it is one past the end
 // of an object; then the place is the object it is past. None when the path does not fit the
-// object's type.
-std::optional<Machine::Place> Machine::resolve(const Value& p, std::span<const u64> extra, bool& past) {
+// object's type or names an inactive variant. In the latter case the
+// caller may obtain the declaration, never a place in the active storage.
+std::optional<Machine::Place> Machine::resolve(const Value& p, std::span<const u64> extra, bool& past,
+                                               InactiveVariant* inactive) {
   if (p.displacement() != 0) return std::nullopt;
   const Object& ob = objects_[p.ref];
   Place pl{p.ref, ob.cell0, ob.ncells, ob.type};
@@ -815,7 +831,10 @@ std::optional<Machine::Place> Machine::resolve(const Value& p, std::span<const u
     // The layout describes the class independently of cv.
     if (path[i].step == ir::Step::field && record && similar(pl.type, record->type)) {
       const auto index = path[i].index;
-      if (index >= record->fields.size()) return std::nullopt;
+      if (index >= record->fields.size()) {
+        if (inactive) *inactive = {record->inactive_member(index), i + 1 == path.size()};
+        return std::nullopt;
+      }
       const auto& field = record->fields[index];
       pl.type = field.layout.type;
       pl.cell0 += field.cell;
@@ -850,7 +869,10 @@ Machine::Flow Machine::locate(const Value& p, std::span<const u64> extra, QualTy
   const Object& ob = objects_[p.ref];
   if (!ob.storage && use != Use::gcc_member_receiver) return fail(Reason::storage_ended);
   bool past = false;
-  auto pl = resolve(p, extra, past);
+  InactiveVariant inactive;
+  auto pl = resolve(p, extra, past, &inactive);
+  if (inactive.field && (use == Use::read || use == Use::callee_read))
+    return fail(Reason::inactive_union_member);
   if (!pl) return fail(Reason::past_end_access);
   if (past) return fail(Reason::past_end_access);
   if (!accessible_as(pl->type, t)) return fail(Reason::access_type);
@@ -1727,9 +1749,15 @@ Machine::Flow Machine::pointer_index(const Value& p, QualType elem, u32& base_pa
   Value whole = p;
   whole.past = false;
   whole.hi = 0;
-  auto pl = resolve(whole, {}, past);
-  if (!pl || past) return fail(Reason::ill_formed);
-  if (!similar(pl->type, elem)) return fail(Reason::pointer_type);
+  InactiveVariant inactive;
+  const auto place = resolve(whole, {}, past, &inactive);
+  if (past || (!place && (!inactive.field || !inactive.terminal || inactive.field->bit_width)))
+    return fail(Reason::ill_formed);
+  const auto type = place ? place->type : inactive.field->type;
+  // No storage layout is materialized for an inactive record. Do not
+  // let a missing byte stride alias its one-past pointer to its start.
+  if (!similar(type, elem) || (!place && !storage_extent(type, nullptr).bytes))
+    return fail(Reason::pointer_type);
   base_path = path;
   index = p.past ? 1 : delta;
   bound = 1;
@@ -1979,6 +2007,13 @@ i64 Machine::offset_of(const Value& p) {
       return i64(base.offset + (p.past ? base.size : 0)) + p.displacement();
     }
     if (st.step == ir::Step::field) {
+      if (const auto* inactive = record->inactive_member(st.index)) {
+        // A path accepted by ptr_member can end at an inactive variant.
+        off += i64(inactive->offset);
+        cur = inactive->type;
+        record = nullptr;
+        continue;
+      }
       const auto& field = record->fields[st.index];
       off += i64(field.layout.offset);
       cur = field.layout.type;
