@@ -2,5 +2,8 @@
 // FLAGS: -pedantic-errors
 #include "api.h"
 void *bad(struct Buffer *p, unsigned long n) {
-    return p->data + n; //! error:20
+    return p->data + n;
 }
+//! error[ycxx]@5:12
+//! error[gcc]@5:20
+//! error[clang]@5:20

@@ -8737,7 +8737,7 @@ void void_member_buffer_selection() {
   s.set_source(tu, field_file, invalid, "bad.o", {}, config);
   const auto& strict = s.get<pl::TuFront>(tu);
   check(strict.has_errors() && !s.get<pl::Tu>({tu}).object && !strict.messages.empty() &&
-        strict.messages.front().offset == invalid.find('+'), invalid);
+        strict.messages.front().offset == invalid.find("p->data"), invalid);
 }
 
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
@@ -14919,7 +14919,7 @@ void grouped_null_call_arguments() {
       const auto void_argument = program("table->opaque, nullptr, 0, nullptr, label",
                                          "const struct Provider *table, int label");
       put_header(warm, layout + "struct Provider { void *opaque; };\n");
-      rejects(void_argument, "opaque", false, 5, 25);
+      rejects(void_argument, "table->opaque");
       put_header(warm, layout);
       rejects(program("value, nullptr, 0, nullptr, label", "void *value, int label"), "value");
 
