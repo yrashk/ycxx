@@ -439,8 +439,14 @@ void file_scope_assertions() {
       if (has_message) {
         const auto value = in.values.get<ast::VString>(assertion.message);
         constexpr std::array<ast::u32, 13> expected{'c','h','e','c','k','e','d',' ','o','n','c','e',0};
-        check(std::ranges::equal(in.seqs.elements(value.units), expected),
-              "preserve the decoded ordinary string and its terminator as a shared VString");
+        // #3968. N3096 §§6.4.5, 6.7.11. A message uses the same unqualified
+        // array as an ordinary C expression, including its terminal zero.
+        sema::Types types(in, target);
+        const auto chars = types.array(ast::builtin(in, ast::Builtin::char_), expected.size());
+        const auto units = in.intern_seq(std::span<const ast::u32>(expected));
+        check(value.type == chars && std::ranges::equal(in.seqs.elements(value.units), expected) &&
+              assertion.message == in.intern_value(ast::VString{chars, units}),
+              "preserve the C message's char array type, exact bound, units and constant identity");
       }
     }
 

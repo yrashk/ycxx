@@ -41,6 +41,77 @@ std::optional<std::vector<std::uint8_t>> object_bytes(pl::Session& session) {
   return std::move(*bytes);
 }
 
+// #3968. N3096 §§6.4.5, 6.3.2.1 and [lex.string], [conv.array].
+// Switch only the language of one input. C adds const after decay,
+// while C++ already has an array of const char.
+void string_literal_language_edits() {
+  namespace ast = ycxx::ast;
+  using Standard = ycxx::lex::SourceStandard;
+  const auto inspect = [](pl::Session& session, bool cpp, bool qualified) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto body = unit.functions.front().body.tree;
+    if (!tree.is<ast::Compound>(body)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(body).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+    const auto call = tree.get<ast::Return>(stmts.front().id).value.id;
+    if (!tree.is<ast::Call>(call)) return false;
+    const auto args = tree.children(tree.get<ast::Call>(call).args);
+    if (args.size() != 1 || !tree.is<ast::ImplicitConversion>(args.front().id)) return false;
+    auto decay = tree.get<ast::ImplicitConversion>(args.front().id);
+    const auto character = ast::builtin(in, ast::Builtin::char_);
+    const auto constant = ast::with_cv(character, ast::Cv::const_);
+    if (!cpp && qualified) {
+      if (decay.conversion != ast::ConversionKind::qualification || decay.info.type != ast::pointer_to(in, constant) ||
+          !tree.is<ast::ImplicitConversion>(decay.operand.id)) return false;
+      decay = tree.get<ast::ImplicitConversion>(decay.operand.id);
+    }
+    const auto element = cpp ? constant : character;
+    if (decay.conversion != ast::ConversionKind::array_to_pointer || decay.info.type != ast::pointer_to(in, element) ||
+        !tree.is<ast::Literal>(decay.operand.id)) return false;
+    const auto literal = tree.get<ast::Literal>(decay.operand.id);
+    if (!in.types.is<ast::TArray>(literal.info.type) || !in.values.is<ast::VString>(literal.value)) return false;
+    const auto array = in.types.get<ast::TArray>(literal.info.type);
+    const auto value = in.values.get<ast::VString>(literal.value);
+    constexpr std::array<ast::u32, 4> units{'A', 0, 'B', 0};
+    return array.elem == element && array.bound != ast::ConstId::none &&
+           ast::int_bits(in, array.bound) == ast::Bits128{4, 0} && value.type == literal.info.type &&
+           std::ranges::equal(in.seqs.elements(value.units), units);
+  };
+  pl::Session warm;
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.compatibility = mode;
+    config.target = &ast::x86_64_linux;
+    for (bool qualified : {true, false}) {
+      const auto text = std::string(qualified ? "int read_text(const char *);" : "int read_text(char *);") +
+                        R"(int send(void) { return read_text("A\0" "B"); })";
+      const auto compile = [&](Standard language) {
+        config.standard = language;
+        const bool cpp = language == Standard::cxx26;
+        pl::Session cold;
+        for (auto* session : {&warm, &cold}) {
+          session->set_source(tu, "/c23-string/share.c", text, "share.o", {}, config);
+          if (cpp && !qualified)
+            check(session->get<pl::TuFront>(tu).has_errors() && !object_bytes(*session),
+                  "C++ cannot decay a literal to a mutable char pointer");
+          else
+            check(inspect(*session, cpp, qualified) && object_bytes(*session),
+                  "the language determines the original string array and its decay");
+        }
+        const auto bytes = object_bytes(warm);
+        check(bytes == object_bytes(cold), "cold and resident literal objects agree after a language switch");
+        return bytes;
+      };
+      const auto before = compile(Standard::c23);
+      compile(Standard::cxx26);
+      check(compile(Standard::c23) == before, "switching back restores the original C object");
+    }
+  }
+}
+
 // #4465. N3096 §§6.2.4, 6.7.2.3 and 6.7.10. The local's nominal
 // type is unchanged when a header edit changes the storage it needs.
 void automatic_record_storage() {
@@ -23016,6 +23087,7 @@ int main(int argc, char** argv) {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     function_scope_labels();
     jumps_across_array_typedefs();
+    string_literal_language_edits();
     automatic_record_storage();
     automatic_record_aliases();
     scalar_result_record_locals();

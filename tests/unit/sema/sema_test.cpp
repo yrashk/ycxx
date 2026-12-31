@@ -171,8 +171,10 @@ int report() { return inspect("Q", "", "A\0B", "\x41" "\000" "B", u"A\0B"); }
     const auto decay = a.get<ast::ImplicitConversion>(args[i].id);
     const auto literal = a.get<ast::Literal>(decay.operand.id);
     const bool typed = a.ins.types.is<ast::TArray>(literal.info.type) && a.ins.values.is<ast::VString>(literal.value);
+    const auto width = i == 3 ? 3u : 1u;
     check(typed && literal.info.category == ast::ValueCategory::lvalue &&
           decay.conversion == ConversionKind::array_to_pointer && decay.info.type == ast::pointer_to(a.ins, element) &&
+          decay.operand.at == 0 && a.ins.ast.width(args[i].id) == width && a.ins.ast.width(decay.operand.id) == width &&
           a.pre.region.site(call_at + args[i].at + decay.operand.at).offset == source.find(spellings[i]), spellings[i]);
     if (!typed) continue;
     const auto array = a.ins.types.get<ast::TArray>(literal.info.type);
@@ -185,6 +187,13 @@ int report() { return inspect("Q", "", "A\0B", "\x41" "\000" "B", u"A\0B"); }
   }
   check(constants.size() == args.size() && constants[2] == constants[3] && constants[2] != constants[4],
         "constant identity includes the element type and the full decoded sequence");
+  if (constants.size() != args.size()) return;
+  // #3968. N3096 §6.4.5 and [lex.string]. Sharing code units must
+  // preserve the qualification of each language's array in one interner.
+  const auto c = sema::make_string_literal(a.w.types, a.w.values, ast::builtin(a.ins, Builtin::char_), {'A', 0, 'B'});
+  const auto cpp = a.ins.values.get<ast::VString>(constants[2]);
+  check(c.type != cpp.type && c.value != constants[2] && a.ins.values.get<ast::VString>(c.value).units == cpp.units,
+        "identical bytes in char[4] and const char[4] have distinct typed constants");
 }
 
 void qualified_array_expression_decay() {
