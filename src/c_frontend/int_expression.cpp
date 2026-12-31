@@ -1000,7 +1000,10 @@ private:
             // use the first-store fact. The ordinary prototype checks
             // below still enforce nominal identity and qualification.
             const bool void_statement = discarded_void && discarded_root_ == begin;
-            if (!indirect && (fn.ret == int_type || enum_call || void_statement) && record_pointer(in_, param))
+            // N3096 §§6.3.2.3, 6.5.16.1. Converting a proven record
+            // pointer to void * needs the same read, without a dereference.
+            if (!indirect && (fn.ret == int_type || enum_call || void_statement) &&
+                (record_pointer(in_, param) || context_pointer(param)))
               assigned_argument_ = at;
           } else if (kind() == Tk::amp) {
             // N3096 §6.3.2.3. Form the object address before converting

@@ -13257,6 +13257,90 @@ void short_circuit_enum_assignments() {
   }
 }
 
+// #4784. N3096 §§6.3.2.3, 6.5.2.2 and 6.5.16.1.
+// The void pointer comes from the assigned slot, not a record load.
+void assigned_record_cleanup() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "struct Cell { int key; }; struct Cell *pick(int);\n";
+  const auto first = types + "void cleanup(void *);\n#define INDEX 3\n";
+  const auto moved = "\n" + types + "void cleanup(const void *);\n#define INDEX 9\n";
+  const std::string start = "int run(int n) { struct Cell *q; ";
+  const std::string assign = "q = pick(INDEX); ";
+  const std::string use = "cleanup(q); return n; }\n";
+  const auto root = field_include + start + assign + use;
+  field_edits(root, first, moved, {{types + "void cleanup(int *);\n#define INDEX 3\n", "q);"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto sink = std::ranges::find(unit.entities, std::string_view("cleanup"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || sink == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 2 || !(slots[1].flags & ast::local_flag::indeterminate) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto pointer = in.canonical(slots[1].type);
+    const auto formal = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_,
+                                                       layout == first ? ast::Cv::none : ast::Cv::const_));
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 4 || !tree.is<ast::ExprStmt>(body[2].id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(body[2].id).expr;
+    if (!tree.is<ast::Call>(expr.id)) return false;
+    const auto call = tree.get<ast::Call>(expr.id);
+    const auto args = tree.children(call.args);
+    if (call.function != sink->id || args.size() != 1 || !tree.is<ast::ImplicitConversion>(args.front().id))
+      return false;
+    const auto cast = tree.get<ast::ImplicitConversion>(args.front().id);
+    if (cast.conversion != ast::ConversionKind::pointer || cast.info.type != formal ||
+        !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+    const auto at = fn.body_offset + body[2].at + expr.at + args.front().at;
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+        !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 1 ||
+        s.byte_offset(tu, {fn.item, at}) != root.find("q);")) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    std::optional<ir::ValueId> selected, slot;
+    unsigned calls = 0;
+    for (auto node : g.nodes_of(ir::BlockId{0})) {
+      const auto inputs = g.operands_of(node);
+      if (g.node(node).op == ir::Op::store && selected == inputs.back()) slot = inputs[1];
+      if (g.node(node).op != ir::Op::call) continue;
+      if (++calls == 1) {
+        selected = g.results_of(node).back();
+        if (g.value(*selected).type != ir::Ty::of(pointer)) return false;
+      } else {
+        if (!slot || g.imms_of(node).front() != std::to_underlying(sink->id) ||
+            g.value(inputs.back()).type != ir::Ty::of(formal)) return false;
+        const auto conversion = ir::NodeId(g.value(inputs.back()).def);
+        if (g.node(conversion).op != ir::Op::ptr_cast) return false;
+        const auto load = ir::NodeId(g.value(g.operands_of(conversion).front()).def);
+        if (g.node(load).op != ir::Op::load || g.operands_of(load)[1] != *slot) return false;
+      }
+    }
+    return calls == 2 && !std::ranges::count(g.nodes, ir::Op::copy, &ir::Node::op);
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& text) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind("q);"), text);
+  };
+  reject(first + start + use);
+  reject(first + start + "if (n) { " + assign + "} " + use);
+  reject(first + start + "if (n) goto skip; " + assign + "skip: " + use);
+  reject(first + start + assign + "{ struct Cell *q; cleanup(q); } return n; }");
+  reject(first + "typedef int (*Callback)(int); int f(Callback q) { cleanup(q); return 0; }");
+  const std::string frozen = "struct Cell { int key; }; const struct Cell *pick(int);\n";
+  const std::string body = "int run(int n) { const struct Cell *q; q = pick(n); " + use;
+  reject(frozen + "void cleanup(void *);\n" + body);
+  source(s, field_file, frozen + "void cleanup(const void *);\n" + body);
+  check(s.get<pl::Tu>({tu}).object.has_value(), "cleanup preserves an assigned pointer's const pointee");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21673,6 +21757,7 @@ int main(int argc, char** argv) {
     subscripted_record_sizes();
     assigned_enum_comparisons();
     short_circuit_enum_assignments();
+    assigned_record_cleanup();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
