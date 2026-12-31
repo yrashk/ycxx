@@ -1804,7 +1804,8 @@ private:
     // Unevaluated arithmetic needs the same promoted operand type.
     // N3096 §§6.3.2.1, 6.5.8. Keep a pointer designator for
     // pointer_value and the same operand checks as a named pointer.
-    if (!scalar || ast::is_pointer(in_, type) || (member->enum_integer && kind() == Tk::equal) ||
+    if (!scalar || ast::is_pointer(in_, type) ||
+        (member->enum_integer && assignment_site_ == begin && kind() == Tk::equal) ||
         ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
     return integer_object_value(field, member->enum_integer);
   }
@@ -2728,7 +2729,11 @@ private:
     std::vector<Destination> stores;
     u32 chained_fields = 0;
     u32 start = pos_;
+    // Only the leftmost designator can be the destination here.
+    // In a + p->field = x the field still undergoes an ordinary read.
+    const auto outer_site = std::exchange(assignment_site_, start);
     auto value = expression(depth);
+    assignment_site_ = outer_site;
     while (value) {
       const auto written = sema::assignment_operator(kind());
       if (!written) break;
@@ -3215,6 +3220,7 @@ private:
   u32 effects_ = 0;
   u32 frames_ = 0;
   u32 root_ = 0;
+  std::optional<u32> assignment_site_;
   std::optional<u32> measured_name_;
   std::optional<u32> address_name_;
   std::optional<u32> record_operand_site_;
