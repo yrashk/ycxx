@@ -79,6 +79,15 @@ translation units. The driver checks each compilation, links the two objects
 in order and checks the program's exit status. The clause map uses the
 manifest name so a single execution contributes one result.
 
+The [ordered record cases](../tests/own/c23/ordered-records) declare each
+type independently. They pass a tagged structure by value, relay an opaque
+pointer back to its defining unit and access compatible tagless structures
+with different typedef names. Each negative control puts the conflicting
+declarations in one scope. An incompatible external declaration in a
+separate translation unit would introduce undefined behavior (N3096
+§6.2.7/2). The resident test edits the header, checks both objects against
+cold output and verifies recovery after a preprocessing error.
+
 The hosted library case `atomic/hosted-operations.run.c`, three malformed
 GNU nothrow cases, two malformed GNU nonnull cases, two invalid GNU
 always_inline argument cases, two GNU-only restrict cases and malformed
