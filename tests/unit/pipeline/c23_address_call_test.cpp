@@ -11181,6 +11181,58 @@ void fixed_member_element_compounds() {
   });
 }
 
+// #4755. N3096 §§6.3.2.1, 6.5.2.3 and 6.5.16.1.
+void assigned_local_member_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string inner = "struct Inner { int key; };\n";
+  const std::string call = "struct Outer *choose(int);\n";
+  const auto first = inner + "struct Outer { int tag; struct Inner inner; };\n" + call;
+  const auto moved = inner + "struct Outer { struct Inner inner; int tag; };\n" + call;
+  const std::string start = "int set(int n) { struct Outer *p; ";
+  const std::string use = "p->tag = n; do { (&p->inner)->key = 0; } while (0); return n; }";
+  const auto root = field_include + start + "p = choose(n); " + use;
+  field_edits(root, first, moved,
+      {{inner + "struct Outer { int other; struct Inner inner; };\n" + call, "tag"},
+       {inner + "struct Outer { int tag; const struct Inner inner; };\n" + call, "key"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 2 || !(slots[1].flags & ast::local_flag::indeterminate)) return false;
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find("inner"))});
+    if (!site || site->path != field_header || site->offset != layout.find("inner;")) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::call) != 1 || count(ir::Op::ptr_member) != 3) return false;
+    const auto invoke = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call, &ir::Node::op) - g.nodes.begin());
+    const auto result = g.results_of(invoke).back();
+    std::optional<ir::ValueId> slot;
+    unsigned reads = 0, writes = 0;
+    for (ast::u32 i = 0; i < g.nodes.size(); ++i) {
+      const auto op = g.nodes[i].op;
+      const auto args = g.operands_of(ir::NodeId(i));
+      if (op == ir::Op::store && args.back() == result) slot = args[1];
+      if (op == ir::Op::load && args[1] == slot) ++reads;
+      if (op == ir::Op::store && !g.value(args[1]).param &&
+          g.node(ir::NodeId(g.value(args[1]).def)).op == ir::Op::ptr_member) ++writes;
+    }
+    return slot && reads == 2 && writes == 2;
+  });
+  pl::Session s;
+  for (const auto bypass : {"", "if (n) { p = choose(n); } ", "if (n) goto skip; p = choose(n); skip: ; "}) {
+    const auto text = first + start + bypass + use;
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find("p->tag"), text);
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19562,6 +19614,7 @@ int main(int argc, char** argv) {
     grouped_embedded_record_stores();
     fixed_member_element_updates();
     fixed_member_element_compounds();
+    assigned_local_member_stores();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

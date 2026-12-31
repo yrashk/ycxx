@@ -1381,8 +1381,13 @@ private:
                   (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind != Tk::arrow);
               // N3096 §§6.3.2.1, 6.5.2.1. The subscript reads the
               // pointer, then follows the ordinary element designation path.
-              const bool indexed_statement = indexed && calls_->record_store.has_value();
-              const bool assigned_read = (guard_read || assigned_argument_ == pos_ || indexed_statement) &&
+              // N3096 §6.5.2.3. An arrow receiver needs the same
+              // dominating assignment as a subscript base. Retain the
+              // statement context and the enclosing jump checks.
+              const bool arrow = record_operand_site_ == pos_ && pos_ + 1 < end_ &&
+                                 region_.tokens[pos_ + 1].kind == Tk::arrow;
+              const bool receiver = (indexed || arrow) && calls_->record_store.has_value();
+              const bool assigned_read = (guard_read || assigned_argument_ == pos_ || receiver) &&
                                          calls_->assigned_slot &&
                                          (*calls_->assigned_slot)(*slot);
               if (use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
