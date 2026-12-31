@@ -852,6 +852,64 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto record = completed.find(types.class_of(type));
     return record != completed.end() && !record->second.union_;
   };
+  const auto read_alignment = [&](u32& next, LookupIntEnumerator lookup) -> std::expected<FileScopeObjectAlignment, TranslationUnitError> {
+    const u32 keyword = next++;
+    if (!native_layout) return failure(keyword, unsupported_aligned_object);
+    if (kind(next) != l_paren) return failure(next, expected_alignment_open_paren);
+    const u32 begin = ++next;
+    u32 depth = 0;
+    for (;; ++next) {
+      const auto token = kind(next);
+      if (token == r_paren && depth == 0) break;
+      if (token == eof || token == semi || token == r_brace)
+        return failure(next, expected_alignment_close_paren);
+      if (token == l_brace)
+        return failure(next, depth == 0 ? expected_alignment_close_paren : unsupported_alignment_operand);
+      if (token == l_paren) ++depth;
+      if (token == r_paren) --depth;
+    }
+    const u32 end = next++;
+
+    // Resolve the bounded builtin type-name form directly as alignof(type).
+    // Both forms specify a requirement for this declaration (N3096 §6.7.5/3,6–7,
+    // N3220 §6.7.6/3,6–7).
+    constexpr u32 max_alignment = 32;  // verified static placement on the native ELF and Mach-O paths
+    BuiltinSpecifiers operand;
+    u32 after_type = begin;
+    while (after_type < end && operand.add(kind(after_type), after_type)) ++after_type;
+    if (after_type != begin) {
+      if (after_type != end) return failure(after_type, unsupported_alignment_operand);
+      const auto type = operand.resolve(in);
+      if (!type) return failure(type.error().token, type.error());
+      if (!*type || !ast::builtin_of(in, **type)) return failure(begin, unsupported_alignment_operand);
+      const auto builtin = *ast::builtin_of(in, **type);
+      if (builtin == ast::Builtin::void_) return failure(begin, invalid_alignment_type);
+      const auto bytes = target[builtin].align;
+      if (bytes == 0) return failure(begin, unsupported_alignment_operand);
+      if (bytes > max_alignment) return failure(begin, unsupported_alignment_value);
+      return FileScopeObjectAlignment{bytes, keyword};
+    }
+    if (begin == end) return failure(begin, unsupported_alignment_operand);
+    if (end - begin > ast::max_node_index / 8) return failure(begin, unsupported_alignment_operand);
+    auto scope = file_scope;
+    scope.lookup_enumerator = lookup;
+    const auto value = evaluate_scalar(std::nullopt, begin, end, scope);
+    if (!value) return failure(value.error().token, unsupported_alignment_operand);
+    if (!in.values.is<ast::VInt>(*value)) return failure(begin, unsupported_alignment_operand);
+    const auto type = ast::builtin_of(in, in.values.get<ast::VInt>(*value).type);
+    if (!type || !ast::is_integral(*type)) return failure(begin, unsupported_alignment_operand);
+
+    // Check the typed value before narrowing it. Zero is a written specifier
+    // with no placement effect. A supported nonzero value is a power of two.
+    const auto bits = ast::int_bits(in, *value);
+    const bool positive_power = bits.hi != 0 ? bits.lo == 0 && std::has_single_bit(bits.hi)
+                                             : std::has_single_bit(bits.lo);
+    if ((ast::is_signed(target, *type) && ast::is_negative(bits)) ||
+        (!ast::wide::is_zero(bits) && !positive_power))
+      return failure(begin, invalid_alignment_value);
+    if (bits.hi != 0 || bits.lo > max_alignment) return failure(begin, unsupported_alignment_value);
+    return FileScopeObjectAlignment{u32(bits.lo), keyword};
+  };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
                                      const auto& function_type, std::optional<LookupTypedef> block = std::nullopt)
@@ -885,7 +943,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // only until the type is known. The member can reuse that spelling.
       auto type_site = start;
       bool explicit_signed = false;
-      while (block ? specs.add(kind(pos), pos) : specs.add(kind(pos), pos, LookupTypedef{declared_typedef})) {
+      std::optional<FileScopeObjectAlignment> alignment;
+      for (;;) {
+        if (kind(pos) == kw_alignas) {
+          if (block) return failure(pos, unsupported_record_member);
+          const auto request = read_alignment(pos, LookupIntEnumerator{member_enumerator});
+          if (!request) return std::unexpected(request.error());
+          if (request->bytes > 16) return failure(request->token, unsupported_record_layout);
+          if (!alignment || request->bytes > alignment->bytes) alignment = *request;
+          continue;
+        }
+        if (!(block ? specs.add(kind(pos), pos) : specs.add(kind(pos), pos, LookupTypedef{declared_typedef}))) break;
         if (kind(pos) == identifier) type_site = pos;
         if (kind(pos) == kw_signed) explicit_signed = true;
         ++pos;
@@ -1090,6 +1158,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto layout = placement ? placement : types.fixed_scalar_placement(field_type);
         if (!layout) return failure(token, unsupported_record_member);
         auto field = *layout;
+        // N3096 §6.7.5. The strongest request applies to each declarator.
+        // Preserve the natural type and publish the same overrides as C++.
+        ast::u8 written = 0;
+        ast::u8 stronger = 0;
+        if (alignment) {
+          if (kind(pos) == colon) return failure(alignment->token, invalid_alignment_declaration);
+          if (!builtin || !ast::is_integral(*builtin) || ast::is_pointer(in, field_type) || kind(pos) == l_square)
+            return failure(alignment->token, unsupported_record_member);
+          written = ast::u8(alignment->bytes);
+          if (written && written < field.align) return failure(alignment->token, alignment_below_natural);
+          if (written > field.align) field.align = stronger = written;
+        }
         const bool pointer_array = kind(pos) == l_square && ast::is_pointer(in, field_type);
         if (kind(pos) == colon) {
           if (after_comma && !bit_field_list) return failure(pos, unsupported_member_declarator);
@@ -1181,7 +1261,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           for (const auto& leaf : children[*inline_record].members)
             if (auto added = bind(leaf.name, leaf.name_token); !added) return added;
         } else if (auto added = bind(name, token); !added) return added;
-        members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width},
+        members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width,
+                            .explicit_alignment = stronger, .written_alignment = written},
                            token, after_comma ? std::nullopt : introduced_tag, inline_record});
         placements.push_back(field);
         ++pos;
@@ -1218,7 +1299,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // one member spells a tag directly and the other uses a synonym.
       const auto& first = records[prior->second.index];
       const auto same_field = [&](const RecordMember& a, const RecordMember& b) {
-        return a.name == b.name && a.bit_width == b.bit_width && in.same_type(a.type, b.type);
+        return a.name == b.name && a.bit_width == b.bit_width &&
+               a.written_alignment == b.written_alignment && in.same_type(a.type, b.type);
       };
       const auto matches = [&](const RecordMember& a, const RecordMember& b) {
         if (!same_field(a, b)) {
@@ -1227,7 +1309,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // This is a redeclaration exception only. Never make the tags
           // compatible or replace the first member type or its placement.
           if (compatibility != ast::Compatibility::clang || is_union || a.inline_record || b.inline_record ||
-              a.name != b.name || a.bit_width != b.bit_width) return false;
+              a.name != b.name || a.bit_width != b.bit_width || a.written_alignment != b.written_alignment) return false;
           const auto left = in.canonical(a.type);
           const auto right = in.canonical(b.type);
           return ast::cv_of(left) == ast::cv_of(right) &&
@@ -1301,7 +1383,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                      members.size() <= 4 && depth <= 3 && layout.placed.size <= 32;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
-      if (!parameter_field(field)) limits.integer_parameter_shape = false;
+      // AAPCS64 lowering cannot yet transport records with strengthened
+      // alignment by value. Propagate that limit through nested records.
+      if (!parameter_field(field) || (member.explicit_alignment && target.triple != ast::x86_64_linux.triple))
+        limits.integer_parameter_shape = false;
       const auto element = types.innermost_array_element(field);
       if (!limits.const_member && (types.is_const(field) || types.is_const(element)))
         limits.const_member = member.name_token;
@@ -2368,64 +2453,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return sema::Values(in, types).aggregate(type, values);
   };
 
-  const auto read_alignment = [&](u32& next) -> std::expected<FileScopeObjectAlignment, TranslationUnitError> {
-    const u32 keyword = next++;
-    if (!native_layout) return failure(keyword, unsupported_aligned_object);
-    if (kind(next) != l_paren) return failure(next, expected_alignment_open_paren);
-    const u32 begin = ++next;
-    u32 depth = 0;
-    for (;; ++next) {
-      const auto token = kind(next);
-      if (token == r_paren && depth == 0) break;
-      if (token == eof || token == semi || token == r_brace)
-        return failure(next, expected_alignment_close_paren);
-      if (token == l_brace)
-        return failure(next, depth == 0 ? expected_alignment_close_paren : unsupported_alignment_operand);
-      if (token == l_paren) ++depth;
-      if (token == r_paren) --depth;
-    }
-    const u32 end = next++;
-
-    // Resolve the bounded builtin type-name form directly as alignof(type).
-    // Both forms specify a requirement for this declaration (N3096 §6.7.5/3,6–7,
-    // N3220 §6.7.6/3,6–7).
-    constexpr u32 max_alignment = 32;  // verified static placement on the native ELF and Mach-O paths
-    BuiltinSpecifiers operand;
-    u32 after_type = begin;
-    while (after_type < end && operand.add(kind(after_type), after_type)) ++after_type;
-    if (after_type != begin) {
-      if (after_type != end) return failure(after_type, unsupported_alignment_operand);
-      const auto type = operand.resolve(in);
-      if (!type) return failure(type.error().token, type.error());
-      if (!*type || !ast::builtin_of(in, **type)) return failure(begin, unsupported_alignment_operand);
-      const auto builtin = *ast::builtin_of(in, **type);
-      if (builtin == ast::Builtin::void_) return failure(begin, invalid_alignment_type);
-      const auto bytes = target[builtin].align;
-      if (bytes == 0) return failure(begin, unsupported_alignment_operand);
-      if (bytes > max_alignment) return failure(begin, unsupported_alignment_value);
-      return FileScopeObjectAlignment{bytes, keyword};
-    }
-    if (begin == end) return failure(begin, unsupported_alignment_operand);
-    if (end - begin > ast::max_node_index / 8) return failure(begin, unsupported_alignment_operand);
-    auto scope = file_scope;
-    scope.lookup_enumerator = LookupIntEnumerator{initializer_enumerator};
-    const auto value = evaluate_scalar(std::nullopt, begin, end, scope);
-    if (!value) return failure(value.error().token, unsupported_alignment_operand);
-    if (!in.values.is<ast::VInt>(*value)) return failure(begin, unsupported_alignment_operand);
-    const auto type = ast::builtin_of(in, in.values.get<ast::VInt>(*value).type);
-    if (!type || !ast::is_integral(*type)) return failure(begin, unsupported_alignment_operand);
-
-    // Check the typed value before narrowing it. Zero is a written specifier
-    // with no placement effect. A supported nonzero value is a power of two.
-    const auto bits = ast::int_bits(in, *value);
-    const bool positive_power = bits.hi != 0 ? bits.lo == 0 && std::has_single_bit(bits.hi)
-                                             : std::has_single_bit(bits.lo);
-    if ((ast::is_signed(target, *type) && ast::is_negative(bits)) ||
-        (!ast::wide::is_zero(bits) && !positive_power))
-      return failure(begin, invalid_alignment_value);
-    if (bits.hi != 0 || bits.lo > max_alignment) return failure(begin, unsupported_alignment_value);
-    return FileScopeObjectAlignment{u32(bits.lo), keyword};
-  };
   // The translation unit is a sequence of external declarations and definitions
   // (N3096 §6.9/1, N3220 §6.9.1/1).
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
@@ -2644,7 +2671,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<FileScopeObjectAlignment> alignment;
     std::vector<FileScopeObjectAlignment> alignment_specifiers;
     const auto add_alignment = [&]() -> std::expected<void, TranslationUnitError> {
-      const auto request = read_alignment(pos);
+      const auto request = read_alignment(pos, LookupIntEnumerator{initializer_enumerator});
       if (!request) return std::unexpected(request.error());
       if (is_typedef) return failure(request->token, invalid_alignment_declaration);
       alignment_specifiers.push_back(*request);
@@ -3345,7 +3372,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_alignment_value: return "C alignment must be zero or a positive power of two";
       case unsupported_alignment_value: return "C file-scope alignment above 32 bytes is unsupported";
       case invalid_alignment_declaration:
-        return "C alignment specifier cannot appear on a typedef, function or register declaration";
+        return "C alignment specifier cannot appear on a typedef, function or register declaration, or on a bit-field";
       case unsupported_aligned_object:
         return "C file-scope alignment is currently supported only on plain int, char and supported structure objects";
       case alignment_below_natural: return "C alignment is less strict than the natural alignment of the object type";

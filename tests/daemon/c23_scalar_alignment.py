@@ -1,4 +1,4 @@
-"""File-scope C alignment changes storage placement without changing the object type (#3923, #4863)."""
+"""File-scope C object placement and member alignment (#3923, #4863, #4864)."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,7 +111,7 @@ def parse_storage(binary, target):
     return elf_storage(binary)
 
 
-def check_storage(storage, target, name, alignment, width, value):
+def check_symbol(storage, target, name, alignment, width):
     symbol = storage[name]
     assert symbol.external, (name, symbol)
     assert symbol.alignment >= alignment and symbol.offset % alignment == 0, (name, symbol, alignment)
@@ -119,6 +119,11 @@ def check_storage(storage, target, name, alignment, width, value):
         assert symbol.size >= width, (name, symbol, width)
     else:
         assert symbol.size == width, (name, symbol, width)
+    return symbol
+
+
+def check_storage(storage, target, name, alignment, width, value):
+    symbol = check_symbol(storage, target, name, alignment, width)
     if symbol.contents is None:
         assert value == 0, (name, symbol, value)
     else:
@@ -288,6 +293,88 @@ def record_placement(world, daemon):
             world.same_daemon(f'C record alignment in {profile}/{target}', daemon)
 
 
+def member_placement(world, daemon):
+    fixtures = FIXTURES.parent / 'member-alignment'
+    source = world.scope / 'members.c'
+    source.write_bytes((fixtures / 'placement.run.c').read_bytes())
+    cxx = world.scope / 'members.cpp'
+    cxx.write_bytes((fixtures / 'cxx-member.accept.cpp').read_bytes())
+    weak = world.scope / 'weak-member.c'
+    weak.write_bytes((fixtures / 'weaker-than-natural.reject.c').read_bytes())
+    repeated = world.scope / 'repeated.c'
+    repeated.write_bytes((fixtures / 'repeated.accept.c').read_bytes())
+    changed = world.scope / 'changed.c'
+    changed.write_bytes((fixtures / 'changed.reject.c').read_bytes())
+    invalid = world.scope / 'non-power-member.c'
+    invalid.write_bytes((fixtures / 'non-power.reject.c').read_bytes())
+    bits = world.scope / 'bit-field.c'
+    bits.write_bytes((fixtures / 'bit-field.reject.c').read_bytes())
+    # A valid alignment exceeds this implementation's member placement limit.
+    outside = world.scope / 'outside.c'
+    outside.write_text('struct Limit { alignas(32) int member; };\n')
+    by_value = world.scope / 'member-value.c'
+    by_value.write_text('struct R { alignas(16) int member; };\n'
+                        'int read(struct R value) { return value.member; }\n')
+    edit = world.scope / 'member-edit.c'
+    header = world.scope / 'member-width.h'
+    edit.write_text('#include "member-width.h"\n'
+                    'struct Row {\n'
+                    '    int a;\n'
+                    '    alignas(Width) int b;\n'
+                    '    int c;\n'
+                    '};\n'
+                    'struct Row sample = {19, 43, 71};\n'
+                    'int read_row(const struct Row *p) { return p->b - p->c; }\n')
+    below = 'error: C alignment is less strict than the natural alignment of the object type'
+
+    def fields(objects, target, name, alignment, size, offsets, values):
+        # Only member bytes are significant. Skip internal and trailing padding.
+        symbol = check_symbol(objects, target, name, alignment, size)
+        assert symbol.contents is not None, symbol
+        actual = tuple(unpack_from('<i', symbol.contents, offset)[0] for offset in offsets)
+        assert actual == values, (name, symbol, offsets, actual, values)
+
+    for target in TARGETS:
+        _, objects = require_placement(world, cxx, target, 'spec', standard='c++26')
+        fields(objects, target, 'cxx_row', 16, 32, (0, 16, 20), (19, 43, 71))
+        for profile in C_PROFILES:
+            _, objects = require_placement(world, source, target, profile)
+            fields(objects, target, 'sample', 16, 32, (0, 16, 20), (19, 43, 71))
+            fields(objects, target, 'group', 8, 24, (0, 8, 16), (31, 59, 83))
+            require_diagnostic(world, weak, target, profile, f'3:5: {below}')
+
+            _, objects = require_placement(world, repeated, target, profile)
+            fields(objects, target, 'repeated_entry', 8, 16, (0, 8), (5, 37))
+            require_diagnostic(world, changed, target, profile,
+                               '4:8: error: incompatible definition of C structure tag', '3:8: note: ')
+            require_diagnostic(world, invalid, target, profile,
+                               '3:13: error: C alignment must be zero or a positive power of two')
+            require_diagnostic(world, bits, target, profile,
+                               '3:5: error: C alignment specifier cannot appear on a typedef, function or '
+                               'register declaration, or on a bit-field')
+            require_diagnostic(world, outside, target, profile, '1:16: error: unsupported C record layout')
+
+            if target.startswith('x86_64-'):
+                require_placement(world, by_value, target, profile)
+            else:
+                require_diagnostic(world, by_value, target, profile,
+                                   '2:17: error: unsupported by-value record parameter in C function definition')
+
+            header.write_text('enum { Width = 8 };\n')
+            before, objects = require_placement(world, edit, target, profile)
+            fields(objects, target, 'sample', 8, 16, (0, 8, 12), (19, 43, 71))
+            header.write_text('enum { Width = 16 };\n')
+            after, objects = require_placement(world, edit, target, profile)
+            fields(objects, target, 'sample', 16, 32, (0, 16, 20), (19, 43, 71))
+            assert before != after, (target, profile)
+            header.write_text('enum { Width = 2 };\n')
+            require_diagnostic(world, edit, target, profile, f'4:5: {below}')
+            header.write_text('enum { Width = 8 };\n')
+            repaired, _ = require_placement(world, edit, target, profile)
+            assert repaired == before, (target, profile)
+            world.same_daemon(f'C member alignment in {profile}/{target}', daemon)
+
+
 if __name__ == '__main__':
     world = Env(os.path.abspath(sys.argv[1]))
     for environment in (world.base, world.cold, world.daemon):
@@ -302,6 +389,7 @@ if __name__ == '__main__':
         diagnostic_boundaries(world)
         edits(world, daemon)
         record_placement(world, daemon)
+        member_placement(world, daemon)
         world.same_daemon('C alignment placement, diagnostics and repair', daemon)
     finally:
         world.close()

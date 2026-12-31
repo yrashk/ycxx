@@ -12906,6 +12906,51 @@ void file_array_bound_token_budget() {
   verify(start + 1);
 }
 
+void file_scope_member_alignments() {
+  // N3096 §6.7.5. Keep a written natural requirement for redeclarations.
+  // Only a stronger requirement changes placement. A zero request has no effect.
+  constexpr auto file = "/c23-unit/member-alignment.c";
+  constexpr std::string_view source =
+      "struct Measure {\n"
+      "  alignas(4) int natural;\n"
+      "  alignas(0) int neutral;\n"
+      "  alignas(8) alignas(16) int strong;\n"
+      "  _Alignas(8) int left, right;\n"
+      "  int plain;\n"
+      "};\n";
+  const auto& target = ast::x86_64_linux;
+  HeaderHost host;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    const auto input = pp::preprocess(session, source, file);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto unit = c23::analyze_translation_unit(
+        in, target, mode, ast::seed(file), ast::ItemId{1}, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 1, "one aligned C structure");
+    if (!unit || unit->records.size() != 1) continue;
+    const auto& fields = unit->records.front().members;
+    check(fields.size() == 6, "each aligned declarator has a field");
+    if (fields.size() != 6) continue;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto expect = [&](unsigned index, std::string_view name, unsigned written, unsigned stronger) {
+      const auto& field = fields[index];
+      check(in.names.spelling(field.name) == name && field.type == integer &&
+            field.written_alignment == written && field.explicit_alignment == stronger, name);
+    };
+    expect(0, "natural", 4, 0);
+    expect(1, "neutral", 0, 0);
+    expect(2, "strong", 16, 16);
+    expect(3, "left", 8, 8);
+    expect(4, "right", 8, 8);
+    expect(5, "plain", 0, 0);
+  }
+}
+
 void file_scope_written_object_alignments() {
   constexpr auto file = "/c23-unit/written-alignment.c";
   constexpr ast::ItemId item{1};
@@ -14147,6 +14192,7 @@ int main() {
   fixed_matrix_parameters();
   file_scope_string_arrays();
   file_array_bound_token_budget();
+  file_scope_member_alignments();
   file_scope_written_object_alignments();
   file_scope_tentative_int_arrays();
   typed_file_objects();
