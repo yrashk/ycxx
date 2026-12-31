@@ -344,6 +344,7 @@ public:
       const auto type = in_.canonical(*calls_->destination);
       const auto* limits = calls_->lookup_member ? calls_->lookup_member->complete(type) : nullptr;
       if (!limits) return failure(incompatible_structure_initializer);
+      if (limits->flexible) return failure(unsupported_flexible_structure_copy);
       if (sema::Types::is_volatile(type) || limits->volatile_member)
         return Expression(std::unexpect, pos_, unsupported_volatile_structure_initializer, std::nullopt,
                           std::nullopt, limits->volatile_member);
@@ -1903,6 +1904,8 @@ private:
     };
     sema::Types types(in_, target_);
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
+    if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
+      return reject(unsupported_indexed_member);
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
     // for both reads and stores. The consuming operation promotes a
     // read, and simple assignment converts to the destination type.
@@ -1934,7 +1937,7 @@ private:
     } else if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
-      if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none)
+      if (!array || member->field.bit_width)
         return reject(unsupported_indexed_member);
       const auto element = types.innermost_array_element(type);
       if (types.is_class(element) && types.is_array(types.rec(type).inner))
@@ -2334,7 +2337,8 @@ private:
     std::optional<ast::Placed> layout;
     if (types.is_class(element) && calls_ && calls_->lookup_member &&
         !grouped_pointer && (alignment || sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_))) {
-      const auto record = calls_->lookup_member->placement(ast::without_cv(element), alignment);
+      const auto record = calls_->lookup_member->placement(ast::without_cv(element), alignment,
+                                                            !bounds.empty() || types.is_array(type));
       if (!record) return failure_at(operand_at, record.error());
       layout = types.fixed_placement(type, *record);
     } else {
@@ -2887,6 +2891,7 @@ private:
     const auto type = in_.canonical(destination.type);
     const auto* limits = calls_->lookup_member->complete(type);
     if (!limits) return failure_at(begin, incomplete_structure_destination);
+    if (limits->flexible) return failure_at(pos_, unsupported_flexible_structure_copy);
     if (sema::Types::is_const(type) || limits->const_member)
       return Expression(std::unexpect, pos_, unmodifiable_structure_destination, std::nullopt,
                         std::nullopt, limits->const_member);

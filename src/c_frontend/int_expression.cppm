@@ -68,6 +68,7 @@ enum class IntExpressionProblem {
   unsupported_structure_return_operand,
   unsupported_volatile_structure_initializer,
   unsupported_volatile_structure_copy,
+  unsupported_flexible_structure_copy,
   unsupported_scalar_member_base,
   unsupported_scalar_member_type,
   unsupported_indirect_store_member,
@@ -230,6 +231,7 @@ struct StructureCopyLimits {
   std::optional<ast::u32> const_member;
   std::optional<ast::u32> volatile_member;
   bool integer_parameter_shape = false;
+  bool flexible = false;  // Includes containment through union arms, never through pointers.
 };
 // Supported scalar widths for typed structure calls and callbacks.
 bool admitted_callback_integer(const ast::Interners& in, ast::QualType type);
@@ -238,7 +240,7 @@ bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& functio
 struct LookupStructMember {
   std::function_ref<const StructureCopyLimits*(ast::QualType)> complete;
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
-  std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType, bool)> placement;
+  std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType, bool, bool)> placement;
   std::function_ref<std::optional<ast::QualType>(ast::u32, std::optional<ast::QualType>)> layout_type;
   std::function_ref<std::expected<ast::u64, IntExpressionProblem>(
       ast::u32, std::optional<ast::QualType>, ast::u32)> offset;

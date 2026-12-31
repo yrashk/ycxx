@@ -3715,6 +3715,123 @@ void bit_field_profile_edits(const ast::Target& target) {
   }
 }
 
+// #4793. N3096 §§6.7.2.1/3,20,24–29 and 7.21. With a byte
+// tail the first element's address falls inside trailing padding.
+// A one-element array happens to have identical enclosing geometry.
+void flexible_record_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  constexpr auto file = "/flex/read.c";
+  constexpr auto header = "/flex/packet.h";
+  const std::string root =
+      "#include \"packet.h\"\n"
+      "unsigned long extent(void) { return sizeof(struct Packet); }\n"
+      "unsigned long alignment(void) { return alignof(struct Packet); }\n"
+      "unsigned long start(void) { return __builtin_offsetof(struct Packet, data); }\n";
+  const std::string cell = "struct Cell { long value; };\n";
+  const std::string bytes = "struct Packet { short n; char code; char data[]; };\n";
+  const std::string one = "struct Packet { short n; char code; char data[1]; };\n";
+  const std::string rows = "struct Packet { short n; char code; struct Cell data[]; };\n";
+  const std::string broken = "struct Packet { short n; char code; char data[]; int extra; };\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto inspect = [&](pl::Session& session, const std::string& packet) {
+    const bool wide = packet == rows;
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& records = session.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 3 || records.size() != 2 ||
+        records[1].fields.size() != 3) return false;
+    auto& in = session.interners();
+    const auto tail = records[1].fields.back();
+    if (!in.types.is<ast::TArray>(tail)) return false;
+    const auto array = in.types.get<ast::TArray>(tail);
+    const auto element = wide ? in.intern_type(ast::TClass{records[0].entity}) : ast::builtin(in, ast::Builtin::char_);
+    if (in.canonical(array.elem) != element) return false;
+    if (packet == one) {
+      if (array.bound == ast::ConstId::none || ast::int_bits(in, array.bound).lo != 1) return false;
+    } else if (array.bound != ast::ConstId::none) return false;
+    const auto layout = wide ? Probe::Value{{8, 8, 0}, {8, 8, 0, 2, 8}} : Probe::Value{{8, 8, 0}, {4, 2, 0, 2, 3}};
+    if (session.get<Probe>(tu) != layout) return false;
+    const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(root.find("data"))});
+    if (!site || site->path != header || site->offset != cell.size() + packet.find("data")) return false;
+    const auto type = ast::builtin(in, target.size_type);
+    const auto& tree = in.ast;
+    const auto& record = layout.back();
+    unsigned i = 0;
+    for (const auto expected : {record[0], record[1], record.back()}) {
+      const auto& fn = unit.functions[i++];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto operand = tree.get<ast::Return>(body.front().id).value.id;
+      if (!tree.is<ast::Literal>(operand)) return false;
+      const auto folded = tree.get<ast::Literal>(operand);
+      if (folded.info.type != type || folded.value != ast::int_value(in, target, type, expected)) return false;
+    }
+    return true;
+  };
+  pl::Session warm;
+  warm.set_source(tu, file, root, "read.o", {}, config);
+  const auto edit = [&](const std::string& packet) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "read.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), cell + packet);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (packet == broken) {
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().source &&
+              front.messages.front().source->first.line == 2 &&
+              front.messages.front().source->first.column == broken.find('[') + 1 &&
+              !session->get<pl::Tu>({tu}).object, "a nonfinal flexible member diagnoses its opening bracket");
+      } else {
+        check(!front.has_errors() && inspect(*session, packet) && session->get<pl::Tu>({tu}).object,
+              "the declared array bound and the three layout queries reflect the current header");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "cold and resident flexible array objects agree");
+    return object;
+  };
+  const auto original = edit(bytes);
+  edit(one);
+  edit(bytes);
+  const auto changed = edit(rows);
+  check(original && changed && original != changed, "record element alignment affects the emitted constants");
+  edit(broken);
+  check(edit(bytes) == original, "repair restores the incomplete array and the original layout constants");
+
+  const auto source = [&](const std::string& text) { warm.set_source(tu, file, text, "read.o", {}, config); };
+  source(bytes + bytes + "struct Holder { struct Packet *value; };\n");
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object &&
+        warm.get<Probe>(tu) == Probe::Value{{4, 2, 0, 2, 3}, {8, 8, 0}},
+        "matching flexible tails permit repetition and pointer containment");
+  const auto reject = [&](const std::string& text, std::string_view at) {
+    source(text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(at) &&
+          !warm.get<pl::Tu>({tu}).object, text);
+  };
+  reject("struct Bad { char data[]; };", "[");
+  reject("struct Bad { unsigned : 3; char data[]; };", "[");
+  reject(bytes + one, "Packet");
+  reject(bytes + "struct Holder { struct Packet value; };", "struct Packet");
+  reject(bytes + "struct Holder { struct Packet values[2]; };", "struct Packet");
+  // Reject forbidden arrays even in abstract operands. Whole-record copy,
+  // initialized storage and tail accesses still need separate lowering.
+  reject(bytes + "int f(struct Packet *d, struct Packet *s) { d[0] = s[0]; return 0; }", "=");
+  reject(bytes + "int f(void) { struct Packet a[2]; return 0; }", "a[");
+  reject(bytes + "struct Packet global = { 1 };", "{");
+  reject(bytes + "unsigned long f(void) { return sizeof(struct Packet[2]); }", "struct Packet");
+  reject(bytes + "unsigned long f(void) { return alignof(struct Packet[2]); }", "Packet");
+  reject(bytes + "int f(struct Packet *s) { return s->data[0]; }", "data");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "fixed.cpp", one + "static_assert(sizeof(Packet) == 4 && alignof(Packet) == 2);"
+                 "static_assert(sizeof(Packet::data) == 1);", "fixed.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "the fixed C++ member retains its explicit one-element bound");
+}
+
 // #4792. N3096 §§6.2.3, 6.5.3.4, 6.6, 6.7.2.3. Row names
 // different types in the tag and ordinary identifier namespaces.
 void record_alignment_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -9376,6 +9493,7 @@ int main() {
       named_int_bit_fields(*target, mode);
       unnamed_int_bit_fields(*target, mode);
       record_alignment_edits(*target, mode);
+      flexible_record_edits(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
       pointer_alias_lists(*target, mode);

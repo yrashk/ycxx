@@ -95,6 +95,7 @@ enum class TranslationUnitProblem {
   invalid_padding_width,
   unsupported_member_array_bound,
   unsupported_flexible_member,
+  flexible_record_element,
   unsupported_member_array_rank,
   expected_member_array_close,
   duplicate_member,

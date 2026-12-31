@@ -10398,6 +10398,78 @@ void record_definitions() {
           "the same members overlap in the union and occupy separate offsets in the distinct struct");
   }
   reject("typedef union { int code; long code; } Value;", "code", duplicate_member, true);
+  // #4793. N3096 §§6.7.2.1/3,20,24–29 and 7.21. A final array
+  // contributes alignment but no elements to the containing object.
+  enum class Tail { character, word, pointer, link, record };
+  struct FlexibleCase {
+    std::string_view text;
+    Tail element;
+  };
+  for (const auto& [text, element] : std::array{
+           FlexibleCase{"typedef struct { int x; char tail[]; } Pair; "
+                        "static_assert(sizeof(Pair) == 4 && __builtin_offsetof(Pair, tail) == 4);", Tail::character},
+           FlexibleCase{"typedef struct Packet { char n; long tail[]; } Packet; "
+                        "struct Packet { char n; long tail[]; }; "
+                        "static_assert(alignof(Packet) == 8 && sizeof(Packet) == 8); "
+                        "static_assert(__builtin_offsetof(struct Packet, tail) == 8);", Tail::word},
+           FlexibleCase{"typedef struct { long id; char kind; char tail[]; } Padded; "
+                        "static_assert(sizeof(Padded) == 16 && __builtin_offsetof(Padded, tail) == 9);",
+                        Tail::character},
+           FlexibleCase{"struct R { int n; void *tail[]; };", Tail::pointer},
+           FlexibleCase{"typedef struct Event Frozen; struct Slots { int n; Frozen *tail[]; };", Tail::link},
+           FlexibleCase{"struct Item { int x; }; struct Box { int n; struct Item tail[]; };", Tail::record},
+           FlexibleCase{"struct Bits { unsigned int used : 3; char tail[]; };", Tail::character}}) {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    const auto inspect = [&] {
+      if (!unit || unit->records.empty() || unit->records.back().members.size() < 2) return false;
+      const auto& tail = unit->records.back().members.back();
+      if (input.region.site(tail.name_token).offset != text.find("tail") || !in.types.is<ast::TArray>(tail.type))
+        return false;
+      const auto array = in.types.get<ast::TArray>(tail.type);
+      if (array.bound != ast::ConstId::none) return false;
+      const auto type = in.canonical(array.elem);
+      switch (element) {
+        case Tail::character: return type == ast::builtin(in, ast::Builtin::char_);
+        case Tail::word: return type == ast::builtin(in, ast::Builtin::long_);
+        case Tail::pointer: return type == ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+        case Tail::link: return type == ast::pointer_to(in, unit->records.front().type);
+        case Tail::record: return type == unit->records.front().type;
+      }
+      return false;
+    };
+    check(input.diags.empty() && inspect(), text);
+  }
+  {
+    constexpr std::string_view text =
+        "struct Packet { int n; char bytes[]; }; "
+        "union Envelope { struct Packet packet; long id; }; "
+        "struct Owner { struct Packet *first; struct Packet *links[2]; };";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 3 && unit->records[1].union_ &&
+          unit->records[1].members.size() == 2 && unit->records[1].members[0].type == unit->records[0].type &&
+          unit->records[2].members.size() == 2, text);
+  }
+  reject("struct Packet { char bytes[]; };", "[", unsupported_flexible_member);
+  reject("struct Packet { unsigned int : 3; char bytes[]; };", "[", unsupported_flexible_member);
+  reject("struct Packet { int n; char bytes[]; int x; };", "[", unsupported_flexible_member);
+  reject("struct Packet { int n; char bytes[]; }; struct Packet { int n; char bytes[1]; };",
+         "Packet", incompatible_struct_definition, true);
+  reject("struct Packet { int n; char bytes[]; }; struct Owner { struct Packet value; };",
+         "struct Packet value", flexible_record_element);
+  reject("typedef struct { int n; char bytes[]; } Packet; struct Owner { Packet values[3]; };",
+         "Packet values", flexible_record_element);
+  reject("struct Packet { int n; char bytes[]; }; union Envelope { struct Packet value; int id; }; "
+         "struct Owner { union Envelope nested; };", "union Envelope nested", flexible_record_element);
   reject("typedef union { int value; char tail[]; } Value;", "[", unsupported_flexible_member);
   reject("struct Opaque; typedef union { struct Opaque entry; int id; } Value;",
          "struct Opaque entry", incomplete_record_member, true, "Opaque;");
@@ -10738,7 +10810,6 @@ void record_definitions() {
     };
     check(input.diags.empty() && inspect(), "a compatible raw tag repeat keeps the first written alias and CV layers");
   }
-  reject("typedef struct Event Frozen; struct Slots { int n; Frozen *items[]; };", "[", unsupported_flexible_member);
   reject("typedef struct Event *Handle; struct Slots { Handle *item; };", "*item", unsupported_member_declarator);
   reject("typedef struct A { int n; } A; typedef struct B { int n; } B; "
          "struct Slots { A *item; }; struct Slots { B *item; };", "Slots", incompatible_struct_definition, true);
@@ -10782,7 +10853,6 @@ void record_definitions() {
          "count]", unsupported_member_array_bound);
   reject("typedef struct { int n; char c; } Item; struct Box { Item values[1ULL << 60]; };",
          "1ULL", object_array_bound_too_large);
-  reject("struct Item { int x; }; struct Box { int n; struct Item values[]; };", "[", unsupported_flexible_member);
   reject("typedef struct { int n; } Item; struct Box { Item values[2][3]; };", "[3]", unsupported_member_array_rank);
   reject("typedef union { int n; } Item; struct Box { Item values[2]; };", "[", unsupported_member_declarator);
   reject("typedef struct { int n; } Item; typedef union { Item values[2]; } Box;",
@@ -10858,7 +10928,6 @@ void record_definitions() {
   reject("typedef struct { int **x; } Pair;", "**", unsupported_member_declarator);
   // N3096 §§6.7.2.1, 6.7.6.1–2 (#3542). The pointer is the
   // complete array element even if its pointee has no size.
-  reject("struct R { int n; void *x[]; };", "[", unsupported_flexible_member);
   reject("struct R { void *x[0]; };", "0", invalid_object_array_bound);
   reject("struct R { void *x[n]; };", "n]", unsupported_member_array_bound);
   reject("struct R { void *x[1152921504606846976ULL]; };", "1152", object_array_bound_too_large);
@@ -10886,7 +10955,6 @@ void record_definitions() {
   reject("typedef struct { int x[0]; } Pair;", "0", invalid_object_array_bound);
   reject("typedef struct { int x[4611686018427387904ULL]; } Pair;", "4611", object_array_bound_too_large);
   reject("typedef struct { int x[2]; int x; } Pair;", "x", duplicate_member, true);
-  reject("typedef struct { int x; char tail[]; } Pair;", "[", unsupported_flexible_member);
   reject("typedef struct { int x[n]; } Pair;", "n]", unsupported_member_array_bound);
   // #3770. Distinguish nonconstant syntax, constraints and missing delimiters.
   reject("typedef struct { int x[2 1]; } Pair;", "1]", unsupported_member_array_bound);

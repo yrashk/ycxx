@@ -865,6 +865,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::vector<FileScopeRecord> children;
     std::optional<ast::Fp128> child_scope;
     std::vector<ast::Placed> placements;
+    bool flexible = false;
     std::vector<sema::UnnamedBitFieldRec> padding;
     std::optional<u32> first_padding;
     u32 depth = 1;
@@ -1022,6 +1023,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // Bound the longest by-value path, even for one-byte records.
         constexpr u32 max_record_depth = 64;
         const auto& complete = prior->second;
+        // N3096 §6.7.2.1/3. A union may contain a flexible structure,
+        // but inherits its ban on structure and array containment.
+        if (complete.copy_limits.flexible) {
+          if (!is_union) return failure(type_site, flexible_record_element);
+          flexible = true;
+        }
         if (complete.depth >= max_record_depth) return failure(type_site, record_nesting_too_deep);
         depth = std::max(depth, complete.depth + 1);
         placement = complete.placement;
@@ -1121,10 +1128,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // members. Check both bounds in source order and construct
           // the inner row first, just as for a file-scope array.
           const bool rows = !is_union && in.types.is<ast::TBuiltin>(in.canonical(field_type));
-          const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field, block);
-          if (!array) return std::unexpected(array.error());
-          field_type = *array;
-          if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+          if (kind(pos + 1) == r_square) {
+            // N3096 §6.7.2.1/3,20. Keep the bound absent. Placement
+            // reserves no elements but preserves the element alignment.
+            // The offset can precede the end of the padded structure.
+            if (is_union || members.empty() || kind(pos + 2) != semi || kind(pos + 3) != r_brace)
+              return failure(pos, unsupported_flexible_member);
+            flexible = true;
+            field_type = types.array_unknown(field_type);
+            field = ast::array_placed(field, 0, ast::ptrdiff_max_bytes(target));
+            pos += 2;
+          } else {
+            const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field, block);
+            if (!array) return std::unexpected(array.error());
+            field_type = *array;
+            if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+          }
         }
         const bool more = kind(pos) == comma;
         if (kind(pos) != semi && !(more && ordinary_list && !pointer_array))
@@ -1202,6 +1221,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Arrays and by-value records propagate qualifications. Pointers
     // stop the walk, including self-referential links.
     StructureCopyLimits limits;
+    limits.flexible = flexible;
     // N3096 §§6.5.2.2, 6.7.2.1, 6.9.1. A structure parameter
     // keeps its array subobject. Only an array parameter would decay.
     // Bound this subset to four integer fields or one fixed array of
@@ -1213,7 +1233,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto array = types.rec(field);
       return array.bound > 0 && array.bound <= 8 && in.canonical(array.inner) == integer;
     };
-    limits.integer_parameter_shape = native_layout && tagged && !is_union && padding.empty() && members.size() <= 4;
+    limits.integer_parameter_shape = native_layout && tagged && !is_union && !flexible && padding.empty() && members.size() <= 4;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
       if (member.bit_width || !parameter_field(field)) limits.integer_parameter_shape = false;
@@ -1338,10 +1358,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   // N3096 §§6.2.1, 6.5.3.4. The nominal type survives a forward
   // declaration but only a visible definition supplies its padded size.
-  const auto record_placement = [&](ast::QualType type, bool alignment) -> std::expected<ast::Placed, IntExpressionProblem> {
+  const auto record_placement = [&](ast::QualType type, bool alignment, bool array)
+      -> std::expected<ast::Placed, IntExpressionProblem> {
     const auto* definition = visible_record(type, true);
     if (!definition) return std::unexpected(alignment ? IntExpressionProblem::incomplete_alignof_type
                                                       : IntExpressionProblem::incomplete_sizeof_type);
+    if (array && definition->copy_limits.flexible)
+      return std::unexpected(alignment ? IntExpressionProblem::unsupported_alignof_operand
+                                       : IntExpressionProblem::unsupported_sizeof_operand);
     return definition->placement;
   };
   // N3096 §§6.2.3, 6.5.3.4. Layout operators share the tag namespace.
@@ -1879,11 +1903,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto positional_record = [&](ast::QualType type, const CompleteRecord& definition) {
         const auto& fields = result.records[definition.index].members;
         return LocalStructBinding{type, definition.placement.size, definition.placement.align,
-                                  sema::positional_fields(std::span<const RecordMember>(fields), definition.union_)};
+                                  sema::positional_fields(std::span<const RecordMember>(fields), definition.union_),
+                                  definition.copy_limits.flexible};
       };
       const auto nested_record = [&](ast::QualType type) -> std::optional<LocalStructBinding> {
         const auto* definition = visible_record(type, true);
-        if (!definition || definition->copy_limits.volatile_member) return std::nullopt;
+        if (!definition || definition->copy_limits.flexible || definition->copy_limits.volatile_member) return std::nullopt;
         return positional_record(type, *definition);
       };
       const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias)
@@ -2021,7 +2046,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto record_initializer = [&](ast::QualType type, u32& next)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     const auto found = completed.find(types.class_of(type));
-    if (found == completed.end() || found->second.union_ || kind(next) != l_brace)
+    if (found == completed.end() || found->second.union_ || found->second.copy_limits.flexible || kind(next) != l_brace)
       return failure(next, unsupported_object_initializer);
     const auto& record = found->second;
     const auto& members = result.records[record.index].members;
@@ -2976,7 +3001,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_bit_field_width: return "C bit-field width currently requires one ordinary integer literal";
       case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
       case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
-      case unsupported_flexible_member: return "flexible C array members are not yet supported";
+      case unsupported_flexible_member: return "expected a final flexible array after a named C structure member";
+      case flexible_record_element: return "C structure member cannot contain a flexible array through a record";
       case unsupported_member_array_rank: return "unsupported C member array rank for this element type";
       case expected_member_array_close: return "expected ']' after C array member bound";
       case unsupported_member_declarator: return "expected one named C record member followed by ';'";
@@ -3302,6 +3328,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_volatile_structure_initializer: return "volatile C structure copy initialization is not supported";
       case incompatible_structure_source: return "C structure assignment requires compatible structure types";
       case unsupported_volatile_structure_copy: return "volatile C structure assignment is not supported";
+      case unsupported_flexible_structure_copy: return "copying a C structure with a flexible array is not supported";
       case incomplete_subscript_element: return "C subscript requires a complete object element type";
       case unsupported_scalar_member_base: return "C scalar member read requires a visible complete struct";
       case unsupported_context_member_type: return "C argument requires a supported nonvolatile pointer field";

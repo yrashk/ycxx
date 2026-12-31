@@ -1300,6 +1300,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             (ast::cv_of(base) != ast::Cv::none && !(initialized && ast::cv_of(base) == ast::Cv::const_)))
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
+        if (tagged->flexible && initialized) return failure(unsupported_local_declarator, pos);
         if (!record_array && !charge_records(*tagged, 1))
           return failure(local_struct_storage_limit, pos);
       }
