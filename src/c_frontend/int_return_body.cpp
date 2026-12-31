@@ -1516,7 +1516,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
     // the nominal enum result. Only ordinary statements supply store,
     // never a for clause. The call checks its closing boundary.
-    if (int_body && first && call_start && store && enum_call)
+    const bool assignment_start = kind(at) == identifier && kind(at + 1) == equal;
+    if (int_body && first && (call_start || assignment_start) && store && enum_call)
       calls.enum_call.emplace(*enum_call);
     if (store) {
       calls.record_store.emplace(*store);
