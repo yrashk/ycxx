@@ -52,6 +52,9 @@ set_tests_properties(daemon.c23_scalar_literal_init PROPERTIES LABELS "daemon;co
 add_test(NAME daemon.c23_file_literal_address
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_literal_address.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_file_literal_address PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_file_structure_literal
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_structure_literal.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_file_structure_literal PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_block_recursive_compat
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_recursive_compat.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_recursive_compat PROPERTIES LABELS "daemon;compat")
