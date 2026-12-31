@@ -5740,15 +5740,15 @@ evidence = ["tests/own/c23/declarations/array-record-parameters/packed-caller.ru
 id = "c23-overridden-static-record-element"
 status = "partial"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
-reference = "N3096 §6.7.10 and N3220 §6.7.11/5, #4686"
-probe = "Initialize a file-scope structure array element from a mutable int object and replace that element with {} in the same list. Compile with -std=c23 -pedantic-errors at -O0 and -O2."
+reference = "N3096 §6.7.10 and N3220 §6.7.11/5, #4686 and #4887"
+probe = "Initialize a file-scope structure array element from a mutable int object and replace that element with {} in the same list. Compile with -std=c23 -pedantic-errors at -O0 and -O2. Also replace a union member initialized from a mutable int with a different member initialized from a constant."
 spec = "Check the constant-expression constraint on every initializer, including the replaced clause."
 gcc = "Reject the earlier nonconstant initializer."
 clang = "YCXX checks the earlier clause. Matching Clang requires separating static expression validation from evaluation of the surviving clauses."
-gcc_observed = "GCC 16.2.0 on x86-64 Linux rejects the mutable object read at both optimization levels."
-clang_observed = "Clang 23.1.6 on x86-64 Linux emits the object at both levels. An overridden incompatible pointer is still rejected."
-limits = "Fixed arrays of non-union structures in a file-scope structure. The observed disagreement concerns the constant-expression constraint only. Track Clang compatibility under #3421."
-evidence = ["tests/own/c23/initialization/nested-static-members/overridden-value.reject.c", "tests/own/c23/initialization/nested-static-members/overridden-pointer.reject.c", "https://github.com/yrashk/ycxx/issues/4686"]
+gcc_observed = "GCC 16.2.0 on x86-64 Linux rejects the mutable object read at both optimization levels. GCC also rejects the overridden union initializer."
+clang_observed = "Clang 23.1.6 on x86-64 Linux emits the object at both levels. An overridden incompatible pointer is still rejected. Clang accepts the union case with an override warning."
+limits = "File-scope structure arrays and direct integer union members. The observed disagreement concerns the constant-expression constraint only. Track Clang compatibility under #3421."
+evidence = ["tests/own/c23/expressions/file-union-designators/overridden.reject.c", "tests/own/c23/expressions/file-union-designators/nonconstant.reject.c", "tests/own/c23/initialization/nested-static-members/overridden-value.reject.c", "tests/own/c23/initialization/nested-static-members/overridden-pointer.reject.c", "https://github.com/yrashk/ycxx/issues/4686"]
 
 [[divergence]]
 id = "c23-gnu-pretty-function"

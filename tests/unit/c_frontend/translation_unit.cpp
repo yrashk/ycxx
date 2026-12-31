@@ -8905,6 +8905,36 @@ void automatic_record_objects_and_arrays(const ast::Target& target) {
       };
       check(inspect(), text);
     }
+    // #4887. N3096 §6.7.10, N3220 §6.7.11. Both static objects
+    // share the integer constant. Their union values select different fields.
+    {
+      constexpr std::string_view text =
+          "union Pair { int left; int right; }; "
+          "static union Pair a = { .left = 61 }; static union Pair b = { .right = 61 };";
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->records.size() != 1 || unit->objects.size() != 2 ||
+            unit->layout_references.size() != 2) return false;
+        const auto& record = unit->records.front();
+        if (record.members.size() != 2) return false;
+        const auto scalar = ast::int_value(in, target, ast::Builtin::int_, 61);
+        std::array<ast::ConstId, 2> ids;
+        for (unsigned i = 0; i < 2; ++i) {
+          const auto& init = unit->objects[i].initializer;
+          if (!init || !in.values.is<ast::VAggregate>(init->value)) return false;
+          ids[i] = init->value;
+          const auto value = in.values.get<ast::VAggregate>(ids[i]);
+          const auto elems = in.seqs.elements(value.elems);
+          const auto& [use, decl] = unit->layout_references[i];
+          if (value.type != record.type || value.union_member != i || elems.size() != 1 || elems[0] != scalar ||
+              input.region.site(use).offset != text.find(i ? ".right" : ".left") + 1 ||
+              decl != record.members[i].name_token) return false;
+        }
+        return ids[0] != ids[1] && in.values.fp(ids[0]) != in.values.fp(ids[1]);
+      };
+      check(inspect(), text);
+    }
     const std::string row = "typedef struct Entry { int key; } Row; ";
     const auto reject = [&](const std::string& text, std::string_view site) {
       const auto input = pp::preprocess(session, text, file);

@@ -2052,6 +2052,17 @@ class Gen {
     if (!in_.values.is<ast::VAggregate>(value)) throw Unsupported{"an aggregate constant of the wrong kind"};
     const auto aggregate = in_.values.get<ast::VAggregate>(value);
     const auto elements = in_.seqs.elements(aggregate.elems);
+    if (aggregate.union_member) {
+      if (kind != TypeClass::record || !same_type(ast::without_cv(p.type), aggregate.type) || elements.size() != 1)
+        throw Unsupported{"an invalid union constant"};
+      const auto owner = facts_.class_entity(p.type);
+      const auto type = facts_.field_type(owner, aggregate.union_member);
+      if (!facts_.is_union(owner) || !type || !in_.values.is<ast::VInt>(elements.front()) ||
+          !same_type(ast::without_cv(*type), in_.values.get<ast::VInt>(elements.front()).type))
+        throw Unsupported{"a union constant with a different member type"};
+      initialize_constant(subobject(p, ir::Step::field, aggregate.union_member, *type), elements.front());
+      return;
+    }
     if (kind == TypeClass::array) {
       if (elements.size() != facts_.bound(p.type)) throw Unsupported{"an array constant with the wrong bound"};
       const ast::QualType type = facts_.element(p.type);

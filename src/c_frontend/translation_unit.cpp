@@ -2423,11 +2423,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(next, unsupported_object_initializer);
     const auto& record = found->second;
     const auto members = initializer_fields(record);
-    // N3096 §§6.2.6.1, 6.7.10. A positional union has one value,
-    // but storage and image accounting use the entire padded object.
-    if (record.union_ && (members.size() != 1 || members.front().bit_width ||
-                          !admitted_integer_object(in, in.canonical(members.front().type))))
+    const auto ordinary_integer = [&](const sema::FieldRec& field) {
+      return !field.bit_width && admitted_integer_object(in, in.canonical(field.type));
+    };
+    const bool starts_designated = record.union_ && kind(next + 1) == period;
+    if (record.union_ && (members.size() != 1 || (!starts_designated && !ordinary_integer(members.front()))))
       return failure(next, unsupported_object_initializer);
+    u32 union_member = 0;
     if (!charge_dense_initializer(remaining_table_bytes, members.size(), 0) ||
         record.placement.size > remaining_table_bytes)
       return failure(next, record.union_ ? static_union_budget_exceeded : static_record_budget_exceeded);
@@ -2436,6 +2438,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     values.reserve(members.size());
     std::map<std::size_t, RecordRows> aggregates;
     for (const auto& member : members) {
+      if (starts_designated) {
+        values.push_back(ast::ConstId::none);
+        continue;
+      }
       const auto field = in.canonical(member.type);
       if (types.is_array(field) || types.is_class(field)) {
         const auto zero = prepare_aggregate_member(field, next, member.name_token, aggregates, values.size());
@@ -2477,8 +2483,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (selected == owner.ordinals.end())
         return failure(next, owner.union_ ? unknown_union_initializer_member : unknown_initializer_member);
       index = selected->second.ordinal;
-      if (&owner == &record && index >= members.size())
-        return failure(next, owner.union_ ? unsupported_object_initializer : excess_record_initializer_elements);
+      if (owner.union_) {
+        const auto& field = result.records[owner.index].members[index];
+        if (field.name != name_at(next) || !ordinary_integer(field))
+          return failure(next, unsupported_object_initializer);
+        result.layout_references.emplace_back(next, field.name_token);
+        union_member = u32(index);
+        index = 0;
+      }
+      if (&owner == &record && index >= members.size()) return failure(next, excess_record_initializer_elements);
       ++next;
       return {};
     };
@@ -2497,7 +2510,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         if (cursor.member >= members.size())
           return failure(next, record.union_ ? excess_union_initializer_elements : excess_record_initializer_elements);
-        const auto field = in.canonical(members[cursor.member].type);
+        const auto& member = record.union_ ? result.records[record.index].members[union_member] : members[cursor.member];
+        const auto field = in.canonical(member.type);
         const auto found_group = aggregates.find(cursor.member);
         auto* rows = found_group == aggregates.end() ? nullptr : &found_group->second;
         const bool single_record = rows && types.is_class(field);
@@ -2565,7 +2579,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } else {
           const auto value = leaf_value(field, values[cursor.member]);
           if (!value) return std::unexpected(value.error());
-          values[cursor.member] = static_member_value(in, target, members[cursor.member], *value);
+          values[cursor.member] = static_member_value(in, target, member, *value);
           ++cursor.member;
         }
         if (kind(next) == r_brace) break;
@@ -2609,7 +2623,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       values[index] = complete_static_array(in, target, field, elements);
     }
-    return sema::Values(in, types).aggregate(type, values);
+    return sema::Values(in, types).aggregate(type, values, union_member);
   };
 
   // The translation unit is a sequence of external declarations and definitions
