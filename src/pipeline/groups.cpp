@@ -666,6 +666,8 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     out.function_member_typedefs.push_back({reference.use_token, reference.declaration_token});
   // N3096 §§6.2.3, 6.7.6.3. Canonical signatures cannot recover
   // which redeclaration used the tag instead of a typedef.
+  for (const auto& tag : analyzed->result_struct_tags)
+    out.result_struct_tags.push_back({tag.use_token, tag.declaration_token});
   for (const auto& tag : analyzed->parameter_struct_tags)
     out.parameter_struct_tags.push_back({tag.use_token, tag.declaration_token});
   for (const auto& reference : analyzed->record_parameter_typedefs)
@@ -825,12 +827,6 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
                 format.first_to_check_token, format.string_index, format.first_to_check}});
       std::ranges::sort(std::span(sites).subspan(first), {}, &PrototypeAttributeSite::token);
     }
-    // Multiple declarators can share one result specifier. Retain
-    // the written tag even when the composite type uses an alias
-    // or the referent is incomplete (N3096 §§6.7.2.3, 6.7.8).
-    if (const auto& tag = function.return_struct_tag;
-        tag && (out.result_struct_tags.empty() || out.result_struct_tags.back().use != tag->use_token))
-      out.result_struct_tags.push_back({tag->use_token, tag->declaration_token});
     if (const auto& alias = function.return_enum_typedef;
         alias && (out.enum_result_typedefs.empty() || out.enum_result_typedefs.back().use != alias->use_token))
       out.enum_result_typedefs.push_back({alias->use_token, alias->declaration_token});

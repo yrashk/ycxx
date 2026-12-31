@@ -29,21 +29,30 @@ def measure(world, row):
     source = work / sources[-1]
     row['pid'] = warmup(world)
 
-    def build(label, env, expected=0, *, command=args, error_line=None):
+    def build(label, env, expected=0, *, command=args, error_line=None, error_source=source):
         stage = stages[label] = {}
         output.unlink(missing_ok=True)
         rc, out, err = world.cxx(['--trace-engine=json', *command], work, env, timeout=60)
         stage['compile'] = rc
         workers = int(env['YCXX_THREADS']) if label in ('cold1', 'cold4') else None
         try:
-            trace([json.loads(line) for line in err.splitlines()], rc, stage, workers)
+            records = [json.loads(line) for line in err.splitlines()]
+            trace(records, rc, stage, workers)
+            if name == 'mixed':
+                summary, = [r['summary'] for r in records if 'summary' in r]
+                stage.update(cutoff=summary['cutoff'], recomputed=summary['recomputed'])
+                stage['sema'] = {
+                    Path(path).name: [e['outcome'] for e in records if e.get('kind') == 'TuSema'
+                                      and e.get('key') == Path(path).name]
+                    for path in sources
+                }
         except (ValueError, KeyError, TypeError):
             stage['tail'] = err[-600:].decode(errors='replace')
             raise
         require(not out, 'unexpected compiler stdout')
         diagnostic = stage['diagnostic']
         if error_line is not None:
-            location = re.escape(source.name) + rf':{error_line}:\d+: error:'
+            location = re.escape(error_source.name) + rf':{error_line}:\d+: error:'
             require(rc == 1 and not output.exists() and re.search(location, diagnostic)
                     and 'YCXX_UNKNOWN_RESULT' in diagnostic, 'missing located identifier error or stale executable')
             return diagnostic, None
@@ -95,6 +104,33 @@ def measure(world, row):
     require(original == build('restore', world.daemon), 'source restoration changed the image or diagnostics')
 
     if name == 'mixed':
+        # #4845. Change only the C callback provider. The null callback
+        # path still returns the original seed, but the nonempty fold now
+        # fails the consumer's independent weighted-sum check (exit 104).
+        provider = work / 'mixed/fold.c'
+        body = provider.read_text()
+        before, marker, after = body.partition('return seed;')
+        require(marker and marker not in after, 'missing or ambiguous provider return')
+        edit(provider, before + 'return YCXX_UNKNOWN_RESULT;' + after)
+        compare('provider_error', error_line=before.count('\n') + 1, error_source=provider)
+        edit(provider, before + 'return seed + count;' + after)
+        changed = compare('provider_repair', 104)
+        require(changed[1] != original[1], 'provider edit left a stale executable')
+        require(changed == build('provider_repeat', world.daemon, 104), 'provider repeat changed the image')
+        repeat = stages['provider_repeat']
+        require(repeat['root'] == 'reused' and not (repeat['executed'] or repeat['cutoff'] or repeat['recomputed']),
+                'provider repair was not reusable')
+        edit(provider, body)
+        require(original == compare('provider_restore'), 'provider restoration differs from original')
+        for label in ('provider_repair', 'provider_restore'):
+            sema = stages[label]['sema']
+            require('executed' in sema['fold.c'], f'{label} did not analyze the edited provider')
+            for sibling in ('summary.c', 'consumer.cpp'):
+                outcomes = set(sema[sibling])
+                reused = {'verified', 'reused', 'durable'}
+                require(outcomes & reused and outcomes <= reused | {'waited'},
+                        f'{label} unexpected semantic work for {sibling}: {outcomes}')
+
         library = work / 'mixed/library.h'
         shared = library.read_text()
         previous = original

@@ -2146,7 +2146,7 @@ class Gen {
       if (c.conversion == ast::ConversionKind::array_copy)
         return copy_array(p, lvalue(child(e, c.operand)));
     }
-    if (is<ast::Call>(e) && class_prvalue(info(e))) {
+    if (ordinary_call_expression(e) && class_prvalue(info(e))) {
       call(e, p.ptr);  // the callee initializes the object ([stmt.return])
       return;
     }
@@ -2423,6 +2423,11 @@ class Gen {
       auto c = get<ast::ImplicitConversion>(e);
       if (c.conversion == ast::ConversionKind::lvalue_to_rvalue) return lvalue(child(e, c.operand));
     }
+    // N3096 §§6.2.4, 6.5.16.1. The callee may read the old target.
+    // Give the result its own storage until the full expression ends.
+    if (ordinary_call_expression(e) && class_prvalue(info(e)) && cls(info(e).type) == TypeClass::record &&
+        destructor_of(info(e).type) == ast::EntityId::none)
+      return materialize_value(e, e, info(e).type);
     unsupported(e, "as a class prvalue");
   }
   void copy(const Place& dst, const Place& src) {
@@ -4607,12 +4612,7 @@ class Gen {
       stateful(ir::Op::obj__end, {}, std::span(&address, 1));
       return std::nullopt;
     }
-    if (is<ast::Call>(a)) return call(a);
-    if (is<ast::UnsequencedCall>(a)) {
-      // Commit to one permitted order at lowering, after semantic analysis.
-      const auto c = get<ast::UnsequencedCall>(a);
-      return lower_call(a, {c.info, c.function, c.callee, c.args}, std::nullopt, nullptr);
-    }
+    if (ordinary_call_expression(a)) return call(a);
     if (member_call_expression(a)) return member_call(a);
     if (is<ast::VariadicBuiltin>(a)) return variadic_builtin(a);
     if (is<ast::AtomicCall>(a)) return atomic_builtin(a);
@@ -6531,6 +6531,12 @@ class Gen {
   // `evaluated`, if given, receives the values and by-value mask of the written arguments.
   std::optional<ValueId> call(At a, std::optional<ValueId> into = std::nullopt,
                               EvaluatedCallArguments* evaluated = nullptr) {
+    // N3096 §6.5.2.2. Operand sequencing is independent of the
+    // result ABI. Pass the same destination through either call form.
+    if (is<ast::UnsequencedCall>(a)) {
+      const auto c = get<ast::UnsequencedCall>(a);
+      return lower_call(a, {c.info, c.function, c.callee, c.args}, into, evaluated);
+    }
     return lower_call(a, get<ast::Call>(a), into, evaluated);
   }
 
@@ -6778,6 +6784,9 @@ class Gen {
     return evaluated_virtual_call(a, call.info, call.function, call.object, call.args, kind);
   }
 
+  bool ordinary_call_expression(At a) {
+    return is<ast::Call>(a) || is<ast::UnsequencedCall>(a);
+  }
   bool member_call_expression(At a) {
     return is<ast::MemberCall>(a) || is<ast::VirtualMemberCall>(a) || is<ast::ImmediateVirtualCall>(a) ||
            is<ast::AssignmentCall>(a);

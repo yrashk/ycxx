@@ -302,6 +302,12 @@ std::optional<u32> compound_literal_brace(const pp::Region& region, u32 begin, u
   return std::nullopt;
 }
 
+struct CallSite {
+  const IntExpression* indirect = nullptr;
+  bool designator_effect = false;
+  bool record_value = false;
+};
+
 class Parser {
 public:
   Parser(ast::Interners& in, ast::Builder& builder, const ast::Target& target, const pp::Region& region,
@@ -864,8 +870,8 @@ private:
 
   enum class SlotAddress { none, local, field };
 
-  Expression call(u32& depth, DirectName designator, const IntExpression* indirect = nullptr,
-                  bool designator_effect = false) {
+  Expression call(u32& depth, DirectName designator, CallSite site = {}) {
+    auto [indirect, designator_effect, record_value] = site;
     using enum DirectIntCallProblem;
     std::optional<u32> callee_token;
     const auto fail = [&](u32 at, DirectIntCallProblem problem) {
@@ -941,11 +947,15 @@ private:
     // N3096 §6.5.2.2. A direct call can supply the designator
     // of a second call. Check each prototype at its own argument list.
     const bool factory = !indirect && callback_pointer(fn.ret);
-    const bool callback_result = discarded_void || admitted_callback_integer(in_, fn.ret) || void_pointer_result(in_, fn.ret);
+    const bool callback_result = record_value || discarded_void || admitted_callback_integer(in_, fn.ret) || void_pointer_result(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
              admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
     };
+    // N3096 §6.5.2.2/1. Only the outer call supplies the structure.
+    // Check layout here and nominal compatibility at the use site.
+    if (record_value && (!in_.types.is<ast::TClass>(fn.ret) || !supported_record(fn.ret)))
+      return fail(designator.token, unsupported_prototype);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (indirect && (!callback_result || !std::ranges::all_of(params, [&](auto p) {
@@ -954,7 +964,7 @@ private:
                  record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
-        (!discarded_void && !enum_call && !record_result && !factory &&
+        (!discarded_void && !enum_call && !record_result && !factory && !record_value &&
          !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
         return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
@@ -1282,7 +1292,7 @@ private:
     // Preserve the nominal result at the ABI boundary. Only the
     // comparison promotes it (N3096 §§6.3.1.1, 6.3.1.8).
     const IntExpression call{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
-    if (factory) return this->call(depth, {designator.token, pos_}, &call);
+    if (factory) return this->call(depth, {designator.token, pos_}, {.indirect = &call});
     return enum_call && enum_guard ? integer_object_value(call, int_type) : call;
   }
 
@@ -1583,9 +1593,12 @@ private:
         // Only an unevaluated sizeof operand can use an object's type.
         if (constant_ && !unevaluated_) return failure(unresolved_identifier);
         if (constant_ && !resolve_ && (!calls_ || !calls_->lookup_object)) return failure(unsupported_identifier_operand);
-        // N3096 §§6.5.3.3, 6.5.9, 6.5.13–14. A complete predicate
-        // operand reads the same callback slot as an indirect call.
-        if (!constant_ && (comparison_site_ == pos_ || negated_name_ == pos_)) {
+        // N3096 §§6.5.3.3, 6.5.9, 6.5.13–14, 6.5.16.1. A predicate
+        // reads the callback slot. An assignment keeps the qualified
+        // designator until the common modifiable-lvalue check.
+        const bool store = discarded_root_ == pos_ && pos_ + 1 < end_ &&
+                           region_.tokens[pos_ + 1].kind == Tk::equal;
+        if (!constant_ && (store || comparison_site_ == pos_ || negated_name_ == pos_)) {
           if (const auto parameter = callback_slot(name)) {
             ++pos_;
             return *parameter;
@@ -2230,7 +2243,7 @@ private:
         if (!callback_pointer(field->type))
           return failure_at(begin + 4, IntExpressionProblem::unsupported_callback_member_type);
         const auto callee = grouped_indirection(*field, begin);
-        return call(depth, {begin + 4, pos_}, &callee);
+        return call(depth, {begin + 4, pos_}, {.indirect = &callee});
       }
       if (kind() == Tk::identifier && (next == Tk::arrow || next == Tk::period)) {
         // N3096 §§6.5.2.2–3. The call is a postfix expression. Read
@@ -2238,7 +2251,7 @@ private:
         if (named_call_start(begin)) {
           const auto field = field_path(depth, FieldUse::callback);
           if (!field) return field;
-          return call(depth, {pos_ - 1, pos_}, &*field);
+          return call(depth, {pos_ - 1, pos_}, {.indirect = &*field});
         }
         if (compound(1)) return field_path(depth, FieldUse::store);
         // N3096 §§6.5.2.1, 6.5.2.3. Feed the decayed member into
@@ -2336,7 +2349,7 @@ private:
       // N3096 §§6.5.2.1–2. Keep the selected slot as the callee.
       // The implicit load and the index expression each occur once.
       if (callback_pointer(left->type) && kind() == Tk::l_paren)
-        return call(depth, {begin, pos_}, &*left, effects_ != before_designator);
+        return call(depth, {begin, pos_}, {.indirect = &*left, .designator_effect = effects_ != before_designator});
       // N3096 §§6.5.2.4, 6.5.3.1. Both updates consume the same
       // element lvalue. Never reparse the index or update a decayed row.
       if (indexed_member && !record && !left->array_type) {
@@ -3005,6 +3018,17 @@ private:
     const bool result = use == CopyUse::result;
     const auto mismatch = result ? unsupported_structure_return_operand
                          : assignment ? incompatible_structure_source : incompatible_structure_initializer;
+    // N3096 §§6.5.16.1 and 6.7.10. A call produces a value directly.
+    // Only a designated source below requires an lvalue conversion.
+    if (kind() == Tk::identifier && pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren) {
+      // N3096 §6.5.2.2. A record argument can itself be a call.
+      // Bound this recursive edge and leave delimiters to the outer call.
+      auto value = bounded_expression([&] { return call(depth, {rhs, rhs + 1}, {.record_value = true}); });
+      if (value && (!in_.same_type(value->type, type) ||
+                    (!argument && kind() != Tk::eof && !(assignment && kind() == Tk::comma))))
+        return failure_at(rhs, mismatch);
+      return value;
+    }
     const auto designator = [&]() -> Expression {
       // N3096 §§6.3.2.1, 6.5.2.2, 6.5.16.1. Check literal
       // identity and load the lvalue just like a named source.
@@ -3018,8 +3042,7 @@ private:
         const auto slot = (*calls_->find_slot)(name);
         if (!slot || *slot >= calls_->locals.size()) return failure(mismatch);
         const auto& local = calls_->locals[*slot];
-        if (!bound_record_object(in_, local) || (result && !(local.flags & sema::local_flag::parameter)))
-          return failure(mismatch);
+        if (!bound_record_object(in_, local)) return failure(mismatch);
         ++pos_;
         depth = 1;
         return int_local_designator(builder_, local.type, *slot);
@@ -3284,7 +3307,7 @@ private:
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
       const bool enum_store = simple && (member || local) && in_.types.is<ast::TEnum>(type);
-      const bool callback_store = field_store && callback_pointer(type);
+      const bool callback_store = (field_store || (simple && local)) && callback_pointer(type);
       const bool link_store = simple && record_pointer(in_, type) &&
                               (member || local || record_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
@@ -3304,7 +3327,7 @@ private:
       if (callback_store) {
         // N3096 §§6.3.2.3, 6.5.16.1. Check the whole operand before
         // converting it to the precise destination function pointer.
-        // Object-pointer conversions do not apply to this field.
+        // Object-pointer conversions do not apply to a function pointer.
         if (kind() == Tk::kw_nullptr || kind() == Tk::int_lit || kind() == Tk::l_paren) {
           value = expression(depth);
           if (!value) return value;
@@ -3570,7 +3593,7 @@ private:
     return left;
   }
 
-  Expression expression(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
+  Expression bounded_expression(auto&& parse) {
     // Bound descent even on threads without discoverable stack bounds. A
     // recursive edge enters an argument, parentheses, a subscript, a conditional arm or a right operand.
     // The post-order checks also count iteratively parsed left and unary chains.
@@ -3579,12 +3602,19 @@ private:
     if (frames_ > max_depth + 1 || stack::deep())
       return failure_at(root_, IntExpressionProblem::nested_too_deeply);
     ++frames_;
-    const u32 begin = pos_;
-    auto result = binary_operands(depth, minimum_precedence);
-    if (result && minimum_precedence == std::to_underlying(BinaryPrecedence::logical_or) && kind() == Tk::question)
-      result = conditional(*result, begin, depth);
+    auto result = parse();
     --frames_;
     return result;
+  }
+
+  Expression expression(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
+    return bounded_expression([&] {
+      const u32 begin = pos_;
+      auto result = binary_operands(depth, minimum_precedence);
+      if (result && minimum_precedence == std::to_underlying(BinaryPrecedence::logical_or) && kind() == Tk::question)
+        result = conditional(*result, begin, depth);
+      return result;
+    });
   }
 
   ast::QualType conditional_pointer(ast::QualType left, ast::QualType right, u32 question) {

@@ -2853,6 +2853,45 @@ void nested_pointer_objects() {
   }
 }
 
+// N3096 §§6.5.2.2/1, 6.7.6.3. A pointer declaration needs
+// only the tag. Check its completion at the call, in source order.
+void callback_structure_results() {
+  constexpr auto file = "/c23-unit/callback-result.c";
+  constexpr ast::ItemId item{1};
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, ast::x86_64_linux, ast::Compatibility::spec,
+                                         ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "struct R; typedef struct R (*Factory)(int); struct R { int x; }; "
+      "extern struct R object; extern struct R *pointer; "
+      "struct R invoke(Factory fn) { return fn(9); }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->standalone_aliases.size() == 1 &&
+        ast::is_pointer(in, unit->standalone_aliases.front().type) &&
+        unit->records.size() == 2 && std::ranges::all_of(unit->records, [&](const auto& record) {
+          return in.types.is<ast::TClass>(record.type);
+        }), "a factory typedef publishes a pointer alias and only class types reach record layout");
+  check(unit && unit->result_struct_tags.size() == 2 &&
+        input.region.site(unit->result_struct_tags.front().use_token).offset == text.find("R (*") &&
+        input.region.site(unit->result_struct_tags.front().declaration_token).offset == text.find('R'),
+        "the callback result references the original forward declaration");
+
+  constexpr std::string_view early =
+      "struct R; typedef struct R (*Factory)(int); struct S { int x; }; "
+      "struct S invoke(Factory fn) { return fn(9); } struct R { int x; };";
+  const auto bad = pp::preprocess(early, file);
+  const auto result = analyze(bad.region);
+  const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+  check(bad.diags.empty() && error &&
+        has_return_problem(*error, c23::DirectIntCallProblem::unsupported_prototype) &&
+        bad.region.site(result.error().at.offset).offset == early.find("fn(9)"),
+        "completion after a callback cannot supply its return layout, before checking destination compatibility");
+}
+
 // N3096 §§6.2.1–2 and 6.7. A block extern retains the visible
 // declaration's linkage and entity without allocating a local object.
 void block_extern_objects() {
@@ -5181,6 +5220,33 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
       const auto unit = analyze(words.region);
       check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.rfind(site), text);
     };
+    // #4836. N3096 §§6.5.2.2 and 6.7.10. An aggregate call already
+    // produces a value. The local consumes the call without a second read.
+    const auto caller = [&](unsigned count) {
+      std::string params = "int", args = "1";
+      for (unsigned i = 1; i < count; ++i) {
+        params += ",int";
+        args += ",1";
+      }
+      return block + "struct Block make(" + params + "); int f(void) { struct Block b = make(" +
+             args + "); return b.code; }";
+    };
+    const auto call_input = pp::preprocess(session, caller(31), file);
+    const auto call_unit = analyze(call_input.region);
+    const auto direct_init = [&] {
+      if (!call_input.diags.empty() || !call_unit || call_unit->functions.size() != 2 ||
+          !call_unit->functions.back().definition) return false;
+      const auto slots = in.seqs.elements(call_unit->functions.back().definition->body.locals);
+      if (slots.size() != 1 || !in.ast.is<ast::LocalVar>(slots[0].decl)) return false;
+      const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init.id;
+      return in.ast.is<ast::Call>(init) &&
+             in.ast.get<ast::Call>(init).function == call_unit->functions.front().declaration.entity;
+    };
+    check(direct_init(), "a record call leaves 31 explicit argument positions");
+    reject_result(caller(32), "make");
+    reject_result("struct Large { int lane[9]; }; struct Large make(void); "
+                  "int f(void) { struct Large b = make(); return 0; }", "make");
+
     // The hidden result occupies one of the 32 IR argument slots, even
     // when the target ultimately returns this small record in a register.
     for (auto last : {"int tail", "struct Block tail"}) {
@@ -13898,6 +13964,7 @@ int main() {
     file_scope_record_value_prototypes(*target);
   }
   nested_pointer_objects();
+  callback_structure_results();
   block_extern_objects();
   for_storage_declarations();
   wide_forwarding();

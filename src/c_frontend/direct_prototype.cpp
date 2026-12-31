@@ -292,6 +292,18 @@ private:
     const u32 record_pointer_limit = context_ == PrototypeContext::direct_declaration ? 2 : 1;
     const bool value = record && context_ != PrototypeContext::callback &&
                        (kind() == Tk::identifier || kind() == Tk::comma || kind() == Tk::r_paren);
+    // N3096 §§6.7.6.1, 6.7.6.3. The tag or typedef denotes
+    // the callback result. Keep its written site on the outer formal.
+    if (record && context_ == PrototypeContext::direct_declaration && kind() == Tk::l_paren) {
+      if (const auto group = grouped_function_pointer(tokens_, pos_)) {
+        auto parameter = read_grouped_callback(begin, type, mode, *group);
+        if (parameter) {
+          parameter->struct_tag = struct_tag;
+          parameter->record_typedef = record_typedef;
+        }
+        return parameter;
+      }
+    }
     if (record && !value && kind() != Tk::star)
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
     // N3096 §§6.7.6.1–3, 6.7.7. In (*p)[n] and (*)[n], bind

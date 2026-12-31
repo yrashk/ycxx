@@ -797,7 +797,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       type = in.types.get<ast::STypedef>(prior->second.type).type;
       earlier_alias_published = true;
     }
-    const bool standalone = va_list_alias || ast::is_array(in, type) || types.is_enum(type) || ast::is_function(in, type);
+    const bool factory = ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type)) &&
+        types.is_class(in.types.get<ast::TFunction>(in.canonical(ast::pointee_of(in, type))).ret);
+    const bool standalone = factory || va_list_alias || ast::is_array(in, type) || types.is_enum(type) || ast::is_function(in, type);
     const bool published = standalone || types.is_class(type) || record_pointer(in, type);
     const auto entity = published ? bind_alias(name, type)
         : in.entities.add<ast::EntityId>(ast::mix(alias_owner, in.names.fp(name)));
@@ -2614,12 +2616,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const bool bare = kind(pos) == identifier &&
             (specifiers.qualifiers() == ast::Cv::none ||
              (kind(keyword) == kw_struct && specifiers.qualifiers() == ast::Cv::const_));
-        if (!bare && (kind(keyword) == kw_union || kind(pos) != star))
+        // A grouped pointer names the function, not an object of
+        // its result type. Defer completeness to the invocation.
+        const bool factory = kind(keyword) == kw_struct && specifiers.qualifiers() == ast::Cv::none &&
+                             grouped_function_pointer(tokens, pos).has_value();
+        if (!bare && !factory && (kind(keyword) == kw_union || kind(pos) != star))
           return failure(pos, unsupported_typedef_declarator);
         const auto& tag = bind_tag(token);
         const auto base = types.class_type(tag.entity);
         if (tag.first == token)
           result.records.push_back({base, ast::EntityId::none, keyword, token, {}, token, 0, tag.key == kw_union});
+        if (factory && tag.first != token) result.result_struct_tags.push_back({token, tag.first});
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
         const auto tag = prototype_struct(token);
@@ -2748,7 +2755,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             return failure(start, unsupported_typedef_declarator);
         }
         const bool pointer_alias = record_pointer(in, alias_type);
-        if ((record_alias || pointer_alias || enum_alias || function_alias) && kind(pos) != identifier)
+        const bool factory = types.is_class(alias_type) && !named_union &&
+                             grouped_function_pointer(tokens, pos).has_value();
+        if (!factory && (record_alias || pointer_alias || enum_alias || function_alias) && kind(pos) != identifier)
           return failure(pos, unsupported_typedef_declarator);
         const auto site = file_name(alias_type, expected_typedef_name);
         if (!site) return std::unexpected(site.error());
@@ -2802,8 +2811,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto bound = declare_alias(name_token, alias_type);
         if (!bound) return std::unexpected(bound.error());
         // A later matching body keeps this first ordinary anchor (#3794).
-        if ((record_alias || pointer_alias) && *bound != ast::EntityId::none) {
-          const auto record = pointer_alias ? ast::pointee_of(in, alias_type) : alias_type;
+        const bool points_to_record = record_pointer(in, alias_type);
+        if ((types.is_class(alias_type) || points_to_record) && *bound != ast::EntityId::none) {
+          const auto record = points_to_record ? ast::pointee_of(in, alias_type) : alias_type;
           result.records.push_back({in.canonical(record), *bound, name_token, name_token, {}, std::nullopt, name_token,
                                     named_union});
         }
@@ -2870,6 +2880,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(qualifier, unsupported_declarator);
       }
       if (is_function) {
+        // Multiple declarators can share one written result specifier.
+        if (return_struct_tag && (result.result_struct_tags.empty() ||
+            result.result_struct_tags.back().use_token != return_struct_tag->use_token))
+          result.result_struct_tags.push_back(*return_struct_tag);
         if (array_alias) return failure(pos, unsupported_declarator);
         const auto function = analyze_function(object_type, storage, *site, declarator == first ? written_begin : declarator,
                                                declarator == first, inline_sites, always_inline, return_struct_tag,
@@ -3294,7 +3308,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
-        return "C callback call currently requires an int, long long, void pointer or discarded void result and fixed int, "
+        return "C callback call currently requires an int, long long, void pointer, supported structure or discarded void result and fixed int, "
                "long long, unsigned long, integer pointer, void pointer, record pointer or supported integer structure parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
@@ -3434,7 +3448,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incomplete_structure_destination: return "C structure assignment requires a complete destination type";
       case unmodifiable_structure_destination: return "C structure assignment requires a modifiable destination";
       case unsupported_structure_return_operand:
-        return "C structure return currently requires a parameter or compound literal of the same structure type";
+        return "C structure return requires a compatible structure value";
       case incompatible_structure_initializer: return "C structure initializer requires a compatible structure value";
       case unsupported_volatile_structure_initializer: return "volatile C structure copy initialization is not supported";
       case incompatible_structure_source: return "C structure assignment requires compatible structure types";

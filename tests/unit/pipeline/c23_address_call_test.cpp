@@ -15956,6 +15956,41 @@ void callback_member_stores() {
   }
 }
 
+// #4837. N3096 §§6.2.4, 6.5.16.1. The result of the second
+// call remains separate from the assignment target until the copy.
+void record_call_storage() {
+  namespace ir = ycxx::ir;
+  const auto inspect = [](int width) {
+    pl::Session s;
+    source(s, "/c23-call-copy.c",
+           "struct R { int a[" + std::to_string(width) + "]; }; struct R make(int); "
+           "int f(int n) { struct R r = make(n); r = make(n); return r.a[0]; }");
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    std::vector<ir::ValueId> results;
+    std::vector<ir::Op> uses;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      const auto op = graph.node(node).op;
+      const auto inputs = graph.operands_of(node);
+      if (op == ir::Op::call) {
+        if (inputs.size() != 3) return false;
+        results.push_back(inputs[1]);
+      }
+      if (op == ir::Op::copy &&
+          (results.size() != 2 || inputs.size() != 3 || inputs[1] != results[0] || inputs[2] != results[1]))
+        return false;
+      if (results.size() == 2 && std::ranges::contains(inputs, results[1])) uses.push_back(op);
+    }
+    return results.size() == 2 && results[0] != results[1] &&
+           uses == std::vector{ir::Op::call, ir::Op::obj__begin, ir::Op::copy, ir::Op::obj__end, ir::Op::dealloc};
+  };
+  check(inspect(2), "small structure assignment copies the returned value before ending its lifetime");
+  check(inspect(6), "indirect structure result has storage distinct from the assignment target");
+}
+
 // #4831. N3096 §§6.3.2.3, 6.5.2.2, 6.5.16.1. An indirect call
 // observes the same pointed-to qualifier constraints as a direct call.
 void callback_integer_pointers() {
@@ -15996,7 +16031,7 @@ void callback_integer_pointers() {
 }
 
 constexpr std::string_view unsupported_callback =
-    "C callback call currently requires an int, long long, void pointer or discarded void result and fixed int, "
+    "C callback call currently requires an int, long long, void pointer, supported structure or discarded void result and fixed int, "
     "long long, unsigned long, integer pointer, void pointer, record pointer or supported integer structure parameters";
 
 // #4044. N3096 §§6.5.2.2 and 6.5.3.4. Adapt 13146dd62 and 57adcf6cf
@@ -23048,6 +23083,7 @@ int main(int argc, char** argv) {
     chained_member_stores();
     guarded_member_stores();
     callback_member_stores();
+    record_call_storage();
     callback_integer_pointers();
     wide_record_callbacks();
     callback_parameter_calls();

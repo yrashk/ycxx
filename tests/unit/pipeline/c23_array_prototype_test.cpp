@@ -1297,6 +1297,36 @@ void callback_definition_edits(const ast::Target& target, ast::Compatibility mod
       }
     }
   };
+  // #4836. N3096 §§6.2.7 and 6.5.2.2. The same caller changes
+  // between a register and an indirect result solely through the header.
+  const std::string reader = "#include \"action.h\"\nint read(int n) { struct R r = make(n); return r.a[0]; }\n";
+  const std::string small = "struct R { int a[2]; }; struct R make(int);\n";
+  const std::string wide = "struct R { int a[6]; }; struct R make(int);\n";
+  const std::string wrong = "struct R { int a[2]; }; struct S { int a[2]; }; struct S make(int);\n";
+  recover(reader, small, wrong);
+  const auto narrow = session.get<pl::Tu>({c}).object;
+  recover(reader, wide, wrong);
+  check(narrow != session.get<pl::Tu>({c}).object, "changing the result ABI changes the caller");
+  // #4838. N3096 §6.8.6.4. A forwarding return passes its
+  // result object to the inner call with the current layout.
+  const std::string forward = "#include \"action.h\"\nstruct R relay(int n) { return make(n); }\n";
+  recover(forward, small, wrong);
+  recover(forward, wide, wrong);
+  // #4839. N3096 §6.5.2.2. Every nested call owns a separate
+  // prototype. Check the inner argument and recover after excess nesting.
+  const std::string declarations = small + "struct R wrap(struct R); int sink(struct R);\n";
+  const std::string nested = "#include \"action.h\"\nint read(int n) { return sink(wrap(make(n))); }\n";
+  recover(nested, declarations, wrong + "struct R wrap(struct R); int sink(struct R);\n");
+  const auto original = session.get<pl::Tu>({c}).object;
+  std::string deep = "#include \"action.h\"\nint read(int n) { return sink(";
+  for (int i = 0; i < 256; ++i) deep += "wrap(";
+  deep += "make(n)" + std::string(256, ')') + "); }\n";
+  install(session, deep, declarations);
+  check(!session.get<pl::Tu>({c}).object && session.get<pl::TuFront>(c).has_errors(),
+        "nested aggregate calls respect the expression depth limit");
+  install(session, nested, declarations);
+  check(original && session.get<pl::Tu>({c}).object == original,
+        "restoring a shallow chain recovers the parameter and result ABI");
   // #4832. N3096 §6.8.6.4. Invalidate function decay at return.
   recover("#include \"action.h\"\nAction pick(void) { return step; }\n",
           "typedef int (*Action)(int); int step(int);\n",

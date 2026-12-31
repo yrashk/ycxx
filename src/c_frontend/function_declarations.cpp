@@ -68,6 +68,7 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
       fn.noexcept_ != ast::bool_value(in, false) ||
       (!direct_record(fn.ret) && !definition_record(fn.ret) && !enum_result &&
+       !(callback && in.types.is<ast::TClass>(fn.ret) && ast::cv_of(fn.ret) == ast::Cv::none) &&
        !supported_type(in, fn.ret, true, !callback) &&
        !direct_callback(fn.ret)))
     return false;
