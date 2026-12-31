@@ -1679,7 +1679,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (record_pointer(in, return_type)) {
         const auto written = in.canonical(return_type);
         const auto leaf = in.canonical(ast::pointee_of(in, written));
-        if (!return_record_typedef || named_record_kind(leaf) || !struct_referent(leaf, true) ||
+        // N3096 §§6.7.6.1, 6.9.1. The result is a pointer object.
+        // Its structure may be incomplete and a typedef need not intervene.
+        if (!struct_referent(leaf, true) ||
             ast::cv_of(written) != ast::Cv::none || !sema::Sema::cv_within(ast::cv_of(leaf), ast::Cv::const_))
           return failure(name_token, FunctionDeclarationError{FunctionDeclarationProblem::unsupported_type,
                          {prototype->function_type, {source_item, name_token}}, {}});
@@ -3055,13 +3057,11 @@ std::string describe(const TranslationUnitFailure& failure) {
       case local_struct_storage_limit: return "C automatic struct storage exceeds the 1 MiB function limit";
       case duplicate_local_name: return "duplicate name in the same C block";
       case self_initializer: return "reading a C object in its own initializer is unsupported";
-      case missing_record_pointer_return_value: return "expected a pointer name after C return";
+      case missing_record_pointer_return_value: return "expected a pointer value after C return";
       case unsupported_record_pointer_return_operand:
-        return "C record pointer return currently needs a named pointer parameter or initialized local";
+        return "C record pointer return requires a readable named pointer, integer zero literal or nullptr";
       case undeclared_record_pointer_return_operand: return "use of an undeclared name in C record pointer return";
       case incompatible_record_pointer_return_operand: return "incompatible pointer type in C record pointer return";
-      case unsupported_record_pointer_return_qualification:
-        return "adding pointee qualification in a C record pointer return is unsupported";
       case missing_return_value: return "a return statement in a non-void C function requires a value";
       case value_in_void_return: return "a void C function cannot return a value";
       case missing_local_initializer: return "expected an initializer for this C local";
@@ -3188,13 +3188,13 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C indexed member access currently requires a fixed array of structures or supported integers";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-               "short, unsigned short, ordinary enum, char pointer, record pointer, or C function pointer field";
+               "short, unsigned short, ordinary enum, integer pointer, record pointer, or C function pointer field";
       case expected_member_assignment_operator: return "unsupported C member assignment operator for this field";
       case unsupported_member_chain:
         return "C chained member assignment currently requires distinct integer fields of one structure "
                "through the same pointer and an integer literal";
       case unsupported_member_assignment_value:
-        return "C pointer member assignment currently requires a null pointer constant";
+        return "C pointer member assignment requires a compatible pointer or null pointer constant";
       case unsupported_callback_assignment_value:
         return "C callback member assignment currently requires one visible C function name";
       case incompatible_callback_assignment_value:

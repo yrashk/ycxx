@@ -345,6 +345,16 @@ public:
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
         callback_pointer(*calls_->destination) && kind() == Tk::identifier && pos_ + 1 == end_)
       return callback_designator(*calls_->destination);
+    // N3096 §§6.5.2.2, 6.5.4, 6.7.10/12. A call supplying a
+    // record pointer initializer uses the same conversion as a first
+    // store. Probe without consuming an ordinary grouped operand.
+    if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
+        record_pointer(in_, *calls_->destination)) {
+      auto callee = pos_;
+      if ((kind() != Tk::l_paren || record_cast_type(callee)) && end_ - callee >= 2 &&
+          region_.tokens[callee].kind == Tk::identifier && region_.tokens[callee + 1].kind == Tk::l_paren)
+        return converted_record_store(ast::without_cv(*calls_->destination), depth, false);
+    }
     // N3096 §§6.7.10/12, 6.5.16.1. Read a link as for a member
     // store. Literal nulls follow the ordinary expression path below.
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
@@ -564,6 +574,7 @@ private:
     using enum IntExpressionProblem;
     const auto type = ast::without_cv(destination);
     if (const auto converted = null_pointer(value, type)) return *converted;
+    if (value.constant_token && !member) return failure_at(*value.constant_token, nonzero_pointer_assignment);
     // N3096 §§6.5.16.1, 6.7.10/12. The destination determines the
     // conversion even when grouping bypasses the simple link reader.
     if (record_pointer(in_, type)) {
@@ -579,10 +590,9 @@ private:
       // value. Check its element type and qualifiers below as for &a[0].
       if (!record_pointer(in_, value.type) || (!read && !address && !value.array_type && !value.direct_call()))
         return failure_at(at, unsupported_pointer_assignment);
-    } else if (member) {
+    } else if (member && !ast::is_pointer(in_, value.type)) {
       return failure_at(at, unsupported_member_assignment_value);
     }
-    if (value.constant_token) return failure_at(*value.constant_token, nonzero_pointer_assignment);
     if (!ast::is_pointer(in_, value.type)) return failure_at(at, unsupported_pointer_assignment);
     const auto from = ast::pointee_of(in_, value.type);
     const auto to = ast::pointee_of(in_, type);
@@ -1758,11 +1768,10 @@ private:
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       if (displacement && !integer_pointer_field(type))
         return reject(unsupported_assignment_member_type);
-      const bool character_pointer = ast::is_pointer(in_, type) &&
-          ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
-          !sema::Types::is_volatile(ast::pointee_of(in_, type));
+      // N3096 §6.5.16.1. Keep the qualified pointee for the same
+      // assignment conversion as a pointer slot of the declared type.
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer_store && !displacement && !character_pointer &&
+          (!integer_store && !displacement && !integer_pointer_field(type) &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
@@ -1889,12 +1898,16 @@ private:
                          : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
           return field_path(depth, use);
         }
-      } else if (discarded_root_ == begin && tokens.size() >= 7 && kind() == Tk::l_paren &&
-                 next == Tk::amp && tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
-                 tokens[4].kind == Tk::arrow && sema::assignment_operator(tokens[6].kind)) {
-        // N3096 §§6.5.2.3, 6.5.3.2. The address designates the
-        // local without reading it. Preserve the group and arrow.
-        return field_path(depth, FieldUse::store, 1);
+      } else if (discarded_root_ == begin && kind() == Tk::l_paren &&
+                 (next == Tk::identifier || next == Tk::amp)) {
+        // N3096 §§6.5.1, 6.5.2.3, 6.5.3.2. The group contains
+        // either a pointer read or an address. Let the ordinary
+        // primary expression preserve that distinction and the sites.
+        const u32 name = next == Tk::amp ? 2 : 1;
+        if (tokens.size() >= name + 5 && tokens[name].kind == Tk::identifier &&
+            tokens[name + 1].kind == Tk::r_paren && tokens[name + 2].kind == Tk::arrow &&
+            sema::assignment_operator(tokens[name + 4].kind))
+          return field_path(depth, FieldUse::store, 1);
       } else if (tokens.size() >= 5 && kind() == Tk::l_paren && next == Tk::star &&
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
                  tokens[4].kind == Tk::period) {
@@ -2240,6 +2253,15 @@ private:
                         region_.tokens[begin].kind == Tk::star && kind() == Tk::identifier &&
                         at + 1 < end_ && region_.tokens[at + 1].kind == Tk::equal;
     if (output) record_operand_site_ = at;
+    // N3096 §§6.3.2.1, 6.3.2.2, 6.5.4. Discarding a pointer
+    // reads its slot, without requiring a complete referent. Leave
+    // readability and shadowing to ordinary operand lookup.
+    if (void_cast_before(at)) {
+      if (const auto name = direct_name(); name &&
+          (name->after == end_ || region_.tokens[name->after].kind == Tk::comma ||
+           region_.tokens[name->after].kind == Tk::r_paren))
+        record_operand_site_ = name->token;
+    }
     const bool addressing = at != begin && region_.tokens[at - 1].kind == Tk::amp;
     if (addressing && resolve_ && !constant_) {
       // N3096 §§6.3.2.1, 6.5.3.2. &((p->n)) designates the field,

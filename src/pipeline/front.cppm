@@ -138,6 +138,7 @@ struct SemaResult {
   std::vector<SourceDeclarationReference> function_member_typedefs;
   std::vector<SourceDeclarationReference> record_parameter_typedefs;
   std::vector<SourceDeclarationReference> parameter_struct_tags;
+  std::vector<SourceDeclarationReference> result_struct_tags;
   std::vector<SourceDeclarationReference> local_record_typedefs;
   std::vector<SourceDeclarationReference> record_result_typedefs;
   std::vector<SourceDeclarationReference> enum_result_typedefs;
@@ -4408,6 +4409,8 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   };
   for (const auto& site : sema.parameter_struct_tags)
     place_reference(site, "C parameter struct tag");
+  for (const auto& site : sema.result_struct_tags)
+    place_reference(site, "C result struct tag");
   const bool prototypes_full = full;
   for (const auto& site : sema.member_bound_enumerators)
     place_reference(site, "C member bound enumerator");

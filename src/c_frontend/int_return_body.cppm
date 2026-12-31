@@ -55,7 +55,6 @@ enum class IntReturnBodyProblem {
   unsupported_record_pointer_return_operand,
   undeclared_record_pointer_return_operand,
   incompatible_record_pointer_return_operand,
-  unsupported_record_pointer_return_qualification,
   value_in_void_return,
   expected_semicolon,
   expected_close_brace,
