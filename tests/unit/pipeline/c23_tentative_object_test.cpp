@@ -8618,7 +8618,134 @@ void fixed_enum_shapes(const ast::Target& target, ast::Compatibility mode) {
         "restoring the compatible repeats recovers layout, identity and the original symbol-free object");
 }
 
-void tag_type_identity(const ast::Target& target, ast::Compatibility mode) {
+// #4074.
+void tagged_inline_record_members(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  // N3096 §§6.7.2.1, 6.7.2.3; N3220 §§6.7.3.2, 6.7.3.4.
+  constexpr pl::TuId unit{0};
+  const std::string forward = "struct Bundle;\n";
+  const auto original = forward +
+      "typedef unsigned short Bundle;\n"
+      "struct Bundle {\n"
+      "  struct { int code; } first;\n"
+      "  struct { int code; } second;\n"
+      "  union { int number; char bytes[4]; } const details;\n"
+      "  Bundle stamp;\n"
+      "};\n";
+  auto edited = original;
+  edited.replace(edited.find("int code"), 3, "long");
+  const Probe::Value initial_layout{{4, 4, 0}, {4, 4, 0}, {4, 4, 0, 0}, {16, 4, 0, 4, 8, 12}};
+  const Probe::Value edited_layout{{8, 8, 0}, {4, 4, 0}, {4, 4, 0, 0}, {24, 8, 0, 8, 12, 16}};
+  pl::Session warm;
+  enum_source(warm, unit, forward, target, mode);
+  const auto& pending = warm.get<pl::TuFront>(unit);
+  check(!pending.has_errors() && pending.declared.size() == 1 && pending.shapes.classes.empty(),
+        "the outer forward declaration has an identity before layout is available");
+  if (pending.declared.size() != 1) return;
+  const auto tag = warm.interners().entities.fp(pending.declared.front().first);
+
+  const auto inspect = [&](pl::Session& session, const std::string& text, ast::Builtin first_field)
+      -> std::optional<std::array<ast::Fp128, 8>> {
+    enum_source(session, unit, text, target, mode);
+    const auto& front = session.get<pl::TuFront>(unit);
+    const auto& records = front.shapes.classes;
+    if (front.has_errors() || records.size() != 4) return std::nullopt;
+    const auto& first = records[0];
+    const auto& second = records[1];
+    const auto& details = records[2];
+    const auto& bundle = records[3];
+    auto& in = session.interners();
+    const auto first_type = in.intern_type(ast::TClass{first.entity});
+    const auto second_type = in.intern_type(ast::TClass{second.entity});
+    const auto details_type = in.intern_type(ast::TClass{details.entity});
+    const auto outer = bundle.entity;
+    if (in.entities.fp(outer) != tag || first.union_ || second.union_ || !details.union_ || bundle.union_ ||
+        in.same_type(first_type, second_type) || first.fields != std::vector{ast::builtin(in, first_field)} ||
+        second.fields != std::vector{ast::builtin(in, ast::Builtin::int_)} || bundle.fields.size() != 4 ||
+        bundle.fields[0] != first_type || bundle.fields[1] != second_type ||
+        bundle.fields[2] != in.qualified(details_type, ast::Cv::const_) ||
+        in.canonical(bundle.fields[3]) != ast::builtin(in, ast::Builtin::unsigned_short)) return std::nullopt;
+
+    const auto declared_at = [&](std::size_t offset) {
+      const auto entry = std::ranges::find_if(front.declared, [&](const auto& declaration) {
+        return session.byte_offset(unit, declaration.second) == offset;
+      });
+      return entry == front.declared.end() ? ast::EntityId::none : entry->first;
+    };
+    const auto nested = text.find("struct {");
+    // Scalar typedefs are retained on their written uses. They do not
+    // contribute standalone declarations to the pipeline.
+    if (!in.types.is<ast::STypedef>(bundle.fields[3])) return std::nullopt;
+    const auto alias = in.types.get<ast::STypedef>(bundle.fields[3]).alias;
+    if (declared_at(text.find("Bundle")) != outer || alias == ast::EntityId::none || alias == outer ||
+        declared_at(nested) != first.entity || declared_at(text.find("struct {", nested + 1)) != second.entity ||
+        declared_at(text.find("union {")) != details.entity) return std::nullopt;
+
+    const std::array identities{outer, alias, first.entity, second.entity, details.entity,
+                                declared_at(text.find("first;")), declared_at(text.find("second;")),
+                                declared_at(text.find("details;"))};
+    if (std::ranges::contains(identities, ast::EntityId::none)) return std::nullopt;
+    const auto code = declared_at(text.find("code;"));
+    const auto sibling = declared_at(text.rfind("code;"));
+    if (code == sibling || code == ast::EntityId::none || sibling == ast::EntityId::none ||
+        declared_at(text.find("number;")) == ast::EntityId::none ||
+        declared_at(text.find("bytes[")) == ast::EntityId::none ||
+        declared_at(text.find("stamp;")) == ast::EntityId::none) return std::nullopt;
+    std::array<ast::Fp128, 8> ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = in.entities.fp(identities[i]);
+    return ids;
+  };
+
+  const auto identities = inspect(warm, original, ast::Builtin::int_);
+  const auto object = warm.get<pl::Tu>({unit}).object;
+  check(identities && object && warm.get<Probe>(unit) == initial_layout,
+        "the tagged record owns distinct equal-layout children and preserves both uses of its name");
+
+  pl::Session cold;
+  check(identities && inspect(warm, edited, ast::Builtin::long_) == identities &&
+        inspect(cold, edited, ast::Builtin::long_) == identities &&
+        warm.get<Probe>(unit) == edited_layout && cold.get<Probe>(unit) == edited_layout &&
+        warm.get<pl::Tu>({unit}).object && warm.get<pl::Tu>({unit}).object == cold.get<pl::Tu>({unit}).object,
+        "editing a child type preserves declarations and anchors while recomputing the enclosing layout");
+
+  const std::string collision = "struct Bundle { struct { int code; } item; union { int value; } item; };\n";
+  enum_source(warm, unit, collision, target, mode);
+  const auto& duplicate = warm.get<pl::TuFront>(unit);
+  check(duplicate.has_errors() && duplicate.shapes.classes.empty() && duplicate.messages.size() == 1 &&
+        duplicate.messages.front().offset == collision.rfind("item") &&
+        duplicate.messages.front().notes.size() == 1 && duplicate.messages.front().notes.front().source &&
+        duplicate.messages.front().notes.front().source->first.column == collision.find("item") + 1 &&
+        !warm.get<pl::Tu>({unit}).object,
+        "a duplicate field in the tagged parent cites both names and publishes no partial shapes");
+
+  const auto rejects = [&](const std::string& text) {
+    enum_source(warm, unit, text, target, mode);
+    const auto& rejected = warm.get<pl::TuFront>(unit);
+    check(rejected.has_errors() && rejected.messages.size() == 1 && rejected.shapes.classes.empty() &&
+          !warm.get<pl::Tu>({unit}).object,
+          "unsupported inline members diagnose without publishing a layout");
+  };
+  rejects("struct Bundle { struct { int code; }; };\n");
+  rejects("struct Bundle { struct { struct { int code; } deep; } first; };\n");
+  rejects("union Bundle { struct { int code; } first; };\n");
+
+  const std::string definition = "struct Bundle { struct { int code; } first; };\n";
+  if (mode == ast::Compatibility::clang) {
+    enum_source(warm, unit, definition + definition, target, mode);
+    check(!warm.get<pl::TuFront>(unit).has_errors() &&
+          warm.get<Probe>(unit) == Probe::Value{{4, 4, 0}, {4, 4, 0}} && warm.get<pl::Tu>({unit}).object,
+          "Clang accepts matching repeats and publishes the nested record and parent once");
+  } else {
+    rejects(definition + definition);
+  }
+  rejects(definition + "struct Bundle { struct { long code; } first; };\n");
+
+  check(identities && inspect(warm, original, ast::Builtin::int_) == identities &&
+        warm.get<Probe>(unit) == initial_layout && warm.get<pl::Tu>({unit}).object == object,
+        "repair restores the original tagged record and all three child layouts");
+}
+
+void tag_type_identity(const ast::Target& target, ast::Compatibility mode, bool tagged) {
   constexpr pl::TuId unit{0};
   const std::string forward =
       "struct Reading;\n"
@@ -8632,9 +8759,9 @@ void tag_type_identity(const ast::Target& target, ast::Compatibility mode) {
       // Anonymous enum layout is native-only (#3582). Keep the third
       // enum and same-spelled ordinary name on the WebAssembly models.
       (target.is_wasm() ? "enum Status : int; typedef int Reading;\n" : "enum { Reading = -1, Found };\n") +
-      "typedef struct {\n"
-      "  struct { struct Reading first; struct Other second; } payload;\n"
-      "} Envelope;\n";
+      (tagged ? "struct Envelope {\n" : "typedef struct {\n") +
+      "  struct { struct Reading first; struct Other second; } payload;\n" +
+      (tagged ? "};\n" : "} Envelope;\n");
   pl::Session session;
   enum_source(session, unit, forward, target, mode);
   const auto& pending = session.get<pl::TuFront>(unit);
@@ -9050,6 +9177,7 @@ int main() {
       record_extent_edits(*target, mode, true);
       record_extent_edits(*target, mode, false, 3);
       inline_record_members(*target, mode);
+      tagged_inline_record_members(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
@@ -9127,7 +9255,8 @@ int main() {
                             &ast::wasm32_unknown, &ast::wasm64_unknown, &ast::wasm32_wasip1, &ast::wasm64_wasip1})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       fixed_enum_shapes(*target, mode);
-      tag_type_identity(*target, mode);
+      tag_type_identity(*target, mode, false);
+      if (!target->is_wasm()) tag_type_identity(*target, mode, true);
     }
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");

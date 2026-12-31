@@ -894,9 +894,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (const auto prior = conflicting_tag(pos)) return failure(pos + 1, conflicting_tag_kind, prior);
       if ((kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace) {
         // N3096 §§6.7.2.1/2–3,15, 6.7.2.3/9. A named field owns a
-        // distinct tagless type. Look ahead once for the enclosing alias
-        // so its identity survives changes to layout or sibling order.
-        if (!has_alias || tagged || parent) return failure(pos, unsupported_record_member);
+        // distinct tagless type. Anchor its scope at the enclosing tag
+        // or, for a tagless typedef, look ahead once for the alias.
+        if (parent || (tagged ? is_union : !has_alias)) return failure(pos, unsupported_record_member);
+        if (tagged && !child_scope) child_scope = record_key(name_at(keyword + 1), true, false, owner);
         if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
         if (!child_scope) {
           u32 after = pos;
@@ -1144,8 +1145,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // §§6.2.7/1, 6.7.2.3/1,4). Compare canonical types even when
       // one member spells a tag directly and the other uses a synonym.
       const auto& first = records[prior->second.index];
-      const auto matches = [&](const RecordMember& a, const RecordMember& b) {
+      const auto same_field = [&](const RecordMember& a, const RecordMember& b) {
         return a.name == b.name && a.bit_width == b.bit_width && in.same_type(a.type, b.type);
+      };
+      const auto matches = [&](const RecordMember& a, const RecordMember& b) {
+        if (!same_field(a, b)) return false;
+        if (!a.inline_record && !b.inline_record) return true;
+        // N3096 §6.7.2.3/9. Stable identity across edits does not make
+        // two tagless declarations in one TU compatible. Clang accepts
+        // matching child definitions, so compare their fields as well.
+        return compatibility == ast::Compatibility::clang && a.inline_record && b.inline_record &&
+               std::ranges::equal(first.inline_records[*a.inline_record].members,
+                                  children[*b.inline_record].members, same_field);
       };
       if (!std::ranges::equal(first.members, members, matches))
         return failure(name_token, is_union ? incompatible_union_definition : incompatible_struct_definition,
@@ -1333,8 +1344,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!definition) return std::unexpected(invalid_offset_type);
     const auto field = lookup_member(record, name_at(member), true);
     if (!field || field->field.bit_width) return std::unexpected(invalid_offset_member);
-    if (declaration) result.offset_designators.emplace_back(name, *declaration);
-    result.offset_designators.emplace_back(member, field->declaration_token);
+    if (declaration) result.layout_references.emplace_back(name, *declaration);
+    result.layout_references.emplace_back(member, field->declaration_token);
     return definition->offsets[field->ordinal];
   };
   const LookupStructMember members{complete_struct, lookup_member, record_placement, member_offset};
@@ -1364,6 +1375,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
+  // N3096 §§6.2.3, 6.5.3.4. File-scope sizeof sees the same
+  // structure tag as a prototype, regardless of ordinary aliases.
+  const auto layout_tag = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto tag = prototype_struct(token);
+    if (!tag) return std::nullopt;
+    result.layout_references.emplace_back(token, tag->declaration_token);
+    return tag->type;
+  };
+  file_scope.lookup_tag = layout_tag;
   const auto parse_prototype = [&](u32& cursor, ast::QualType return_type, ast::NameId owner_name,
                                    bool allow_grouped_callback = false)
       -> std::expected<DirectPrototype, TranslationUnitError> {

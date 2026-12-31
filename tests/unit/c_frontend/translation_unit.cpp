@@ -10611,10 +10611,10 @@ void record_definitions() {
          "Box", incompatible_struct_definition, true);
   // #3648, N3096 §§6.2.3/1, 6.7.2.1/2–3,15–19 and 6.7.2.3/9.
   // The outer field and each child have independent member namespaces.
-  {
-    constexpr std::string_view source_text =
-        "typedef struct { int key; const union { int key; } volatile first; "
-        "struct { int key; } second; } Pair;";
+  for (std::string_view source_text : {
+           "typedef struct { int key; const union { int key; } volatile first; struct { int key; } second; } Pair;",
+           "struct Pair { int key; const union { int key; } volatile first; struct { int key; } second; };",
+           "typedef struct Pair { int key; const union { int key; } volatile first; struct { int key; } second; } P;"}) {
     pp::Session session(host, config);
     ast::Interners in;
     std::pmr::monotonic_buffer_resource arena;
@@ -10648,7 +10648,24 @@ void record_definitions() {
   reject("typedef struct { union { int x; }; } Box;", "; } Box", unsupported_member_declarator);
   reject("typedef struct { union { int x; } *child; } Box;", "*child", unsupported_member_declarator);
   reject("typedef struct { union { int x; } child[3]; } Box;", "[", unsupported_member_declarator);
-  reject("struct Box { union { int x; } child; };", "union", unsupported_record_member);
+  reject("union Box { struct { int x; } child; };", "struct", unsupported_record_member);
+  // #4074. A named field of a tagless type is not an anonymous member.
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    auto profile = config;
+    profile.compatibility = mode;
+    pp::Session session(host, profile);
+    for (std::string_view child : {"int", "long"}) {
+      const auto text = std::string("struct A { struct { int i; } x; }; struct A { struct { ") +
+                        std::string(child) + " i; } x; };";
+      ast::Interners in;
+      std::pmr::monotonic_buffer_resource arena;
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, input.region, &arena);
+      const bool matches = mode == ast::Compatibility::clang && child == "int";
+      check(input.diags.empty() && (matches ? unit.has_value() :
+            !unit && input.region.site(unit.error().at.offset).offset == text.rfind("A")), text);
+    }
+  }
   reject("typedef struct { union { struct { int x; } inner; } child; } Box;",
          "struct { int", unsupported_record_member);
   // #3654. N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.

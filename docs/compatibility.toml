@@ -5689,3 +5689,17 @@ gcc_observed = "GCC 16.2.0 spells both __func__ and __PRETTY_FUNCTION__ as verif
 clang_observed = "Clang 23.1.6 spells __func__ as verify and __PRETTY_FUNCTION__ as int verify(int)."
 limits = "C signatures with simple builtin, typedef and record-pointer parameters. A second probe checks Handle, Node *, struct Node * and const Index in one declaration. Clang spelling for callbacks, complex declarators, restrict and volatile is outside this subset. Signature output is limited to 65536 bytes."
 evidence = ["tests/own/c23/expressions/predefined-function/pretty.c", "tests/own/c23/expressions/predefined-function/aliases.c", "tests/own/c23/expressions/predefined-function/aliases-observer.cpp", "tests/own/c23/expressions/predefined-function/observer.cpp", "tests/own/c23/expressions/predefined-function/names.run.c"]
+
+[[divergence]]
+id = "c23-repeated-tagged-struct-inline-member"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "WG14 N3096 §§6.2.7/1, 6.7.2.3/9, N3220 §§6.2.7/1, 6.7.3.4/9, #4074"
+probe = "Repeat struct A { struct { int i; } x; }; in one C23 translation unit. Change the second i to long as a control."
+spec = "Reject both repetitions. Each named x has a distinct tagless type in this translation unit."
+gcc = "Reject both repetitions."
+clang = "Accept matching child definitions and reject the changed field type."
+gcc_observed = "GCC 16.2.0 rejects both repetitions with -std=c23 -pedantic-errors."
+clang_observed = "Clang 23.1.6 accepts matching children and rejects the changed field type with -std=c23 -pedantic-errors."
+limits = "One level of named inline tagless members in tagged structures. Anonymous member injection is separate."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "https://github.com/yrashk/ycxx/issues/4074"]
