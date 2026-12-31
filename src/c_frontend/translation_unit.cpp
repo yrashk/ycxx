@@ -1779,7 +1779,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (alias == typedefs.end()) return std::nullopt;
       const auto type = alias->second.type;
       const auto base = record_pointer(in, type) ? ast::pointee_of(in, type) : type;
-      if (!enum_integer(type) && !struct_referent(base, allow_grouped_callback)) return std::nullopt;
+      // N3096 §§6.7.6.3 and 6.7.8. In direct declarations a named
+      // union alias and its tag designate the same parameter type.
+      if (!enum_integer(type) && !struct_referent(base, allow_grouped_callback) &&
+          !(allow_grouped_callback && named_record_kind(type) == kw_union))
+        return std::nullopt;
       return alias->second.at.offset;
     };
     const auto parameter_tag = [&](u32 token) {
@@ -1826,8 +1830,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (parameter.array || !allow_grouped_callback || !struct_referent(leaf, true))
           return failure(parameter.begin, PrototypeError{parameter.begin, PrototypeProblem::unsupported_parameter_type, {}});
       }
+      if (const auto alias = parameter.record_typedef; alias && parameter.callback &&
+          named_record_kind(typedefs.at(name_at(alias->use_token)).type) == kw_union) {
+        // Match the explicit tag's restriction on grouped callback results.
+        const auto token = parameter.callback->open;
+        return failure(token, PrototypeError{token, PrototypeProblem::unsupported_parameter_declarator,
+                       alias->declaration_token}, ast::Loc{source_item, alias->declaration_token});
+      }
       if (const auto alias = parameter.record_typedef; alias && types.is_class(parameter.object_type) &&
-          named_record_kind(parameter.object_type) != kw_struct) {
+          !named_record_kind(parameter.object_type)) {
         const auto token = parameter.name.value_or(parameter.end);
         return failure(token, PrototypeError{token, PrototypeProblem::unsupported_parameter_declarator,
                        alias->declaration_token}, ast::Loc{source_item, alias->declaration_token});

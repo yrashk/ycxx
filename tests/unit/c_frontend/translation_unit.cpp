@@ -11302,6 +11302,18 @@ void record_definitions() {
   }
   reject("typedef struct { int x; } Pair; Pair *object;", "Pair", unsupported_record_use);
   reject("typedef struct { int x; } Pair; Pair *(make)(void);", "Pair", unsupported_record_use);
+  // #4891. A typedef cannot bypass the current grouped result limit.
+  for (const std::string_view text : {
+           "union U { int x; }; typedef union U Alias; int f(Alias (*make)(int));",
+           "union U { int x; }; int f(union U (*make)(int));"}) {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && !unit && input.region.site(unit.error().at.offset).offset == text.find("(*make"), text);
+  }
   for (const std::string_view text : {"typedef union { int x; } Pair; int read(Pair *value);",
                                       "typedef union Tag Pair; int read(Pair *value);"}) {
     pp::Session session(host, config);
@@ -11310,6 +11322,15 @@ void record_definitions() {
     const auto input = pp::preprocess(session, text, file);
     const auto result = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
                                                       item, input.region, &arena);
+    if (text.contains("union Tag")) {
+      // #4891. N3096 §§6.7.6.1, 6.7.8. The pointee may still be
+      // incomplete. Keep the typedef use and its declaration site.
+      check(input.diags.empty() && result && result->record_parameter_typedefs.size() == 1 &&
+            input.region.site(result->record_parameter_typedefs.front().use_token).offset == text.rfind("Pair") &&
+            input.region.site(result->record_parameter_typedefs.front().declaration_token).offset == text.find("Pair"),
+            text);
+      continue;
+    }
     const auto* error = result ? nullptr : std::get_if<c23::PrototypeError>(&result.error().failure);
     check(input.diags.empty() && error && error->problem == c23::PrototypeProblem::unsupported_parameter_type &&
           result.error().at == ast::Loc{item, error->token} && !result.error().previous &&
