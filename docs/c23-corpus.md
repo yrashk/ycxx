@@ -1705,7 +1705,11 @@ python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_freestanding.py
 ```
 
 The runner checks syntax for C acceptance, rejection and execution fixtures.
-It also emits and checks target objects for execution fixtures. It compares
+It also emits and checks target objects for execution fixtures. For an
+ordered C manifest, each listed C translation unit contributes one syntax
+check and one object check. The manifest and textual headers enter the
+input hashes only. The hosted driver counts the linked program once.
+The sweep compares
 cold and resident results on Linux x86-64, Linux AArch64 and Darwin arm64 in
 spec, gcc and clang profiles. It does not run target code. Use the hosted
 driver separately for execution, preprocessing, peer units and C++ controls.
