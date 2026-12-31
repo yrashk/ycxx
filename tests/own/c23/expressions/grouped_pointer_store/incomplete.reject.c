@@ -3,6 +3,6 @@ struct Pending;
 void bad(struct Pending *p) {
     (p)->reading = 0;
 }
-//! error[ycxx]@4:10
+//! error[ycxx]@4:5
 //! error[gcc]@4:8
 //! error[clang]@4:8

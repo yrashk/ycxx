@@ -2,6 +2,6 @@
 void bad(int *p) {
     (p)->reading = 0;
 }
-//! error[ycxx]@3:10
+//! error[ycxx]@3:5
 //! error[gcc]@3:8
 //! error[clang]@3:8
