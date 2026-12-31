@@ -1011,7 +1011,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto simple_integer_record = [&](this auto&& check, const LocalStructBinding& record, bool nested = false) -> bool {
     // N3096 §§6.3.1.1–3, 6.7.10. The ordinary automatic initializer
     // converts each value to its own field type before aggregate storage.
-    return !record.flexible && std::ranges::all_of(record.members, [&](const auto& field) {
+    return std::ranges::all_of(record.members, [&](const auto& field) {
       const auto type = in.canonical(field.type);
       if (ast::cv_of(type) != ast::Cv::none) return false;
       if (nested && local_types && in.types.is<ast::TClass>(type)) {
@@ -1380,7 +1380,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       sema::Types types(in, target);
       return types.is_array(field) && in.canonical(types.rec(field).inner) == ast::builtin(in, ast::Builtin::int_);
     }();
-    if (!array_record && !simple_integer_record(*record, true))
+    if (record->flexible || (!array_record && !simple_integer_record(*record, true)))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     // Charge both the automatic slot and aggregate copy scratch. Reuse
     // the local declaration initializer's expansion and storage checks.
@@ -1537,7 +1537,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (tagged && is_static && !record_array) return failure(unsupported_local_declarator, pos);
       const bool record_init = tagged && type == base && kind(pos + 1) == equal;
       const bool literal_copy = record_init && !scope.nested && kind(pos + 2) == l_paren;
-      const bool record_copy = literal_copy || (record_init && kind(pos + 2) == identifier);
+      const bool record_copy = literal_copy || (record_init && (kind(pos + 2) == identifier || kind(pos + 2) == star));
       const bool record_list = record_init && kind(pos + 2) == l_brace;
       if (tagged && type == base) {
         const bool initialized = record_copy || record_list || record_array;
@@ -1547,7 +1547,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             (ast::cv_of(base) != ast::Cv::none && !(initialized && ast::cv_of(base) == ast::Cv::const_)))
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
-        if (tagged->flexible && initialized) return failure(unsupported_local_declarator, pos);
+        if (tagged->flexible && (record_array || (record_list && !simple_integer_record(*tagged))))
+          return failure(unsupported_local_declarator, pos);
         if (!record_array && !charge_records(*tagged, 1))
           return failure(local_struct_storage_limit, pos);
       }

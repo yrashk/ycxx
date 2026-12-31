@@ -726,6 +726,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::unordered_map<ast::NameId, MemberBinding> ordinals;
     std::vector<ast::u64> offsets;
   };
+  // N3096 §§6.7.2.1/20, 6.7.10. The declared record retains its
+  // flexible member and padded extent. Only the fixed prefix supplies
+  // initializer slots. A union containing such a record has no tail itself.
+  const auto initializer_fields = [&](const CompleteRecord& definition) {
+    auto fields = std::span<const RecordMember>(result.records[definition.index].members);
+    if (definition.copy_limits.flexible && !definition.union_) fields = fields.first(fields.size() - 1);
+    return sema::positional_fields(fields, definition.union_);
+  };
   struct FileTag {
     ast::EntityId entity;
     u32 first;
@@ -2207,9 +2215,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return register_entity(std::move(record));
       };
       const auto positional_record = [&](ast::QualType type, const CompleteRecord& definition) {
-        const auto& fields = result.records[definition.index].members;
         return LocalStructBinding{type, definition.placement.size, definition.placement.align,
-                                  sema::positional_fields(std::span<const RecordMember>(fields), definition.union_),
+                                  initializer_fields(definition),
                                   definition.copy_limits.flexible};
       };
       const auto nested_record = [&](ast::QualType type) -> std::optional<LocalStructBinding> {

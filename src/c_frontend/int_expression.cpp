@@ -366,7 +366,8 @@ public:
       const auto type = in_.canonical(*calls_->destination);
       const auto* limits = calls_->lookup_member ? calls_->lookup_member->complete(type) : nullptr;
       if (!limits) return failure(incompatible_structure_initializer);
-      if (limits->flexible) return failure(unsupported_flexible_structure_copy);
+      if (limits->flexible && kind() != Tk::star && kind() != Tk::identifier)
+        return failure(unsupported_flexible_structure_copy);
       if (sema::Types::is_volatile(type) || limits->volatile_member)
         return Expression(std::unexpect, pos_, unsupported_volatile_structure_initializer, std::nullopt,
                           std::nullopt, limits->volatile_member);
