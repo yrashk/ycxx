@@ -16215,18 +16215,13 @@ int main() {
       "int ((f))(void);", "(", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_declarator;
       }, 1);
-  // #3919. Tagless result definitions reach the operand guard.
-  reject.operator()<c23::IntReturnBodyError, true>(
-      "typedef struct { int field; } T; T *give(void) { return nullptr; }", "nullptr", {}, [](auto error) {
-        const auto* problem = std::get_if<c23::IntReturnBodyProblem>(&error.problem);
-        return problem && *problem == c23::IntReturnBodyProblem::unsupported_record_pointer_return_operand;
-      });
-  // #4559. Named structure results also check their return operands.
-  reject.operator()<c23::IntReturnBodyError, true>(
-      "typedef struct Tag T; T *give(void) { return 1; }", "1", {}, [](auto error) {
-        const auto* problem = std::get_if<c23::IntReturnBodyProblem>(&error.problem);
-        return problem && *problem == c23::IntReturnBodyProblem::unsupported_record_pointer_return_operand;
-      });
+  // N3096 §§6.3.2.3, 6.8.6.4. The referent can be incomplete.
+  for (const auto text : {"typedef struct { int field; } T; T *give(void) { return nullptr; }",
+                          "typedef struct Tag T; T *give(void) { return 0UL; }",
+                          "struct A; struct A *lookup(void) { return nullptr; }"}) {
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/null-result.c");
+    check(input.diags.empty() && analyze(input.region, owner).has_value(), text);
+  }
   // #3818 permits opaque typedef results in declarations. Calls and incomplete definitions remain unsupported.
   reject.operator()<c23::FunctionDeclarationError, true>(
       "typedef struct Tag T; T give(void) { return 0; }", "give", {}, [](auto error) {
@@ -16282,8 +16277,8 @@ int main() {
       });
   reject.operator()<c23::IntReturnBodyError, true>(
       "struct A; struct A *lookup(void) { return 1; }", "1", {}, [](auto error) {
-        const auto* problem = std::get_if<c23::IntReturnBodyProblem>(&error.problem);
-        return problem && *problem == c23::IntReturnBodyProblem::unsupported_record_pointer_return_operand;
+        const auto* problem = std::get_if<c23::IntExpressionProblem>(&error.problem);
+        return problem && *problem == c23::IntExpressionProblem::nonzero_pointer_assignment;
       });
   for (const std::string_view text : {
            "struct A; struct B; struct A lookup(void); struct B lookup(void);",

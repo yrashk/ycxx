@@ -1433,7 +1433,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto build_return = [&](u32 at, u32 semicolon_at, bool outside_loop_and_switch) -> std::expected<ast::NodeId, IntReturnBodyError> {
     if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
-    if (returns_record_pointer) {
+    // N3096 §§6.3.2.3, 6.8.6.4. Let the ordinary pointer conversion
+    // check null constants and preserve their written type and site.
+    const bool literal = expression_at + 1 == semicolon_at &&
+                         (kind(expression_at) == int_lit || kind(expression_at) == kw_nullptr);
+    if (returns_record_pointer && !literal) {
       // N3096 §§6.3.2.1/2, 6.8.6.4/3. A named parameter or
       // initialized local loses only its outer qualifiers on read.
       if (kind(expression_at) != identifier) return failure(unsupported_record_pointer_return_operand, expression_at);

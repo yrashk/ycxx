@@ -564,6 +564,7 @@ private:
     using enum IntExpressionProblem;
     const auto type = ast::without_cv(destination);
     if (const auto converted = null_pointer(value, type)) return *converted;
+    if (value.constant_token && !member) return failure_at(*value.constant_token, nonzero_pointer_assignment);
     // N3096 §§6.5.16.1, 6.7.10/12. The destination determines the
     // conversion even when grouping bypasses the simple link reader.
     if (record_pointer(in_, type)) {
@@ -582,7 +583,6 @@ private:
     } else if (member && !ast::is_pointer(in_, value.type)) {
       return failure_at(at, unsupported_member_assignment_value);
     }
-    if (value.constant_token) return failure_at(*value.constant_token, nonzero_pointer_assignment);
     if (!ast::is_pointer(in_, value.type)) return failure_at(at, unsupported_pointer_assignment);
     const auto from = ast::pointee_of(in_, value.type);
     const auto to = ast::pointee_of(in_, type);

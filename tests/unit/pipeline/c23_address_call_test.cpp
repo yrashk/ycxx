@@ -9748,6 +9748,113 @@ void integer_pointer_member_assignments() {
         front.messages.front().offset == lost.rfind("src;"), lost);
 }
 
+// #4741. N3096 §§6.3.2.3, 6.5.16.1 and 6.8.6.4. Null results
+// preserve the nominal pointer type even for an incomplete tag.
+void null_record_pointer_results() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/null-result/use.c";
+  constexpr auto header = "/null-result/node.h";
+  const std::string opaque = "typedef struct Node Node;\ntypedef struct { int key; } Item;\n";
+  const auto complete = opaque + "struct Node { int key; };\n";
+  const std::string root = "#include \"node.h\"\n"
+      "struct Node *zero(void) { return 0; }\n"
+      "const Node *empty(void) { return nullptr; }\n"
+      "Item *none(void) { return 0x0UL; }\n";
+  auto invalid = root;
+  invalid.replace(invalid.find("0x0UL"), 5, "0x1UL");
+  const auto inspect = [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    constexpr std::array spellings{"0;", "nullptr", "0x0UL"};
+    constexpr std::array kinds{ast::Builtin::int_, ast::Builtin::nullptr_t, ast::Builtin::unsigned_long};
+    std::optional<ast::QualType> node;
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto entity = std::ranges::find(unit.entities, fn.entity, &pl::Entity::id);
+      if (entity == unit.entities.end() || !in.types.is<ast::TFunction>(in.canonical(entity->type)) ||
+          !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto pointer = in.canonical(in.types.get<ast::TFunction>(in.canonical(entity->type)).ret);
+      if (!ast::is_pointer(in, pointer)) return false;
+      const auto record = ast::pointee_of(in, pointer);
+      if (!in.types.is<ast::TClass>(record) || ast::cv_of(record) != (i == 1 ? ast::Cv::const_ : ast::Cv::none))
+        return false;
+      if (!i) node = record;
+      if ((ast::without_cv(record) == *node) != (i != 2)) return false;
+      if (i) {
+        const auto name = i == 1 ? "Node" : "Item";
+        const auto use = root.rfind(name);
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+        if (!site || site->path != header || site->offset != layout.find(std::string(name) + ";")) return false;
+      }
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto expr = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(expr.id);
+      if (cast.conversion != ast::ConversionKind::null_pointer || in.canonical(cast.info.type) != pointer ||
+          !tree.is<ast::Literal>(cast.operand.id)) return false;
+      const auto literal = tree.get<ast::Literal>(cast.operand.id);
+      const auto at = fn.body_offset + body.front().at + expr.at + cast.operand.at;
+      if (s.byte_offset(tu, {fn.item, at}) != root.find(spellings[i]) ||
+          ast::builtin_of(in, literal.info.type) != kinds[i]) return false;
+      if (i == 1 ? !in.values.is<ast::VNullptr>(literal.value) :
+                   !in.values.is<ast::VInt>(literal.value) || ast::int_bits(in, literal.value) != ast::Bits128{})
+        return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto ret = g.terminator(ir::BlockId{0});
+      if (g.node(ret).op != ir::Op::ret || g.operands_of(ret).size() != 2) return false;
+      const auto result = g.value(g.operands_of(ret).back());
+      if (result.param || result.type != ir::Ty::of(pointer)) return false;
+      const auto constant = ir::NodeId(result.def);
+      const auto imms = g.imms_of(constant);
+      if (g.node(constant).op != ir::Op::const_ || imms.size() != 1 ||
+          !in.values.is<ast::VNullptr>(static_cast<ast::ConstId>(imms.front()))) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout) {
+        pl::Session cold;
+        for (pl::Session* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& object = s->get<pl::Tu>({tu}).object;
+          if (text == invalid)
+            check(front.has_errors() && !object && !front.messages.empty() &&
+                  front.messages.front().offset == text.find("0x1UL") &&
+                  front.messages.front().text == "nonzero C integer literal does not convert implicitly to a pointer", text);
+          else
+            check(!front.has_errors() && object && inspect(*s, layout), text);
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, "null results agree after each edit");
+      };
+      verify(root, opaque);
+      const auto before = warm.get<pl::Tu>({tu}).object;
+      verify(root, complete);
+      verify(invalid, complete);
+      verify(root, opaque);
+      check(before && before == warm.get<pl::Tu>({tu}).object, "repair restores the nominal null results");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), opaque);
+      cpp.set_source(tu, "/null-result/use.cpp", root, "use.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts both zero literals and nullptr");
+    }
+  }
+}
+
 // #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
 // to the current pointer slots, direct result references and return path.
 void tagless_pointer_results() {
@@ -9875,12 +9982,14 @@ void tagless_pointer_results() {
                      "adding pointee qualification in a C record pointer return is unsupported"),
             "a valid qualification addition remains deferred at the operand");
       constexpr auto bare = "C record pointer return currently needs a named pointer parameter or initialized local";
-      check(rejected("LoadRef pick(LoadRef value) { return nullptr; }\n", "nullptr", bare) &&
+      open(warm, std::string(include) + "LoadRef pick(LoadRef value) { return nullptr; }\n");
+      check(warm.get<pl::Tu>({tu}).object.has_value(), "a tagless pointer alias accepts nullptr");
+      check(rejected("LoadRef pick(LoadRef value) { return (0); }\n", "(0)", bare) &&
             rejected("LoadRef pick(LoadRef value) { return (value); }\n", "(value)", bare) &&
             rejected("LoadRef pick(LoadRef value) { return value + 1; }\n", "+", bare) &&
             rejected("LoadRef source(LoadRef); LoadRef pick(LoadRef value) { return source(value); }\n",
                      "(value)", bare),
-            "literal, grouped, arithmetic, and call pointer expressions keep their separate body gates");
+            "grouped, arithmetic, and call pointer expressions keep their separate body gates");
       check(rejected("enum { known = 1 }; LoadRef pick(LoadRef value) { return known; }\n", "known", bare),
             "a visible enumerator is not an undeclared name or a pointer parameter");
       check(rejected("LoadRef pick(LoadRef value) { return missing; }\n", "missing",
@@ -18260,6 +18369,7 @@ int main(int argc, char** argv) {
     named_pointer_results();
     discarded_record_pointer_parameters();
     integer_pointer_member_assignments();
+    null_record_pointer_results();
     tagless_pointer_results();
     record_result_locals();
     null_pointer_member_stores();
