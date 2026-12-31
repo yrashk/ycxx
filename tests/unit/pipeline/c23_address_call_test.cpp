@@ -11386,7 +11386,7 @@ void pointer_member_arguments() {
         auto volatile_field = layout;
         volatile_field.replace(volatile_field.find("*context;"), 1, "*volatile ");
         put_layout(warm, volatile_field);
-        rejects(first_context, "context", "C context argument requires a nonvolatile void pointer field", true);
+        rejects(first_context, "context", "C argument requires a supported nonvolatile pointer field", true);
         auto const_field = layout;
         const_field.insert(const_field.find("void *context;"), "const ");
         put_layout(warm, const_field);
@@ -11406,6 +11406,162 @@ void pointer_member_arguments() {
         check(before && warm.get<pl::Tu>({tu}).object == before && inspect(warm, text, layout, named, false),
               "repair restores the argument field sites, typed reads, and target object");
       }
+    }
+  }
+}
+
+// #4715. N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.2–3 and 6.5.16.1.
+void integer_pointer_field_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/pointer-fields/use.c";
+  constexpr auto header = "/pointer-fields/io.h";
+  const std::string first = "struct IO { const unsigned char *bytes; unsigned char *output; };\n";
+  const std::string moved = "struct IO { unsigned char *const output; const unsigned char *bytes; };\n";
+  const std::string contracts =
+      "void send(const void *, void *);\nint copy_bytes(const void *, void *);\n"
+      "typedef enum { Failed = -1, Done = 1 } Status;\nStatus convert(const void *, void *);\n";
+  const std::string include = "#include \"io.h\"\n";
+  const auto single = include + "void emit(const struct IO *p) { send(p->bytes, p->output); }\n";
+  const auto root = single +
+      "int copy(const struct IO *p) { return copy_bytes(p->bytes, p->output); }\n"
+      "int run(const struct IO *p) { Status s; s = convert(p->bytes, p->output); return s; }\n";
+  const auto effect = include + "int run(const struct IO *p, int i) { return step(p->bytes, p->output, i++); }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    constexpr std::array names{"send", "copy_bytes", "convert"};
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto callee = std::ranges::find(unit.entities, std::string_view(names[i]), &pl::Entity::name);
+      if (callee == unit.entities.end() || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != (i == 2 ? 3u : 1u)) return false;
+      const auto stmt = stmts[i == 2 ? 1 : 0];
+      if (i == 1 ? !tree.is<ast::Return>(stmt.id) : !tree.is<ast::ExprStmt>(stmt.id)) return false;
+      auto expr = i == 1 ? tree.get<ast::Return>(stmt.id).value : tree.get<ast::ExprStmt>(stmt.id).expr;
+      auto base = fn.body_offset + stmt.at + expr.at;
+      if (i == 2) {
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto assignment = tree.get<ast::ImplicitConversion>(expr.id).operand;
+        if (!tree.is<ast::ScalarAssign>(assignment.id)) return false;
+        expr = tree.get<ast::ScalarAssign>(assignment.id).rhs;
+        base += assignment.at + expr.at;
+      }
+      if (!tree.is<ast::Call>(expr.id)) return false;
+      const auto call = tree.get<ast::Call>(expr.id);
+      const auto args = tree.children(call.args);
+      const auto result = in.canonical(call.info.type);
+      if (call.function != callee->id || args.size() != 2 ||
+          (i == 2 ? !in.types.is<ast::TEnum>(result) :
+                    result != ast::builtin(in, i ? ast::Builtin::int_ : ast::Builtin::void_))) return false;
+
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::ptr_member) != 2 || count(ir::Op::load) != (i == 2 ? 5 : 4))
+        return false;
+      const auto node = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+      const auto inputs = graph.operands_of(node);
+      const auto outputs = graph.results_of(node);
+      if (inputs.size() != 3 || outputs.size() != (i ? 2u : 1u) || graph.imms_of(node).empty() ||
+          graph.imms_of(node).front() != std::to_underlying(callee->id) ||
+          (i && graph.value(outputs.back()).type != ir::Ty::of(result))) return false;
+      for (unsigned j = 0; j < 2; ++j) {
+        const auto cv = j ? ast::Cv::none : ast::Cv::const_;
+        const auto source = ast::pointer_to(in, ast::builtin(in, ast::Builtin::unsigned_char, cv));
+        const auto formal = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, cv));
+        const auto ordinal = layout == moved ? 1 - j : j;
+        if (!tree.is<ast::ImplicitConversion>(args[j].id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(args[j].id);
+        if (cast.conversion != ast::ConversionKind::pointer || cast.info.type != formal ||
+            !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != source ||
+            !tree.is<ast::Member>(read.operand.id)) return false;
+        const auto member = tree.get<ast::Member>(read.operand.id);
+        if (!member.arrow || member.field != ordinal || member.info.type != ast::with_cv(source, ast::Cv::const_))
+          return false;
+        const auto name = j ? "output" : "bytes";
+        const auto use = root.find(name, root.find('(', root.find(names[i])));
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+        if (!site || site->path != header || site->offset != layout.find(name) ||
+            s.byte_offset(tu, {fn.item, base + args[j].at + 2}) != use) return false;
+        const auto arg = graph.value(inputs[j + 1]);
+        if (arg.param || arg.type != ir::Ty::of(formal) || graph.node(ir::NodeId(arg.def)).op != ir::Op::ptr_cast)
+          return false;
+        const auto pointer = graph.value(graph.operands_of(ir::NodeId(arg.def)).front());
+        if (pointer.param || pointer.type != ir::Ty::of(source)) return false;
+        const auto load = ir::NodeId(pointer.def);
+        if (graph.node(load).op != ir::Op::load || (graph.node(load).flags & ir::bit(ir::Flag::volatile_))) return false;
+        const auto address = ir::NodeId(graph.value(graph.operands_of(load).back()).def);
+        const auto path = graph.imms_of(address);
+        if (graph.node(address).op != ir::Op::ptr_member || path.size() != 3 ||
+            path.back() != ir::encode({ir::Step::field, ordinal})) return false;
+      }
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, const std::string& declarations,
+                              std::string_view error = {}) {
+        pl::Session fresh;
+        for (auto* s : {&warm, &fresh}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout + declarations);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (!error.empty())
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.find(error), text);
+          else if (text == root)
+            check(object(*s) && inspect(*s, layout), layout);
+          else
+            check(object(*s).has_value(), text);
+        }
+        check(object(warm) == object(fresh), "direct calls using pointer fields agree cold and resident");
+      };
+      verify(root, first, contracts);
+      const auto before = object(warm);
+      verify(root, moved, contracts);
+      check(before && before != object(warm), "moving the two pointer fields changes the loaded addresses");
+      verify(single, first, "void send(const unsigned char *, unsigned char *);");
+      verify(single, first, "void send(const unsigned char *, const unsigned char *);");
+      verify(effect, first, "int step(const void *, void *, int);");
+      const auto sequenced = [&] {
+        const auto& unit = warm.get<pl::TuUnit>(tu);
+        if (unit.functions.size() != 1) return false;
+        const auto& fn = unit.functions.front();
+        const auto& tree = warm.interners().ast;
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id) ||
+            !tree.is<ast::UnsequencedCall>(tree.get<ast::Return>(stmts.front().id).value.id)) return false;
+        const auto& ir_fn = warm.get<pl::FunctionIr>({tu, fn.entity});
+        return ir_fn.body && ir::verify(*ir_fn.body) &&
+            std::ranges::count(ir_fn.body->nodes, ir::Op::add, &ir::Node::op) == 1;
+      };
+      check(sequenced(), "the two pointer reads preserve the unsequenced sibling increment");
+      verify(single, first, "void send(void *, void *);", "p->bytes");
+      verify(single, first, "void send(const void *, int *);", "p->output");
+      verify(single, "struct IO { const unsigned char *bytes; unsigned char *volatile output; };", contracts, "output");
+      verify(single, "struct IO { const unsigned char *other; unsigned char *output; };", contracts, "bytes");
+      verify(root, first, contracts);
+      check(before && object(warm) == before, "repair restores all three result types and pointer conversions");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), first + contracts);
+      cpp.set_source(tu, "/pointer-fields/use.cpp", root, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ accepts the same pointed-to qualifications");
     }
   }
 }
@@ -15673,6 +15829,7 @@ int main(int argc, char** argv) {
     automatic_callback_dispatch();
     callback_member_calls();
     pointer_member_arguments();
+    integer_pointer_field_arguments();
     record_size_call_arguments();
     callback_pointer_results();
     first_record_pointer_call_stores();

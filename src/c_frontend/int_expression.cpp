@@ -874,11 +874,9 @@ private:
         const auto at = pos_;
         // N3096 §§6.3.2.1, 6.5.2.2–3. Keep a whole field argument
         // as a designator until the ordinary parameter conversion below.
-        // A direct call can return a pointer to const void. Check the
-        // context parameter independently so the destination conversion
-        // diagnoses any loss of qualification on the call result.
-        const bool context = (callback_result || (!indirect && context_pointer(fn.ret))) &&
-                             context_pointer(param) && whole_field_argument(false);
+        // The prototype already limits indirect data pointers to context
+        // parameters. The return type does not constrain field reads.
+        const bool pointer_field = admitted_call_pointer(in_, param) && whole_field_argument(false);
         const bool link = !indirect && record_pointer(in_, param) && forwards_records &&
                           whole_field_argument(true);
         const auto parameter_type = in_.canonical(param);
@@ -887,7 +885,7 @@ private:
         // N3096 §§6.5.2.2, 6.5.3.4. A size or product is a full
         // assignment-expression. Use the direct call parser and its
         // argument boundaries, effect tracking and parameter conversion.
-        if (indirect && !context && !record && param != ulong_type) {
+        if (indirect && !pointer_field && !record && param != ulong_type) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
@@ -942,7 +940,7 @@ private:
         const bool function_name = !indirect && named_argument && callback_pointer(param);
         const auto arg = record ? structure_value(ast::without_cv(parameter_type), arg_depth, CopyUse::argument)
                        : function_name ? callback_designator(param)
-                       : context ? field_path(arg_depth, FieldUse::context)
+                       : pointer_field ? field_path(arg_depth, FieldUse::pointer_argument)
                        : link ? field_path(arg_depth, FieldUse::link_value)
                        : slot_address != SlotAddress::none ? unary(arg_depth, slot_address)
                        : !indirect && kind() == Tk::l_paren && (fn.ret == int_type || enum_call)
@@ -1040,7 +1038,7 @@ private:
           const auto to = ast::pointee_of(in_, param);
           if (!matching_pointees(from, to)) return fail(at, incompatible_address_argument);
           if (!preserves_cv(from, to)) {
-            if (context)
+            if (pointer_field && context_pointer(argument.type))
               return Expression(std::unexpect, at + 2, IntExpressionProblem::context_discards_qualifiers,
                                 std::nullopt, std::nullopt, arg->member_declaration);
             return fail(at, discarded_pointer_qualifiers);
@@ -1558,12 +1556,12 @@ private:
     return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
   }
 
-  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update,
+  enum class FieldUse { store, link, link_value, callback, comparison, scalar, pointer_argument, update,
                         indexed_member, indexed_read, indirect_store };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
-    if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update ||
+    if (use == FieldUse::scalar || use == FieldUse::pointer_argument || use == FieldUse::update ||
         use == FieldUse::indexed_read)
       return unsupported_scalar_member_base;
     if (use == FieldUse::link_value) return unsupported_link_value_base;
@@ -1628,7 +1626,7 @@ private:
                         (guard && integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
     // element of a field lvalue. Never treat an array as a callee.
-    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::indexed_member) &&
+    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::pointer_argument || use == FieldUse::indexed_member) &&
                        kind() != Tk::l_paren && ast::is_array(in_, type);
     // N3096 §§6.3.2.1, 6.5.3.2. Read the pointer, not the structure.
     // The ordinary dereference retains pointee const for the store check.
@@ -1662,8 +1660,8 @@ private:
     } else if (array) {
       if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
         return reject(unsupported_scalar_member_type);
-    } else if (use == FieldUse::context) {
-      if (member->field.bit_width || !context_pointer(type)) return reject(unsupported_context_member_type);
+    } else if (use == FieldUse::pointer_argument) {
+      if (member->field.bit_width || !admitted_call_pointer(in_, type)) return reject(unsupported_context_member_type);
     } else if (scalar) {
       if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
@@ -1754,7 +1752,7 @@ private:
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
       if (value && kind() == Tk::period && in_.types.is<ast::TClass>(value->type)) continue;
-      if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update ||
+      if (use == FieldUse::scalar || use == FieldUse::pointer_argument || use == FieldUse::update ||
           use == FieldUse::indexed_read) break;
       if ((use == FieldUse::comparison || use == FieldUse::callback) && kind() != Tk::arrow) break;
     }
