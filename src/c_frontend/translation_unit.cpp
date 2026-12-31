@@ -202,6 +202,10 @@ bool invalid_constant_operand(IntExpressionProblem problem) {
     case invalid_void_conditional:
     case invalid_pointer_conditional:
     case invalid_update_target:
+    case expected_alignof_open_paren:
+    case expected_alignof_close_paren:
+    case invalid_alignof_type:
+    case incomplete_alignof_type:
     case incomplete_sizeof_type: return true;
     default: return false;
   }
@@ -3387,6 +3391,11 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::invalid_offset_type) return "C offsetof requires a complete record type";
     if (*problem == IntExpressionProblem::invalid_offset_member) return "expected an addressable C record member";
     if (*problem == IntExpressionProblem::expected_direct_offset) return "expected a direct member designator in C offsetof";
+    if (*problem == IntExpressionProblem::expected_alignof_open_paren) return "expected '(' after C alignof";
+    if (*problem == IntExpressionProblem::expected_alignof_close_paren) return "expected ')' after the C alignof type name";
+    if (*problem == IntExpressionProblem::invalid_alignof_type) return "invalid C alignof type name";
+    if (*problem == IntExpressionProblem::incomplete_alignof_type) return "C alignof requires a complete type";
+    if (*problem == IntExpressionProblem::unsupported_alignof_operand) return "expected a supported C alignof type name";
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
     if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)

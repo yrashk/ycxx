@@ -1604,7 +1604,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto step_token = [](lex::Tk token) { return token == plusplus || token == minusminus; };
   const auto expression_start = [&](lex::Tk token) {
     return token == identifier || step_token(token) || token == l_paren || token == star || token == amp ||
-           token == kw__Generic || token == kw___extension__ || token == kw_sizeof || token == int_lit || token == char_lit ||
+           token == kw__Generic || token == kw___extension__ || token == kw_sizeof || token == kw_alignof || token == int_lit || token == char_lit ||
            token == string_lit || token == kw_true || token == kw_false || token == kw_nullptr ||
            sema::arithmetic_prefix_operator(token);
   };

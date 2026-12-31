@@ -1103,6 +1103,11 @@ private:
             case E::invalid_offset_type:
             case E::invalid_offset_member:
             case E::expected_direct_offset:
+            case E::expected_alignof_open_paren:
+            case E::expected_alignof_close_paren:
+            case E::invalid_alignof_type:
+            case E::incomplete_alignof_type:
+            case E::unsupported_alignof_operand:
             case E::incomplete_sizeof_type:
             case E::unsupported_sizeof_operand:
             case E::incomplete_subscript_element:
@@ -1628,7 +1633,7 @@ private:
           const auto object = (*calls_->lookup_object)(name);
           if (!object) return failure(unresolved_identifier);
           // N3096 §6.3.2.1/3. File and block arrays use the same decay.
-          // sizeof_value still checks the source-point bound before decay.
+          // measure_value still checks the source-point bound before decay.
           if (ast::is_array(in_, object->info.type))
             return array_identifier(builder_.add(*object, 1), object->info.type);
           // A file-scope record can supply the same dot designator as a
@@ -1721,8 +1726,7 @@ private:
         return IntExpression{node, type, ast::ValueCategory::prvalue, std::nullopt, pos_++};
       }
       case Tk::float_lit: return failure(unsupported_literal_type);
-      case Tk::star:
-      case Tk::kw_alignof: return failure(unsupported_unary_operator);
+      case Tk::star: return failure(unsupported_unary_operator);
       case Tk::eof:
       case Tk::colon:
       case Tk::r_paren: return failure(expected_expression);
@@ -2311,14 +2315,19 @@ private:
 
   // N3096 §§6.3.2.1, 6.5.3.4, N3220 §§6.3.2.1, 6.5.4.4. All admitted
   // operands have fixed size. Only the size_t constant reaches the body.
-  Expression sizeof_value(ast::QualType type, u32 begin, u32 operand_at,
+  Expression measure_value(ast::QualType type, u32 begin, u32 operand_at,
                           std::span<const SizeBound> bounds = {},
                           std::optional<ast::QualType> grouped_pointer = {}) {
     using enum IntExpressionProblem;
+    // N3096 §6.5.3.4. Both operators use target placement and
+    // produce size_t constants. A fixed array retains element alignment.
+    const bool alignment = region_.tokens[begin].kind == Tk::kw_alignof;
+    const auto incomplete = alignment ? incomplete_alignof_type : incomplete_sizeof_type;
+    const auto unsupported = alignment ? unsupported_alignof_operand : unsupported_sizeof_operand;
     sema::Types types(in_, target_);
-    if (ast::is_void(in_, type)) return failure_at(operand_at, incomplete_sizeof_type);
+    if (ast::is_void(in_, type)) return failure_at(operand_at, incomplete);
     if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
-      return failure_at(operand_at, incomplete_sizeof_type);
+      return failure_at(operand_at, incomplete);
     // N3096 §§6.5.3.4, 6.7.8. Consult the same completed layout
     // used for member lookup, without evaluating a record operand.
     const auto element = types.innermost_array_element(type);
@@ -2331,22 +2340,22 @@ private:
     } else {
       layout = types.fixed_scalar_placement(type);
     }
-    if (!layout) return failure_at(operand_at, unsupported_sizeof_operand);
+    if (!layout) return failure_at(operand_at, unsupported);
     // N3096 §§6.7.6.2, 6.7.7. Apply abstract declarator suffixes
     // inside out, starting with the entire element (possibly a typedef).
     const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
     for (const auto& bound : std::views::reverse(bounds)) {
       const auto count = fixed_array_count(in_, target_, mode, bound.value, layout->size);
-      if (!count) return failure_at(bound.at, unsupported_sizeof_operand);
+      if (!count) return failure_at(bound.at, unsupported);
       layout = ast::array_placed(*layout, *count, ast::ptrdiff_max_bytes(target_));
-      if (layout->overflow) return failure_at(bound.at, unsupported_sizeof_operand);
+      if (layout->overflow) return failure_at(bound.at, unsupported);
       if (grouped_pointer) type = types.array(type, *count);
     }
     if (grouped_pointer) {
       layout = types.fixed_scalar_placement(bind_row_pointer(in_, *grouped_pointer, type));
-      if (!layout) return failure_at(operand_at, unsupported_sizeof_operand);
+      if (!layout) return failure_at(operand_at, unsupported);
     }
-    return integer_literal(target_.size_type, layout->size, pos_ - begin);
+    return integer_literal(target_.size_type, alignment ? layout->align : layout->size, pos_ - begin);
   }
 
   // N3096 §§6.7.7–8. A type-name in sizeof, _Generic or a cast observes the
@@ -2391,18 +2400,28 @@ private:
     return base;
   }
 
-  Expression sizeof_type(u32& depth, BuiltinSpecifiers& specs) {
+  Expression measure_type(u32& depth, BuiltinSpecifiers& specs) {
     using enum IntExpressionProblem;
+    const bool alignment = kind() == Tk::kw_alignof;
+    const auto unsupported = alignment ? unsupported_alignof_operand : unsupported_sizeof_operand;
+    const auto invalid = alignment ? invalid_alignof_type : invalid_sizeof_type;
     const u32 begin = pos_;
+    if (alignment) {
+      ++pos_;
+      if (kind() != Tk::l_paren) return failure(expected_alignof_open_paren);
+      ++pos_;
+      if (kind() == Tk::r_paren || kind() == Tk::eof) return failure(invalid);
+    }
     const u32 type_at = begin + 2;
     // A struct tag still needs lookup. Other initial specifiers
     // were consumed by the type-name lookahead.
-    pos_ = type_at + (region_.tokens[type_at].kind != Tk::kw_struct);
+    if (!alignment) pos_ = type_at + (region_.tokens[type_at].kind != Tk::kw_struct);
     type_specifiers(specs, pos_);
+    if (alignment && pos_ == type_at) return failure(unsupported);
     const auto type = specs.resolve(in_);
-    if (!type) return failure_at(type.error().token, invalid_sizeof_type);
+    if (!type) return failure_at(type.error().token, invalid);
     const auto resolved = type_name_base(specs, pos_, *type);
-    if (!resolved) return failure(invalid_sizeof_type);
+    if (!resolved) return failure(invalid);
     auto operand = in_.canonical(*resolved);
     const auto tokens = std::span(region_.tokens).first(end_);
     std::optional<ast::QualType> grouped_pointer;
@@ -2411,14 +2430,14 @@ private:
       // row before measuring its pointer. In *[N] measure N pointers.
       const sema::Types types(in_, target_);
       if (!admitted_integer_object(in_, types.innermost_array_element(operand)))
-        return failure(unsupported_sizeof_operand);
+        return failure(unsupported);
       ++pos_;
       grouped_pointer = operand;
       if (kind() != Tk::star || !pointer_declarator(in_, *grouped_pointer, tokens, pos_, RowPointers::bind) ||
-          kind() != Tk::r_paren) return failure(unsupported_sizeof_operand);
+          kind() != Tk::r_paren) return failure(unsupported);
       ++pos_;
     } else if (!pointer_declarator(in_, operand, tokens, pos_, RowPointers::bind)) {
-      return failure(unsupported_sizeof_operand);
+      return failure(unsupported);
     }
     std::vector<SizeBound> bounds;
     if (kind() == Tk::l_square) {
@@ -2426,35 +2445,36 @@ private:
       u32 rank = types.array_rank(operand);
       const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
       while (kind() == Tk::l_square) {
-        if (++rank > max_fixed_array_rank) return failure(unsupported_sizeof_operand);
+        if (++rank > max_fixed_array_rank) return failure(unsupported);
         const auto at = ++pos_;
-        if (kind() == Tk::r_square) return failure(unsupported_sizeof_operand);
+        if (kind() == Tk::r_square) return failure(unsupported);
         u32 child_depth = 0;
         const auto bound = sizeof_bound(child_depth);
         if (!bound) return bound;
-        if (kind() != Tk::r_square) return failure(unsupported_sizeof_operand);
+        if (kind() != Tk::r_square) return failure(unsupported);
         ++pos_;
         const auto value = checked_integer_operand(in_, target_, mode, builder_, *bound, {{}, at});
-        if (!value) return failure_at(value.error().where.offset, unsupported_sizeof_operand);
+        if (!value) return failure_at(value.error().where.offset, unsupported);
         depth = std::max(depth, child_depth);
         bounds.push_back({*value, at});
       }
     }
-    if (kind() == Tk::eof) return failure(expected_close_paren);
-    if (kind() != Tk::r_paren) return failure(unsupported_sizeof_operand);
+    if (kind() == Tk::eof) return failure(alignment ? expected_alignof_close_paren : expected_close_paren);
+    if (kind() != Tk::r_paren) return failure(unsupported);
     ++pos_;
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
     // As for a named array object, sizeof preserves the complete
     // array type supplied by a typedef (N3096 §§6.5.3.4, 6.7.8).
-    if (grouped_pointer || ast::is_array(in_, operand) || in_.types.is<ast::TClass>(operand))
-      return sizeof_value(operand, begin, type_at, bounds, grouped_pointer);
+    if (alignment && in_.types.is<ast::TClass>(operand)) return failure_at(type_at, unsupported);
+    if (alignment || grouped_pointer || ast::is_array(in_, operand) || in_.types.is<ast::TClass>(operand))
+      return measure_value(operand, begin, type_at, bounds, grouped_pointer);
     auto element = operand;
     while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);
-    if (ast::is_array(in_, element)) return sizeof_value(operand, begin, type_at, bounds);
+    if (ast::is_array(in_, element)) return measure_value(operand, begin, type_at, bounds);
     const auto base = ast::builtin_of(in_, element);
     if (!base || (*base != ast::Builtin::void_ && !ast::is_integral(*base)))
-      return failure_at(type_at, unsupported_sizeof_operand);
-    return sizeof_value(operand, begin, type_at, bounds);
+      return failure_at(type_at, unsupported);
+    return measure_value(operand, begin, type_at, bounds);
   }
 
   Expression unary(u32& depth, SlotAddress slot_address = SlotAddress::none,
@@ -2594,7 +2614,7 @@ private:
       // pointer slot. An arrow receiver still needs a readable value.
       if (slot_address == SlotAddress::local) return primary(depth, PrimaryUse::designate_slot);
       if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
-      if (kind() == Tk::kw_sizeof) return sizeof_type(depth, size_specs);
+      if (kind() == Tk::kw_sizeof || kind() == Tk::kw_alignof) return measure_type(depth, size_specs);
       if (addressing) return postfix(depth, PostfixUse::address);
       // N3096 §§6.5.2.3, 6.5.9, 6.8.4.1. A grouped cast
       // can supply either scalar operand of the comparison.
@@ -2730,7 +2750,7 @@ private:
       if (is_nullptr(*operand) && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
         return failure_at(*operand->constant_token, IntExpressionProblem::unsupported_literal_type);
       if (!cast && region_.tokens[at].kind == Tk::kw_sizeof) {
-        operand = sizeof_value(operand->array_type.value_or(operand->type), at, operand_at);
+        operand = measure_value(operand->array_type.value_or(operand->type), at, operand_at);
         if (!operand) return operand;
         continue;
       }

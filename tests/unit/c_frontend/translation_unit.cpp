@@ -317,7 +317,8 @@ void file_scope_assertions() {
       "static_assert(sizeof((1, 9 / 0)) == sizeof(int));\n"
       "static_assert((1LL << 32) == 4294967296LL);\n"
       "static_assert(false ? (1 << 4294967296ULL) : (1 << 30));\n"
-      "static_assert(1 || (2147483647 + 2));\n";
+      "static_assert(1 || (2147483647 + 2));\n"
+      "static_assert(alignof(volatile double) == 8 && _Alignof(const _Bool) == 1);\n";
   // #3597. N3096 §§6.2.1/7, 6.6/7–8, 6.7.2.2/11,14 and 6.7.11.
   constexpr std::string_view enumerator_assertions =
       "struct survey_step;\n"
@@ -378,10 +379,10 @@ void file_scope_assertions() {
     };
     const auto source = pp::preprocess(session, valid, file);
     const auto accepted = analyze(source.region);
-    check(source.diags.empty() && accepted && accepted->static_assertions.size() == 8 &&
+    check(source.diags.empty() && accepted && accepted->static_assertions.size() == 9 &&
           accepted->functions.empty() && accepted->objects.empty(),
           "accepted file-scope C assertions retain semantic declarations without native entities");
-    if (accepted && accepted->static_assertions.size() == 8) {
+    if (accepted && accepted->static_assertions.size() == 9) {
       const auto [token, node] = accepted->static_assertions.front();
       const auto assertion = in.ast.get<ast::StaticAssert>(node);
       const bool has_message = in.values.is<ast::VString>(assertion.message);
@@ -2097,6 +2098,21 @@ void sizeof_typedef_names() {
   // parenthesis is where its required operand is missing.
   reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", ")", expected_expression,
          "sizeof((Capacity)");
+  // #3630. Ordinary name lookup observes earlier declarations
+  // and a parameter hiding the synonym rules out a type-name.
+  {
+    const auto alignment_input = pp::preprocess(session,
+        "typedef unsigned short Row[7]; static_assert(alignof(Row) == 2); "
+        "int probe(void) { return _Alignof(Row); }", file);
+    const auto alignment_result = analyze(alignment_input.region);
+    check(alignment_input.diags.empty() && alignment_result && alignment_result->size() == 1 &&
+          alignment_result->front().definition,
+          "alignof on an array synonym uses element alignment in an assertion and a body");
+  }
+  reject("typedef void Empty; int probe(void) { return alignof(Empty); }",
+         "Empty", incomplete_alignof_type, "alignof");
+  reject("typedef short Row; int probe(int Row) { return _Alignof(Row); }",
+         "Row", unsupported_alignof_operand, "_Alignof");
   reject("int probe(void) { return sizeof(void); }", "void", incomplete_sizeof_type);
   reject("int probe(void) { return sizeof((void)0); }", "(", incomplete_sizeof_type);
   reject("int probe(void) { return sizeof((void)0) + 1; }", "(", incomplete_sizeof_type);
