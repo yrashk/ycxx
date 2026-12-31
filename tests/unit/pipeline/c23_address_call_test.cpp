@@ -11375,6 +11375,61 @@ void indexed_pointer_field_assignments() {
   });
 }
 
+// #4758. N3096 §§6.5.2.1, 6.5.2.4 and 6.5.3.1.
+void indexed_pointer_field_updates() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Buffer { unsigned short *data; int pad; };\n";
+  const std::string moved = "struct Buffer { int pad; unsigned short *const data; };\n";
+  const auto root = std::string(field_include) +
+      "int before(const struct Buffer *p, int i) { return p->data[i++]--; }\n"
+      "int after(const struct Buffer *p, int i) { return ++p->data[i++]; }\n";
+  field_edits(root, first, moved,
+      {{"struct Buffer { const unsigned short *data; };\n", "--"},
+       {"struct Buffer { unsigned short *volatile data; };\n", "data"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto narrow = ast::builtin(in, ast::Builtin::unsigned_short);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto expr = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto promote = tree.get<ast::ImplicitConversion>(expr.id);
+      if (promote.conversion != ast::ConversionKind::integral || promote.info.type != integer ||
+          !tree.is<ast::Unary>(promote.operand.id)) return false;
+      const auto step = tree.get<ast::Unary>(promote.operand.id);
+      if (step.op != (i ? ast::UnaryOp::pre_inc : ast::UnaryOp::post_dec) ||
+          step.info.type != narrow || step.info.category != ast::ValueCategory::prvalue ||
+          !tree.is<ast::Unary>(step.operand.id)) return false;
+      const auto cell = tree.get<ast::Unary>(step.operand.id);
+      if (cell.op != ast::UnaryOp::deref || cell.info.category != ast::ValueCategory::lvalue ||
+          cell.info.type != narrow) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      BufferAccess access;
+      if (!trace_buffer_access(g, layout == first ? 0 : 1, access) || access.increments != 1 ||
+          !access.old_value || !access.written || g.value(*access.written).type != ir::Ty::of(narrow)) return false;
+      const auto stored = ir::NodeId(g.value(*access.written).def);
+      const auto result = g.operands_of(g.terminator(ir::BlockId{0})).back();
+      const auto returned = ir::NodeId(g.value(result).def);
+      if (g.node(stored).op != ir::Op::iconv || g.node(returned).op != ir::Op::iconv ||
+          g.operands_of(returned).front() != (i ? *access.written : *access.old_value)) return false;
+      const auto arithmetic = g.value(g.operands_of(stored).front());
+      if (arithmetic.type != ir::Ty::of(integer) ||
+          g.node(ir::NodeId(arithmetic.def)).op != (i ? ir::Op::add : ir::Op::sub)) return false;
+    }
+    return true;
+  });
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19759,6 +19814,7 @@ int main(int argc, char** argv) {
     assigned_local_member_stores();
     indexed_pointer_field_reads();
     indexed_pointer_field_assignments();
+    indexed_pointer_field_updates();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
