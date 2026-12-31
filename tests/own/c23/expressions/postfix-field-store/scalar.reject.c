@@ -3,6 +3,6 @@
 void bad(struct Writer *p, int x) {
     *p->guard++ = x;
 }
-//! error[ycxx]@5:6
-//! error[gcc]@5:5
-//! error[clang]@5:5
+//! error[ycxx]@4:6
+//! error[gcc]@4:5
+//! error[clang]@4:5
