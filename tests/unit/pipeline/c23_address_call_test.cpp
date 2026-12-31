@@ -2931,8 +2931,8 @@ void integer_member_reads() {
     const auto& front = session.get<pl::TuFront>(tu);
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
           front.messages.front().text ==
-              "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short "
-              "or complete nonfixed enum field without a bit width" &&
+              "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
+              "complete nonfixed enum or integer pointer field without a bit width" &&
           front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
           front.messages.front().notes.front().source->first.line == 1 &&
           front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
@@ -2959,8 +2959,8 @@ void integer_member_reads() {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
                   front.messages.front().offset == root.find("key") &&
                   (layout == &missing || front.messages.front().text ==
-                      "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short "
-                      "or complete nonfixed enum field without a bit width"),
+                      "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
+                      "complete nonfixed enum or integer pointer field without a bit width"),
                   "the first missing or volatile member is diagnosed at its use");
           } else {
             const auto use = static_cast<ast::u32>(root.rfind("key"));
@@ -7602,6 +7602,94 @@ void addressed_record_stores() {
     return records.empty() && lifetime == std::vector{obj__begin, ptr_member, store, obj__begin, ptr_member,
         store, obj__end, dealloc, ptr_member, load, obj__end, dealloc};
   });
+}
+
+// #4724. N3096 §§6.3.2.1, 6.5.2.3 and 6.5.8. The caller supplies a
+// range in one array, with end possibly one past its final element.
+void integer_pointer_field_order() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  const auto root = std::string(field_include) + "int before(struct Range *p) { return p->cursor < p->end; }";
+  const std::string first = "struct Range { unsigned char *cursor; unsigned char *end; };\n";
+  const std::string moved = "struct Range { const unsigned char *end; unsigned char *cursor; };\n";
+  field_edits(root, first, moved,
+      {{"struct Range { unsigned char *cursor; int *end; };\n", "<"},
+       {"struct Range { unsigned char *volatile cursor; unsigned char *end; };\n", "cursor"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+    const auto result = tree.get<ast::Return>(body.front().id).value;
+    if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+    const auto cast = tree.get<ast::ImplicitConversion>(result.id);
+    if (cast.conversion != ast::ConversionKind::integral || !tree.is<ast::Binary>(cast.operand.id)) return false;
+    const auto cmp = tree.get<ast::Binary>(cast.operand.id);
+    if (cmp.op != ast::BinaryOp::lt || cmp.info.type != ast::builtin(in, ast::Builtin::bool_)) return false;
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    if (std::ranges::count(graph.nodes, ir::Op::ptr_member, &ir::Node::op) != 2 ||
+        std::ranges::count(graph.nodes, ir::Op::ptr_cmp, &ir::Node::op) != 1) return false;
+    const auto pos = std::ranges::find(graph.nodes, ir::Op::ptr_cmp, &ir::Node::op);
+    const auto compare = ir::NodeId(pos - graph.nodes.begin());
+    if (graph.imms_of(compare).front() != std::to_underlying(ir::Pred::lt)) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto name = i ? "end" : "cursor";
+      const auto ordinal = layout == moved ? 1u - i : i;
+      const auto use = root.find(name);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (!site || site->path != field_header || site->offset != layout.find(name)) return false;
+      const auto byte = i && layout == moved ? ast::builtin(in, ast::Builtin::unsigned_char, ast::Cv::const_)
+                                             : ast::builtin(in, ast::Builtin::unsigned_char);
+      const auto type = ast::pointer_to(in, byte);
+      auto id = (i ? cmp.rhs : cmp.lhs).id;
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      auto read = tree.get<ast::ImplicitConversion>(id);
+      if (tree.is<ast::ImplicitConversion>(read.operand.id)) read = tree.get<ast::ImplicitConversion>(read.operand.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != type ||
+          !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto field = tree.get<ast::Member>(read.operand.id);
+      if (!field.arrow || field.field != ordinal || field.info.type != type) return false;
+      auto source = ir::NodeId(graph.value(graph.operands_of(compare)[i]).def);
+      if (graph.node(source).op == ir::Op::ptr_cast) source = ir::NodeId(graph.value(graph.operands_of(source)[0]).def);
+      if (graph.node(source).op != ir::Op::load ||
+          graph.value(graph.results_of(source).back()).type != ir::Ty::of(type)) return false;
+      const auto addr = ir::NodeId(graph.value(graph.operands_of(source)[1]).def);
+      if (graph.node(addr).op != ir::Op::ptr_member ||
+          graph.imms_of(addr).back() != ir::encode({ir::Step::field, ordinal})) return false;
+    }
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (!lowered.body) return false;
+    const auto& f = lowered.body->f;
+    const auto test = std::ranges::find(f.nodes, l2::Op::icmp, &l2::Node::op);
+    return test != f.nodes.end() &&
+           f.imms_of(ir::NodeId(test - f.nodes.begin())).front() == std::to_underlying(ir::Pred::ult);
+  });
+  pl::Session s;
+  for (const auto op : {"<=", ">", ">="}) {
+    const auto text = moved + std::format("int order(struct Range *p) {{ return p->cursor {} p->end; }}", op);
+    source(s, field_file, text);
+    check(s.get<pl::Tu>({tu}).object.has_value(), text);
+  }
+  for (const auto fn : {"long span(struct Range *p) { return p->end - p->cursor; }",
+                        "unsigned char *start(struct Range *p) { return p->cursor; }"}) {
+    source(s, field_file, moved + fn);
+    check(s.get<pl::Tu>({tu}).object.has_value(), fn);
+  }
+  for (const auto expr : {"p->cursor", "p->cursor < 0"}) {
+    const auto text = first + std::format("int invalid(struct Range *p) {{ return {}; }}", expr);
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find(text.contains('<') ? "<" : "p->cursor"), text);
+  }
 }
 
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
@@ -16709,6 +16797,7 @@ int main(int argc, char** argv) {
     indexed_integer_member_updates();
     unsigned_member_compounds();
     addressed_record_stores();
+    integer_pointer_field_order();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();

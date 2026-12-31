@@ -1543,6 +1543,11 @@ private:
 
   static bool step(Tk token) { return token == Tk::plusplus || token == Tk::minusminus; }
 
+  bool integer_pointer_field(ast::QualType type) const {
+    return ast::is_pointer(in_, type) && !sema::Types::is_volatile(type) &&
+           admitted_integer_object(in_, ast::pointee_of(in_, type));
+  }
+
   // N3096 §§6.5.2.4, 6.5.3.1, 6.5.16. Both C forms yield a value,
   // including prefix, and the lvalue is evaluated only once.
   Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
@@ -1654,8 +1659,7 @@ private:
     // N3096 §§6.3.2.1, 6.5.3.2. Read the pointer, not the structure.
     // The ordinary dereference retains pointee const for the store check.
     if (use == FieldUse::indirect_store) {
-      if (kind() != Tk::equal || member->field.bit_width || sema::Types::is_volatile(type) ||
-          !ast::is_pointer(in_, type) || !admitted_integer_object(in_, ast::pointee_of(in_, type)))
+      if (kind() != Tk::equal || member->field.bit_width || !integer_pointer_field(type))
         return reject(unsupported_indirect_store_member);
     } else if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
       // A fixed record array uses the element layout visible at the
@@ -1686,7 +1690,7 @@ private:
     } else if (use == FieldUse::pointer_argument) {
       if (member->field.bit_width || !admitted_call_pointer(in_, type)) return reject(unsupported_context_member_type);
     } else if (scalar) {
-      if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
+      if ((!integer && !integer_pointer_field(type)) || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
       // N3096 §§6.3.2.1/2, 6.5.3.3. Logical negation reads the
@@ -1711,7 +1715,7 @@ private:
       if (kind() != Tk::equal && !integer_field_store(type) && !displacement)
         return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
-      if (displacement && !admitted_integer_object(in_, ast::pointee_of(in_, type)))
+      if (displacement && !integer_pointer_field(type))
         return reject(unsupported_assignment_member_type);
       const bool character_pointer = ast::is_pointer(in_, type) &&
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
@@ -1736,7 +1740,9 @@ private:
     // N3096 §§6.3.1.1, 6.7.2.2. These enums are compatible with
     // int or unsigned int. Read the nominal type before converting.
     // Unevaluated arithmetic needs the same promoted operand type.
-    if (!scalar || (unevaluated_ && !member->enum_integer)) return field;
+    // N3096 §§6.3.2.1, 6.5.8. Keep a pointer designator for
+    // pointer_value and the same operand checks as a named pointer.
+    if (!scalar || ast::is_pointer(in_, type) || (unevaluated_ && !member->enum_integer)) return field;
     return integer_object_value(field, member->enum_integer);
   }
 
