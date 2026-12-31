@@ -1823,17 +1823,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return std::move(*prototype);
   };
 
-  // N3096 §§6.7.6.1, 6.7.6.3, 6.7.8. A member and a typedef share
+  // N3096 §§6.7.6.1, 6.7.6.3, 6.7.8. Members, objects and typedefs share
   // the adjusted prototype. Only a grouped star qualifies the pointer.
   const auto bind_function_type = [&](u32& cursor, ast::QualType ret, u32 name,
                                       const std::optional<GroupedFunctionPointer>& group,
-                                      TranslationUnitProblem unsupported)
+                                      TranslationUnitProblem unsupported, bool allow_initializer = false)
       -> std::expected<ast::QualType, TranslationUnitError> {
     if (group && group->restricted) return failure(*group->restricted, restricted_function_pointer);
     cursor = group ? group->prototype_open : name + 1;
     const auto prototype = parse_prototype(cursor, ret, name_at(name));
     if (!prototype) return std::unexpected(prototype.error());
-    if (!supported_callback_declaration(in, prototype->function_type) || !declarator_end(cursor))
+    if (!supported_callback_declaration(in, prototype->function_type) ||
+        (!declarator_end(cursor) && !(allow_initializer && kind(cursor) == equal)))
       return failure(name, unsupported);
     // A pointer typedef can supply the entire parameter without
     // passing through the written-star checks above.
@@ -2943,15 +2944,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return pos - 1;
       }
       // N3096 §§6.7.6.1, 6.7.6.3, 6.7.8/3. Form one adjusted C
-      // function type for either typedef. Only a grouped star wraps
+      // function type for typedefs and objects. Only a grouped star wraps
       // that type in a pointer. Leave (*p) and (*p)[n] to object_name.
-      if (is_typedef) {
+      {
         const auto group = grouped_function_pointer(tokens, pos);
-        const bool direct = kind(pos) == identifier && kind(pos + 1) == l_paren &&
+        const bool direct = is_typedef && kind(pos) == identifier && kind(pos + 1) == l_paren &&
                             !record_alias && !enum_alias && !record_pointer(in, declared);
         if (direct || (group && group->name)) {
           const auto name = direct ? pos : *group->name;
-          const auto bound = bind_function_type(pos, declared, name, group, unsupported);
+          const auto bound = bind_function_type(pos, declared, name, group, unsupported, !is_typedef);
           if (!bound) return std::unexpected(bound.error());
           declared = *bound;
           --pos;  // file_name leaves pos on the last token of the declarator.
@@ -3143,7 +3144,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A qualifier after the last star belongs to the result itself.
       // Earlier ones belong to the object it points to (N3096 §6.7.6.1).
       const bool extern_array = storage == ast::Storage::extern_ && kind(pos + 1) == l_square;
-      if (!extern_array && object_type != base_type && ast::cv_of(object_type) != ast::Cv::none &&
+      const bool callback = callback_object(in.canonical(object_type)) && !types.is_volatile(in.canonical(object_type));
+      if (!extern_array && !callback && object_type != base_type && ast::cv_of(object_type) != ast::Cv::none &&
           (is_function || !admitted_call_pointer(in, in.canonical(object_type)))) {
         auto qualifier = *site - 1;
         while (qualifier > declarator && kind(qualifier - 1) != star) --qualifier;
@@ -3257,7 +3259,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto canonical = in.canonical(object_type);
       // N3096 §§6.7.8, 6.9.2. Admit callback typedef objects without
       // admitting function pointers to the object arithmetic domain.
-      const bool callback = alias_specifier && callback_object(canonical) && !types.is_volatile(canonical);
       if (!array && !extern_pointer && !record_object && !callback && !admitted_scalar_object(in, canonical))
         return failure(pos, unsupported_declarator);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
