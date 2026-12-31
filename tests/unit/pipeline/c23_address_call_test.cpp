@@ -12875,6 +12875,57 @@ void tagless_block_tables() {
   });
 }
 
+// #4777. N3096 §§6.2.1, 6.6, 6.7.2.2 and 6.7.10. One
+// enumerator initializes both a scalar and a narrower record member.
+void static_table_enumerators() {
+  namespace ast = ycxx::ast;
+  const std::string row = "struct Row { unsigned short code; int flags; };\n";
+  const auto first = row + "enum Code { Ready = 17 };\n";
+  const auto moved = "\nenum Code { Waiting = 0, Ready = 513 };\n" + row;
+  const auto root = std::string(field_include) +
+      "int read_code(void) { static int fallback = Ready; "
+      "static struct Row rows[] = {{Ready}}; return fallback + rows[0].code; }\n";
+  field_edits(root, first, moved, {{row + "enum Code { Other = 17 };\n", "Ready"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 2) return false;
+    auto& in = s.interners();
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 2 || slots[0].entity == slots[1].entity) return false;
+    const auto expected = ast::Bits128{layout == first ? 17u : 513u, 0};
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto var = std::ranges::find(unit.variables, slots[i].entity, &pl::Variable::entity);
+      if (var == unit.variables.end() || var->dynamic || var->guarded || !in.ast.is<ast::StaticVar>(slots[i].decl))
+        return false;
+      const auto value = in.ast.get<ast::StaticVar>(slots[i].decl).value;
+      if (value == ast::ConstId::none || value != var->init) return false;
+      if (!i) {
+        if (var->type != ast::builtin(in, ast::Builtin::int_) || ast::int_bits(in, value) != expected) return false;
+      } else {
+        if (!in.values.is<ast::VAggregate>(value)) return false;
+        const auto rows = in.seqs.elements(in.values.get<ast::VAggregate>(value).elems);
+        if (rows.size() != 1 || !in.values.is<ast::VAggregate>(rows.front())) return false;
+        const auto fields = in.seqs.elements(in.values.get<ast::VAggregate>(rows.front()).elems);
+        const auto code = in.intern_value(ast::VInt{ast::builtin(in, ast::Builtin::unsigned_short), expected});
+        const auto zero = in.intern_value(ast::VInt{ast::builtin(in, ast::Builtin::int_), ast::Bits128{}});
+        if (fields.size() != 2 || fields[0] != code || fields[1] != zero) return false;
+      }
+      const auto use = i ? root.rfind("Ready") : root.find("Ready");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (!site || site->path != field_header || site->offset != layout.find("Ready")) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (auto declaration : {"static int value = Ready;", "static struct Row rows[] = {{Ready}};"}) {
+    const auto hidden = first + "int f(void) { int Ready = 1; " + declaration + " return 0; }";
+    source(s, field_file, hidden);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == hidden.rfind("Ready"), hidden);
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21286,6 +21337,7 @@ int main(int argc, char** argv) {
     long_member_chains();
     block_static_record_tables();
     tagless_block_tables();
+    static_table_enumerators();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

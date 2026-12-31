@@ -426,6 +426,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                          .compatibility = statics->compatibility, .warn = statics->warn};
     // N3096 §§6.5.3.4, 6.6. Even an address offset may use sizeof
     // on a local. No runtime resolver is supplied for evaluated reads.
+    // N3096 §§6.2.1, 6.6, 6.7.10. The same ordinary bindings hide
+    // enumerators in a block constant expression as in a runtime read.
+    scope.hidden.emplace(hidden);
+    if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);
     scope.locals = locals;
     scope.find_slot = find_local;
     return statics->evaluate(destination, begin + first, begin + end, scope);
