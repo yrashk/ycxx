@@ -40,6 +40,9 @@ set_tests_properties(daemon.c23_callback_storage PROPERTIES LABELS "daemon;compa
 add_test(NAME daemon.c23_block_member_alignment
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_member_alignment.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_member_alignment PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_block_recursive_compat
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_recursive_compat.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_block_recursive_compat PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_block_compatible_pointers
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_compatible_pointers.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_compatible_pointers PROPERTIES LABELS "daemon;compat")

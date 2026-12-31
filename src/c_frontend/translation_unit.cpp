@@ -1667,28 +1667,50 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // the two entities, even when one spelling is currently hidden.
   const auto compare_records = [&](ast::QualType from, ast::QualType to) {
     using enum RecordMatch;
-    if (named_record_kind(from) != kw_struct || named_record_kind(to) != kw_struct) return different;
-    const auto* left = visible_record(from, false);
-    const auto* right = visible_record(to, false);
-    if (!left || !right) return different;
-    const auto& a = record_source(*left);
-    const auto& b = record_source(*right);
-    if (name_at(a.name_token) != name_at(b.name_token) || a.members.size() != b.members.size())
-      return different;
-    // Bound the work per use. Recursive pointer compatibility and
-    // anonymous subrecords require a separate pair traversal.
-    if (a.members.size() > 64 || !a.unnamed_bit_fields.empty() || !b.unnamed_bit_fields.empty())
-      return unsupported;
-    for (std::size_t i = 0; i < a.members.size(); ++i) {
-      const auto& x = a.members[i];
-      const auto& y = b.members[i];
-      if (x.inline_record || y.inline_record || x.bit_width || y.bit_width ||
-          !admitted_integer_value(in, ast::without_cv(in.canonical(x.type))) ||
-          !admitted_integer_value(in, ast::without_cv(in.canonical(y.type)))) return unsupported;
-      if (!same_field(x, y)) return different;
+    // N3096 §§6.2.7, 6.7.6.1. Follow direct structure links in
+    // pairs. A back edge satisfies only that link, never the remaining
+    // members. Keep the proof local to this use and its completions.
+    using Pair = std::pair<ast::QualType, ast::QualType>;
+    std::vector<Pair> pending{{ast::without_cv(in.canonical(from)), ast::without_cv(in.canonical(to))}};
+    for (std::size_t next = 0; next < pending.size(); ++next) {
+      const auto [source, destination] = pending[next];
+      if (named_record_kind(source) != kw_struct || named_record_kind(destination) != kw_struct)
+        return different;
+      const auto* left = visible_record(source, false);
+      const auto* right = visible_record(destination, false);
+      if (!left || !right) return different;
+      const auto& a = record_source(*left);
+      const auto& b = record_source(*right);
+      if (name_at(a.name_token) != name_at(b.name_token) || a.members.size() != b.members.size())
+        return different;
+      if (a.members.size() > 64 || !a.unnamed_bit_fields.empty() || !b.unnamed_bit_fields.empty())
+        return unsupported;
+      for (std::size_t i = 0; i < a.members.size(); ++i) {
+        const auto& x = a.members[i];
+        const auto& y = b.members[i];
+        if (x.inline_record || y.inline_record || x.bit_width || y.bit_width) return unsupported;
+        const auto tx = in.canonical(x.type);
+        const auto ty = in.canonical(y.type);
+        if (!ast::is_pointer(in, tx) || !ast::is_pointer(in, ty)) {
+          if (!admitted_integer_value(in, ast::without_cv(tx)) ||
+              !admitted_integer_value(in, ast::without_cv(ty))) return unsupported;
+          if (!same_field(x, y)) return different;
+          continue;
+        }
+        const auto px = in.canonical(ast::pointee_of(in, tx));
+        const auto py = in.canonical(ast::pointee_of(in, ty));
+        if (named_record_kind(px) != kw_struct || named_record_kind(py) != kw_struct) return unsupported;
+        if (same_field(x, y)) continue;
+        if (x.name != y.name || x.written_alignment != y.written_alignment ||
+            ast::cv_of(tx) != ast::cv_of(ty) || ast::cv_of(px) != ast::cv_of(py)) return different;
+        const Pair link{ast::without_cv(px), ast::without_cv(py)};
+        if (std::ranges::contains(pending, link)) continue;
+        if (pending.size() == 64) return unsupported;
+        pending.push_back(link);
+      }
+      if (left->placement.size != right->placement.size || left->placement.align != right->placement.align ||
+          left->offsets != right->offsets) return unsupported;
     }
-    if (left->placement.size != right->placement.size || left->placement.align != right->placement.align ||
-        left->offsets != right->offsets) return unsupported;
     return compatible;
   };
   const LookupStructMember members{complete_record, compare_records, lookup_member, record_placement,
