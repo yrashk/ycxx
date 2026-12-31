@@ -1063,6 +1063,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return admitted_integer_value(in, type);
     });
   };
+  // N3096 §6.7.10. Flat automatic lists can select the same
+  // pointer fields by name as by position. Keep the existing limits
+  // for nested paths, static constants and union alternatives.
+  const auto flat_scalar_record = [&](const LocalStructBinding& record) {
+    return std::ranges::all_of(record.members, [&](const auto& member) {
+      const auto type = in.canonical(member.type);
+      if (member.bit_width || ast::cv_of(type) != ast::Cv::none) return false;
+      return admitted_integer_value(in, type) ||
+             (ast::is_pointer(in, type) && (admitted_scalar_object(in, type) || record_pointer(in, type)));
+    });
+  };
   // N3096 §6.7.10. Each brace pair owns its child offsets. Positional
   // union lists expose only the first member. As for automatic arrays,
   // choose declaration order for the indeterminately sequenced surviving
@@ -1107,7 +1118,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(pos) == period) {
         if (!lookup_member || !local_types) return failure(unsupported_local_initializer, pos);
         if (!designated) {
-          if (!record.union_ && !simple_integer_record(record, !is_static, !is_static))
+          if (!record.union_ && !simple_integer_record(record, !is_static, !is_static) &&
+              (is_static || !flat_scalar_record(record)))
             return failure(unsupported_local_initializer, pos);
           designated = true;
         }
