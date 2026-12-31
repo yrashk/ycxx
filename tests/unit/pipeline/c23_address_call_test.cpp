@@ -10495,7 +10495,7 @@ void automatic_record_sizeof() {
       if (!generated.body || !ir::verify(*generated.body)) return false;
       const auto& g = *generated.body;
       const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
-      if (count(ir::Op::load) != (i == 3 ? 1 : 0) || count(ir::Op::ptr_member)) return false;
+      if (count(ir::Op::load) != (i == 3 ? 1 : 0) || count(ir::Op::ptr_member) != (i == 2 ? 3 : 0)) return false;
       if (i < 2 && (count(ir::Op::store) || count(ir::Op::copy))) return false;
       if (i != 3) {
         const auto ret = g.terminator(ir::BlockId{0});
