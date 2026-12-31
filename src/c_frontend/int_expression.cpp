@@ -1555,7 +1555,7 @@ private:
     const auto type = object.type;
     // Grouping and sizeof can preserve a field designator. Apply
     // the same member limit even when the operator is outside it.
-    if ((object.member_declaration && !admitted_integer_value(in_, type)) ||
+    if ((object.member_declaration && !admitted_integer_value(in_, type) && !integer_pointer_field(type)) ||
         !modifiable_scalar(in_, object) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
@@ -1677,7 +1677,9 @@ private:
           return reject(unsupported_indexed_member);
       }
     } else if (use == FieldUse::update) {
-      if (member->field.bit_width || !admitted_integer_value(in_, type))
+      // N3096 §6.5.2.4. Keep the pointer lvalue for update().
+      // Postfix yields the old pointer to any enclosing dereference.
+      if (member->field.bit_width || (!admitted_integer_value(in_, type) && !integer_pointer_field(type)))
         return reject(invalid_update_target);
     } else if (payload) {
       if (member->field.bit_width || sema::Types::is_volatile(type)) {

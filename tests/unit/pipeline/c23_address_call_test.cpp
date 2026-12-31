@@ -7692,6 +7692,115 @@ void integer_pointer_field_order() {
   }
 }
 
+// #4725. N3096 §§6.5.2.4, 6.5.3.2 and 6.5.16.1.
+void postincrement_pointer_member_store() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  const auto root = std::string(field_include) +
+      "int emit(struct Output *p, int x) { *p->cursor++ = (unsigned char)x; return 0; }";
+  const std::string first = "struct Output { unsigned char *cursor; int pad; };\n";
+  const std::string moved = "struct Output { int pad; int *cursor; };\n";
+  field_edits(root, first, moved,
+      {{"struct Output { int *const cursor; };\n", "cursor"},
+       {"struct Output { const int *cursor; };\n", "="},
+       {"struct Output { int *volatile cursor; };\n", "cursor"},
+       {"struct Output { volatile int *cursor; };\n", "cursor"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto type = ast::builtin(in, layout == first ? ast::Builtin::unsigned_char : ast::Builtin::int_);
+    const auto pointer = ast::pointer_to(in, type);
+    const auto ordinal = layout == first ? 0u : 1u;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 2 || !tree.is<ast::ExprStmt>(body.front().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(body.front().id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (store.op != ast::AssignOp::assign || store.info.type != type || !tree.is<ast::Unary>(store.lhs.id))
+      return false;
+    const auto lhs = tree.get<ast::Unary>(store.lhs.id);
+    if (lhs.op != ast::UnaryOp::deref || lhs.info.type != type || lhs.info.category != ast::ValueCategory::lvalue ||
+        !tree.is<ast::Unary>(lhs.operand.id)) return false;
+    const auto step = tree.get<ast::Unary>(lhs.operand.id);
+    if (step.op != ast::UnaryOp::post_inc || step.info.type != pointer ||
+        step.info.category != ast::ValueCategory::prvalue || !tree.is<ast::Member>(step.operand.id)) return false;
+    const auto field = tree.get<ast::Member>(step.operand.id);
+    const auto base = fn.body_offset + body.front().at + expr.at + discard.operand.at;
+    const auto use = root.find("cursor");
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+    if (!field.arrow || field.field != ordinal || field.info.type != pointer ||
+        field.info.category != ast::ValueCategory::lvalue || !site || site->path != field_header ||
+        site->offset != layout.find("cursor") ||
+        s.byte_offset(tu, {fn.item, base + store.lhs.at + lhs.operand.at + step.operand.at + 2}) != use ||
+        s.byte_offset(tu, {fn.item, base + store.rhs.at}) != root.find("(unsigned char)")) return false;
+
+    const pl::FnKey key{tu, fn.entity};
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::ptr_member) != 1 || count(ir::Op::ptr_add) != 1) return false;
+    std::optional<ir::ValueId> address, old, next;
+    unsigned updates = 0, writes = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      const auto op = graph.node(node).op;
+      const auto args = graph.operands_of(node);
+      if (op == ir::Op::ptr_member) {
+        if (graph.imms_of(node).back() != ir::encode({ir::Step::field, ordinal})) return false;
+        address = graph.results_of(node).front();
+      }
+      if (op == ir::Op::load && address && args[1] == *address) {
+        if (old) return false;
+        old = graph.results_of(node).back();
+        if (graph.value(*old).type != ir::Ty::of(pointer)) return false;
+      }
+      if (op == ir::Op::ptr_add) {
+        if (!old || args.front() != *old) return false;
+        next = graph.results_of(node).front();
+      }
+      if (op != ir::Op::store || !address) continue;
+      if (args[1] == *address) {
+        if (!next || args.back() != *next) return false;
+        ++updates;
+      } else {
+        if (!old || args[1] != *old || graph.value(args.back()).type != ir::Ty::of(type)) return false;
+        ++writes;
+      }
+    }
+    if (updates != 1 || writes != 1) return false;
+    const auto& lowered = s.get<pl::Lower>(key);
+    if (!lowered.body) return false;
+    const auto& native = lowered.body->f;
+    unsigned scaled = 0;
+    for (ast::u32 n = 0; n < native.nodes.size(); ++n) {
+      if (native.nodes[n].op != l2::Op::mul) continue;
+      for (auto operand : native.operands_of(ir::NodeId(n))) {
+        const auto value = native.value(operand);
+        if (value.param || native.nodes[value.def].op != l2::Op::const_) continue;
+        if (native.imms_of(ir::NodeId(value.def)).front() == 4) ++scaled;
+      }
+    }
+    return scaled == ordinal;
+  });
+  pl::Session s;
+  for (const auto& text : {first + "void emit(struct Output *p, int x) { *p->cursor = x; p->cursor++; }",
+                           std::string("struct Output { int *const cursor; }; "
+                                       "void emit(struct Output *p, int x) { *p->cursor = x; }"),
+                           std::string("struct Output { const int *cursor; }; "
+                                       "void skip(struct Output *p) { p->cursor++; }")}) {
+    source(s, field_file, text);
+    check(s.get<pl::Tu>({tu}).object.has_value(), text);
+  }
+}
+
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
 void integer_member_compound_assignments() {
   namespace ast = ycxx::ast;
@@ -16798,6 +16907,7 @@ int main(int argc, char** argv) {
     unsigned_member_compounds();
     addressed_record_stores();
     integer_pointer_field_order();
+    postincrement_pointer_member_store();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();
