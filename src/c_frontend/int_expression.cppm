@@ -306,7 +306,14 @@ using LookupEnumCall = std::function_ref<EnumCallResult(ast::NameId, ast::QualTy
 
 struct LiteralStorage {
   std::function_ref<std::expected<IntExpression, IntExpressionError>(ast::u32, ast::u32)> record;
-  std::vector<ast::QualType> slots{};
+  using StaticInteger = std::function_ref<std::expected<ast::ConstId, IntExpressionError>(ScalarInitializerRange)>;
+  std::optional<StaticInteger> static_integer;
+  struct Slot {
+    ast::QualType type;
+    ast::ConstId constant = ast::ConstId::none;
+    ast::u32 token = 0;
+  };
+  std::vector<Slot> slots{};
 };
 
 // An already checked static initializer owns this occurrence. Its
@@ -419,7 +426,7 @@ std::expected<ast::ConstId, sema::PredicateError> integer_constant_value(
 ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder, IntExpression value,
                                 ast::QualType destination);
 
-IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
+IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index, ast::u32 width = 1);
 
 // Convert an admitted integer expression to a prvalue of the given type, preserving its span.
 ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, ast::QualType to);

@@ -1451,6 +1451,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // unnamed local per activation. Its lifetime starts before any label
   // or branch. The initializer remains in the written expression.
   u32 returns_seen = 0;
+  const auto static_integer = [&](ScalarInitializerRange range) -> std::expected<ast::ConstId, IntExpressionError> {
+    const auto value = static_initializer(ast::builtin(in, ast::Builtin::int_),
+                                          {range.begin - begin, range.end - begin, range.next - begin});
+    if (!value) return std::unexpected(IntExpressionError{value.error().token,
+                                                          IntExpressionProblem::unsupported_compound_literal_initializer});
+    return *value;
+  };
+  const auto persistent_integer = statics ? std::optional{LiteralStorage::StaticInteger{static_integer}} : std::nullopt;
   const auto literal_record = [&](u32 tag, u32 brace, ast::NameId initializing) -> std::expected<IntExpression, IntExpressionError> {
     using enum IntExpressionProblem;
     // N3096 §§6.2.3, 6.5.2.5. Only an explicit struct specifier
@@ -1496,8 +1504,19 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (cost > remaining_snapshots) return failure(label_budget_exceeded, at);
     remaining_snapshots -= u32(cost);
     const auto name = in.names.intern("");
-    for (const auto type : pending.slots) {
+    for (const auto& [type, constant, token] : pending.slots) {
       const auto slot = u32(locals.size());
+      if (constant != ast::ConstId::none) {
+        // Keep the private spelling out of ordinary identifier lookup.
+        // The enclosing function and occurrence ordinal own the symbol.
+        const auto key = in.names.intern("__ycxx.compound");
+        const auto entity = statics->bind(key, type, slot, token);
+        const auto declaration = builder.add(ast::StaticVar{slot, {}, constant, ast::EntityId::none, false}, 1);
+        locals.push_back({key, type, entity, declaration, 0});
+        const auto storage = builder.add(ast::DeclStmt{builder.list({{declaration, 0}})}, 1);
+        owner.literal_storage->push_back({storage, token - begin - owner.first});
+        continue;
+      }
       const auto declaration = builder.add(ast::LocalVar{slot, {}, ast::EntityId::none}, 0);
       locals.push_back({name, type, ast::EntityId::none, declaration, ast::local_flag::indeterminate});
       const auto storage = builder.add(ast::DeclStmt{builder.list({{declaration, 0}})}, 0);
@@ -1936,7 +1955,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Member expressions still occur in the enclosing initializer.
       // Retain its restriction on reads of the just-declared object.
       const auto record_operand = [&](u32 tag, u32 brace) { return literal_record(tag, brace, name); };
-      LiteralStorage pending{record_operand};
+      LiteralStorage pending{record_operand, persistent_integer};
       const auto init = record_list ? record_initializer(name, *tagged, pos, is_static)
                       : record_array ? record_array_initializer(index, name_token, pos, *tagged, is_static)
                       : array ? array_initializer(name, locals[index].type, index, name_token, pos, is_static, alias_bound)
@@ -2304,7 +2323,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // A label preserves its enclosing block. Unbraced control
     // substatements have their own scope and receive no allocator.
     const auto record_operand = [&](u32 tag, u32 brace) { return literal_record(tag, brace, in.names.intern("")); };
-    LiteralStorage pending{record_operand};
+    LiteralStorage pending{record_operand, persistent_integer};
     auto* literals = block && block->literal_storage ? &pending : nullptr;
     const bool straight = !enclosing && nesting == path.size();
     if (!label && expression_start(token)) {

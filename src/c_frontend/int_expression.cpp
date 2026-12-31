@@ -1603,7 +1603,10 @@ private:
       return IntExpression{builder_.add(object, pos_ - begin), object.info.type, object.info.category};
     }
     if (!pending_literals_) return failure(unsupported_compound_literal_context);
-    const auto type_at = begin + 1;
+    const bool persistent = region_.tokens[begin + 1].kind == Tk::kw_static;
+    const auto type_at = begin + 1 + persistent;
+    if (persistent && (!pending_literals_->static_integer || region_.tokens[type_at].kind != Tk::kw_int))
+      return failure_at(begin + 1, unsupported_compound_literal_storage);
     switch (region_.tokens[type_at].kind) {
       case Tk::kw_void:
         if (brace == type_at + 2) return failure_at(type_at, incomplete_compound_literal_type);
@@ -1635,7 +1638,7 @@ private:
         if (depth > max_depth) return failure_at(begin, nested_too_deeply);
         const auto type = value->type;
         const auto slot = u32(calls_->locals.size() + pending_literals_->slots.size());
-        pending_literals_->slots.push_back(type);
+        pending_literals_->slots.push_back({type});
         ++effects_;
         const auto place = int_local_designator(builder_, type, slot);
         // Internal aggregate initialization yields the storage lvalue,
@@ -1651,6 +1654,18 @@ private:
     if (brace != type_at + 2) return failure_at(type_at + 1, unsupported_compound_literal_type);
 
     const auto type = ast::builtin(in_, ast::Builtin::int_);
+    if (persistent) {
+      // N3096 §§6.2.4, 6.5.2.5, 6.6. A static literal designates the
+      // same initialized object on every evaluation, without a store.
+      const auto range = scalar_initializer_range(std::span(region_.tokens).first(end_), brace);
+      if (!range) return failure_at(range.error(), unsupported_compound_literal_initializer);
+      const auto value = (*pending_literals_->static_integer)(*range);
+      if (!value) return std::unexpected(value.error());
+      pos_ = range->next;
+      const auto slot = u32(calls_->locals.size() + pending_literals_->slots.size());
+      pending_literals_->slots.push_back({type, *value, begin});
+      return int_local_designator(builder_, type, slot, pos_ - begin);
+    }
     const auto init = pos_ = brace + 1;
     ast::NodeId value;
     if (kind() == Tk::r_brace) {
@@ -1677,7 +1692,7 @@ private:
     if (depth > max_depth) return failure_at(begin, nested_too_deeply);
     ++effects_;
     const auto slot = u32(calls_->locals.size() + pending_literals_->slots.size());
-    pending_literals_->slots.push_back(type);
+    pending_literals_->slots.push_back({type});
     const auto place = int_local_designator(builder_, type, slot);
     const ast::ExprInfo result{type, ast::ValueCategory::prvalue, 0};
     const auto store = builder_.add(ast::ScalarAssign{result, {place.node, 0}, {value, init - begin},
@@ -4208,9 +4223,9 @@ ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder,
   return convert_int_expression(builder, value, type);
 }
 
-IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, u32 index) {
+IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, u32 index, u32 width) {
   // An ordinary identifier designating an object is an lvalue (N3096 §6.5.1/3, N3220 §6.5.2/3).
-  const auto ref = builder.add(ast::LocalRef{{int_type, ast::ValueCategory::lvalue, 0}, index}, 1);
+  const auto ref = builder.add(ast::LocalRef{{int_type, ast::ValueCategory::lvalue, 0}, index}, width);
   return {ref, int_type, ast::ValueCategory::lvalue};
 }
 
