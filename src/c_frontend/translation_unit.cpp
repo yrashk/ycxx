@@ -1272,18 +1272,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.5.2.2, 6.7.2.1, 6.9.1. Overlapping union arms
     // use the same ABI classifier as C++. A structure parameter
     // keeps its array subobject. Only an array parameter would decay.
-    // Bound this subset to four integer fields or one fixed array of
-    // up to eight ints. The shared ABI classifier chooses the transport.
+    // Admit up to four fields per level or one fixed array of up
+    // to eight ints. Bound both the bytes and the depth. Overlapping
+    // union arms can multiply the work of recursive classification
+    // even when the object itself stays small (#4859).
     const auto integer = ast::builtin(in, ast::Builtin::int_);
     const auto parameter_field = [&](ast::QualType field, bool bit_field) {
       // Named bit-fields travel in their containing record. The ABI
       // classifier uses their occupied bits, not a promoted argument.
       if (field == integer || (bit_field && field == ast::builtin(in, ast::Builtin::unsigned_int))) return true;
-      if (is_union || members.size() != 1 || !types.is_array(field) || ast::cv_of(field) != ast::Cv::none) return false;
+      if (ast::cv_of(field) != ast::Cv::none) return false;
+      if (types.is_class(field)) return completed.at(types.class_of(field)).copy_limits.integer_parameter_shape;
+      if (is_union || members.size() != 1 || !types.is_array(field)) return false;
       const auto array = types.rec(field);
       return array.bound > 0 && array.bound <= 8 && in.canonical(array.inner) == integer;
     };
-    limits.integer_parameter_shape = native_layout && tagged && !flexible && padding.empty() && members.size() <= 4;
+    limits.integer_parameter_shape = native_layout && tagged && !flexible && padding.empty() &&
+                                     members.size() <= 4 && depth <= 3 && layout.placed.size <= 32;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
       if (!parameter_field(field, member.bit_width != 0)) limits.integer_parameter_shape = false;

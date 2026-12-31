@@ -1359,7 +1359,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // Reuse the by-value layout check for fixed int arrays too. The
     // declaration initializer already emits their typed ValueInit.
     const auto* layout = lookup_member ? lookup_member->complete(record->type) : nullptr;
-    if (!(layout && layout->integer_parameter_shape) && !simple_integer_record(*record, true))
+    const bool array_record = layout && layout->integer_parameter_shape && record->members.size() == 1 &&
+                              ast::is_array(in, in.canonical(record->members.front().type));
+    if (!array_record && !simple_integer_record(*record, true))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     // Charge both the automatic slot and aggregate copy scratch. Reuse
     // the local declaration initializer's expansion and storage checks.

@@ -24,6 +24,7 @@ finally:
 
 
 RECORDS = {'value_bit_fields': ('values.run.c', 'values.h'),
+           'nested_transport': ('transport.run.c', 'provider.h'),
            'union_transport': ('transport.run.c', 'provider.h'),
            'union_bit_fields': ('union.run.c', 'access.h'),
            'record_factory_callback': ('factory.run.c', 'factory.h')}
@@ -132,7 +133,7 @@ class RecordAbiPeers(unittest.TestCase):
                 keys = [tuple(row[k] for k in KEY) for row in rows]
                 self.assertEqual(len(keys), len(set(keys)))
                 self.assertCountEqual(keys, expected(records, peers_only))
-                totals = dict(peer=16, abi=192) if records else dict(peer=32, wide=4, abi=96)
+                totals = dict(peer=20, abi=240) if records else dict(peer=32, wide=4, abi=96)
                 if peers_only:
                     del totals['abi']
                 self.assertEqual(Counter(r['kind'] for r in rows), totals)
@@ -191,7 +192,7 @@ class RecordAbiPeers(unittest.TestCase):
         with patch.object(gate, 'cases', side_effect=repeat):
             ok, rows = self.sweep(peers_only=True)
         self.assertFalse(ok)
-        self.assertEqual(len(rows), 16)
+        self.assertEqual(len(rows), 20)
         self.assertEqual([r['error'] for r in rows if not r['passed']], ['duplicate matrix case'] * 4)
 
     def test_failures_keep_denominator(self):

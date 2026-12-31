@@ -6164,12 +6164,12 @@ void bit_field_list_edits(const ast::Target& target, ast::Compatibility mode) {
   }
 }
 
-// N3096 §§6.5.2.2–3, 6.7.2.1, 6.9.1. The union tag survives a
-// width edit. Its member extraction changes even at unchanged size.
-void union_value_edits(const ast::Target& target, ast::Compatibility mode) {
+void union_value_edits(const ast::Target& target, ast::Compatibility mode, bool nested) {
   pl::Session warm;
-  const auto root = "#include \"bits.h\"\nunion Bits echo(union Bits v) { return v; }\n"
-                    "int read_code(union Bits v) { return v.code; }\n";
+  const auto root = nested
+      ? "#include \"bits.h\"\nstruct Envelope echo(struct Envelope v) { return v; }\n"
+      : "#include \"bits.h\"\nunion Bits echo(union Bits v) { return v; }\n"
+        "int read_code(union Bits v) { return v.code; }\n";
   const auto path = pp::path_id("/c23-named-int-bit-fields/bits.h");
   bit_field_source(warm, root, target, mode);
   const auto edit = [&](std::string text, bool valid) {
@@ -6185,6 +6185,21 @@ void union_value_edits(const ast::Target& target, ast::Compatibility mode) {
     check(object == cold.get<pl::Tu>({tu}).object, "cold and resident union transport agree");
     return object;
   };
+  if (nested) {
+    // N3096 §§6.5.2.2, 6.7.2.1. Changing an arm crosses the ABI's
+    // register limit without changing the enclosing nominal types.
+    const auto layout = [](int lanes) {
+      return std::format("struct Row {{ int lane[{}]; }}; union Data {{ int n; struct Row row; }};"
+                         " struct Envelope {{ union Data data; }};\n", lanes);
+    };
+    const auto before = edit(layout(2), true);
+    check(edit(layout(6), true) != before, "a 24-byte nested result needs indirect transport");
+    edit(layout(9), false);
+    check(edit(layout(2), true) == before, "restoring the small arm restores register transport");
+    return;
+  }
+  // N3096 §§6.5.2.2–3, 6.7.2.1, 6.9.1. The union tag survives a
+  // width edit. Its member extraction changes even at unchanged size.
   const auto first = "union Bits { int x; unsigned int code:5; };\n";
   const auto before = edit(first, true);
   check(edit("union Bits { int x; unsigned int code:13; };\n", true) != before,
@@ -11895,7 +11910,7 @@ int main() {
       static_bit_field_edits(*target, mode);
       bit_field_list_edits(*target, mode);
       bool_bit_field_edits(*target, mode);
-      union_value_edits(*target, mode);
+      for (bool nested : {false, true}) union_value_edits(*target, mode, nested);
       published_record_reads(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);
