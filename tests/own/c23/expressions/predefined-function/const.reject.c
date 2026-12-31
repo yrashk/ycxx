@@ -3,6 +3,6 @@ int verify(int i) {
     __func__[0] = 'V';
     return i;
 }
-//! error[ycxx]@3:5
+//! error[ycxx]@3:13
 //! error[gcc]@3:17
 //! error[clang]@3:17
