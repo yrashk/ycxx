@@ -110,6 +110,9 @@ enum class IntExpressionProblem {
   unsupported_sizeof_operand,
   invalid_sizeof_type,
   incomplete_sizeof_type,
+  invalid_offset_type,
+  invalid_offset_member,
+  expected_direct_offset,
   invalid_pointer_equality_operand,
   invalid_pointer_order,
   invalid_boolean_pointer_compound,
@@ -224,6 +227,8 @@ struct LookupStructMember {
   std::function_ref<const StructureCopyLimits*(ast::QualType)> complete;
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
   std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType)> placement;
+  std::function_ref<std::expected<ast::u64, IntExpressionProblem>(
+      ast::u32, std::optional<ast::QualType>, ast::u32)> offset;
 };
 
 // A visible int enumerator is a value, with a separate source binding.

@@ -1085,6 +1085,9 @@ private:
             case E::unsupported_link_value_type:
             case E::unsupported_context_member_type:
             case E::context_discards_qualifiers:
+            case E::invalid_offset_type:
+            case E::invalid_offset_member:
+            case E::expected_direct_offset:
             case E::incomplete_sizeof_type:
             case E::unsupported_sizeof_operand:
             case E::incomplete_subscript_element:
@@ -1366,8 +1369,38 @@ private:
     return Expression(std::in_place, node, type);
   }
 
+  // N3096 §§6.6, 7.21. A direct designator names a subobject,
+  // without evaluating an address expression or calling a function.
+  Expression member_offset() {
+    using enum IntExpressionProblem;
+    const auto begin = pos_;
+    pos_ += 2;
+    const auto type = pos_;
+    const bool tagged = kind() == Tk::kw_struct || kind() == Tk::kw_union;
+    if (tagged) ++pos_;
+    if (kind() != Tk::identifier || !calls_ || !calls_->lookup_member) return failure(invalid_offset_type);
+    std::optional<ast::QualType> alias;
+    if (!tagged) {
+      if (calls_->lookup_typedef) alias = (*calls_->lookup_typedef)(pos_);
+      if (!alias) return failure(invalid_offset_type);
+    }
+    ++pos_;
+    if (kind() != Tk::comma) return failure(expected_direct_offset);
+    ++pos_;
+    if (kind() != Tk::identifier) return failure(expected_direct_offset);
+    const auto member = pos_++;
+    if (kind() != Tk::r_paren) return failure(expected_direct_offset);
+    ++pos_;
+    const auto offset = calls_->lookup_member->offset(type, alias, member);
+    if (!offset) return failure_at(offset.error() == invalid_offset_type ? type + tagged : member, offset.error());
+    return integer_literal(target_.size_type, *offset, pos_ - begin);
+  }
+
   Expression primary(u32& depth, PrimaryUse use = PrimaryUse::ordinary) {
     using enum IntExpressionProblem;
+    if (kind() == Tk::identifier && pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren &&
+        region_.name(region_.tokens[pos_]) == lex::builtin_offsetof_name)
+      return member_offset();
     if (const auto name = call_designator(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
       return call(depth, *name);
     switch (kind()) {

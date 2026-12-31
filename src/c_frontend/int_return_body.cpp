@@ -428,6 +428,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // on a local. No runtime resolver is supplied for evaluated reads.
     // N3096 §§6.2.1, 6.6, 6.7.10. The same ordinary bindings hide
     // enumerators in a block constant expression as in a runtime read.
+    scope.lookup_member = lookup_member;
     scope.hidden.emplace(hidden);
     if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);
     scope.locals = locals;
@@ -1241,7 +1242,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return failure(unsupported_local_declarator, pos);
       if (!alias && is_static && kind(pos + 1) == l_brace && local_types) {
         auto cursor = begin + pos;
-        const auto found = local_types->define(cursor);
+        const auto found = local_types->define(cursor, visible_typedef);
         if (!found) return failure(unsupported_local_declarator, pos);
         record_binding = *found;
         pos = cursor - begin;

@@ -179,6 +179,8 @@ std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
 bool invalid_constant_operand(IntExpressionProblem problem) {
   using enum IntExpressionProblem;
   switch (problem) {
+    case invalid_offset_type:
+    case invalid_offset_member:
     case expected_generic_open_paren:
     case expected_generic_comma:
     case invalid_generic_type:
@@ -462,7 +464,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!object) return std::nullopt;
     return ast::DeclRef{{in.canonical(object->type), ast::ValueCategory::lvalue, 0}, object->entity};
   };
-  const IntCallContext file_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
+  IntCallContext file_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
                                    .compatibility = compatibility, .warn = warn};
   // N3096 §§6.2.1/7, 6.5.3.4, 6.6, 6.7.10/12. Scalars and array
   // elements see the completed declarator, including its type in sizeof.
@@ -645,7 +647,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   enum class ArraySite { object, alias, member };
   const auto fixed_array = [&](ast::QualType element, u32& next, ArraySite site, bool rows = false, u32 rank = 0,
-                               ast::Placed* field = nullptr)
+                               ast::Placed* field = nullptr, std::optional<LookupTypedef> block = std::nullopt)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
     // binding. Check the original signed value before forming the
@@ -680,6 +682,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §§6.6/7–8, 6.7.2.1/11, 6.7.6.2/1–4. A visible
       // enumerator supplies a constant, even when a field shares its name.
       auto scope = file_scope;
+      if (block) scope.lookup_typedef = block;
       if (member) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
       auto bound = evaluate_scalar(std::nullopt, start, next, scope);
       if (!bound) {
@@ -717,6 +720,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     bool union_;
     StructureCopyLimits copy_limits;
     std::unordered_map<ast::NameId, u32> ordinals;
+    std::vector<ast::u64> offsets;
   };
   struct FileTag {
     ast::EntityId entity;
@@ -842,7 +846,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
-                                     const auto& function_type, bool block = false)
+                                     const auto& function_type, std::optional<LookupTypedef> block = std::nullopt)
       -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
@@ -1100,7 +1104,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // members. Check both bounds in source order and construct
           // the inner row first, just as for a file-scope array.
           const bool rows = !is_union && in.types.is<ast::TBuiltin>(in.canonical(field_type));
-          const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field);
+          const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field, block);
           if (!array) return std::unexpected(array.error());
           field_type = *array;
           if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
@@ -1204,7 +1208,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
                        std::move(children)});
     completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union,
-                                              limits, std::move(names)});
+                                              limits, std::move(names), std::move(layout.offsets)});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
@@ -1309,7 +1313,32 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (definition->union_) return std::unexpected(IntExpressionProblem::unsupported_sizeof_operand);
     return definition->placement;
   };
-  const LookupStructMember members{complete_struct, lookup_member, record_placement};
+  // N3096 §§6.2.3, 6.7.2.1, 7.21. Use the same target layout
+  // as field accesses, including padding and union overlap.
+  const auto member_offset = [&](u32 type, std::optional<ast::QualType> alias, u32 member)
+      -> std::expected<ast::u64, IntExpressionProblem> {
+    using enum IntExpressionProblem;
+    const auto name = alias ? type : type + 1;
+    std::optional<u32> declaration;
+    if (!alias) {
+      const auto tag = file_tags.find(name_at(name));
+      if (tag == file_tags.end() || tag->second.key != kind(type)) return std::unexpected(invalid_offset_type);
+      alias = types.class_type(tag->second.entity);
+      declaration = tag->second.first;
+    } else if (const auto it = typedefs.find(name_at(name)); it != typedefs.end() && it->second.type == *alias) {
+      declaration = it->second.at.offset;
+    }
+    const auto record = in.canonical(*alias);
+    const auto* definition = visible_record(record, true);
+    if (!definition) return std::unexpected(invalid_offset_type);
+    const auto field = lookup_member(record, name_at(member), true);
+    if (!field || field->field.bit_width) return std::unexpected(invalid_offset_member);
+    if (declaration) result.offset_designators.emplace_back(name, *declaration);
+    result.offset_designators.emplace_back(member, field->declaration_token);
+    return definition->offsets[field->ordinal];
+  };
+  const LookupStructMember members{complete_struct, lookup_member, record_placement, member_offset};
+  file_scope.lookup_member = members;
   // Only these targets have a distinct ABI record. On Darwin the
   // character pointer must not admit unrelated pointer typedefs.
   const auto prototype_va_list =
@@ -1845,10 +1874,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto scope = ast::mix(ast::mix(ast::seed("ycxx.c23.block_record"), owner), in.names.fp(name));
       u32 definitions = 0;
       std::optional<TranslationUnitError> record_error;
-      const auto define = [&](u32& cursor) -> std::optional<LocalStructBinding> {
+      const auto define = [&](u32& cursor, LookupTypedef visible) -> std::optional<LocalStructBinding> {
         const auto keyword = cursor;
         if (const auto parsed = record_definition(cursor, keyword, result.records, ast::mix(scope, definitions++),
-                                                  bind_function_type, true); !parsed) {
+                                                  bind_function_type, visible); !parsed) {
           record_error = parsed.error();
           return std::nullopt;
         }
@@ -2321,7 +2350,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (kind(pos) == kw_static_assert) {
       auto scope = file_scope;
-      scope.lookup_member = members;
       scope.lookup_enumerator = LookupIntEnumerator{assertion_enumerator};
       const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
                                                       scope);
@@ -3301,6 +3329,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "C record pointer first assignment requires a compatible pointer call";
     if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
       return "C pointer assignment requires a compatible pointer or null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_offset_type) return "C offsetof requires a complete record type";
+    if (*problem == IntExpressionProblem::invalid_offset_member) return "expected an addressable C record member";
+    if (*problem == IntExpressionProblem::expected_direct_offset) return "expected a direct member designator in C offsetof";
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
     if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)

@@ -13772,6 +13772,122 @@ void cast_allocator_returns() {
   reject(first + "struct State *f(int S) { return (S *)allocate(4UL); }", "(S *");
 }
 
+// #4541. N3096 §§6.6, 6.7.2.1 and 7.21. Verify both the
+// written extent of a folded layout query and its target-sized value.
+void layout_constant_edits(const std::string& root, const std::string& first, const std::string& moved,
+                           const std::string& broken, std::string_view error,
+                           std::initializer_list<std::pair<unsigned, unsigned>> values) {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, bool edited) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != values.size()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto size_type = ast::builtin(in, target.size_type);
+    auto pos = root.find("return ");
+    unsigned i = 0;
+    for (const auto& [before, after] : values) {
+      const auto& fn = unit.functions[i++];
+      if (pos == std::string::npos || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto expr = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::Literal>(expr.id)) return false;
+      const auto literal = tree.get<ast::Literal>(expr.id);
+      const auto expected = ast::int_value(in, target, size_type, edited ? after : before);
+      const auto offset = fn.body_offset + body.front().at + expr.at;
+      if (literal.info.type != size_type || literal.value != expected ||
+          s.byte_offset(tu, {fn.item, offset}) != pos + 7 ||
+          s.byte_offset(tu, {fn.item, offset + tree.width(expr.id) - 1}) != root.find(';', pos) - 1) return false;
+      pos = root.find("return ", pos + 1);
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::load) || count(ir::Op::ptr_add) || count(ir::Op::ptr_member) || count(ir::Op::call) ||
+          count(ir::Op::store) > std::ssize(in.seqs.elements(fn.body.locals))) return false;
+      const auto ret = std::ranges::find(g.nodes, ir::Op::ret, &ir::Node::op);
+      if (ret == g.nodes.end()) return false;
+      const auto value = g.value(g.operands_of(ir::NodeId(ret - g.nodes.begin())).back());
+      const auto constant = ir::NodeId(value.def);
+      if (value.param || value.type != ir::Ty::of(size_type) || g.node(constant).op != ir::Op::const_ ||
+          g.imms_of(constant).front() != std::to_underlying(expected)) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      pl::Session warm;
+      const auto verify = [&](const std::string& layout) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(field_header), layout);
+          s->set_source(tu, field_file, root, "layout.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (layout == broken)
+            check(front.has_errors() && !s->get<pl::Tu>({tu}).object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find(error), root);
+          else check(s->get<pl::Tu>({tu}).object && inspect(*s, *target, layout == moved), layout);
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, layout);
+        return warm.get<pl::Tu>({tu}).object;
+      };
+      const auto before = verify(first);
+      const auto after = verify(moved);
+      check(before && after && before != after, "changed layout is reflected in emitted constants");
+      verify(broken);
+      const auto repaired = verify(first);
+      check(before && repaired == before, "repair restores the original layout queries");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(field_header), first);
+      cpp.set_source(tu, "/field-edits/use.cpp", root, "layout.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), root);
+    }
+  }
+}
+
+void direct_record_offsets() {
+  const std::string types = "union Value { long word; char bytes[9]; }; typedef union Value Variant;\n";
+  const std::string fields = "unsigned long value; int tail; };\ntypedef struct Entry Item;\n";
+  const auto first = types + "#define EXPECT 16\nstruct Entry { char prefix[1]; " + fields;
+  const auto moved = types + "#define EXPECT 32\nstruct Entry { char prefix[17]; " + fields;
+  auto missing = first;
+  missing.replace(missing.find("tail"), 4, "last");
+  const auto root = std::string(field_include) +
+      "enum { End = __builtin_offsetof(Item, tail) };\n"
+      "static_assert(End == EXPECT);\n"
+      "static_assert(__builtin_offsetof(union Value, word) == 0);\n"
+      "unsigned long payload(void) { return __builtin_offsetof(struct Entry, value); }\n"
+      "unsigned long end_offset(void) { return __builtin_offsetof(Item, tail); }\n"
+      "unsigned long overlay(void) { return __builtin_offsetof(Variant, bytes); }\n";
+  layout_constant_edits(root, first, moved, missing, "tail", {{8, 24}, {16, 32}, {0, 0}});
+  pl::Session s;
+  source(s, field_file, first + root.substr(std::string_view(field_include).size()));
+  const auto text = first + root.substr(std::string_view(field_include).size());
+  for (auto name : {"Item", "tail"}) {
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file),
+        static_cast<ycxx::ast::u32>(text.rfind(name))});
+    check(site && site->path == field_file && site->offset == text.find(name), name);
+  }
+  const auto reject = [&](const std::string& code, std::string_view token) {
+    source(s, field_file, code);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == code.rfind(token), code);
+  };
+  reject("typedef struct T { int x; int y; } Item; int f(int Item) { "
+         "static struct { int a[__builtin_offsetof(Item, y)]; } r = {}; return 0; }", "Item");
+  reject("struct Opaque; enum { Bad = __builtin_offsetof(struct Opaque, key) };", "Opaque");
+  reject("struct Bits { unsigned int key : 3; }; static_assert(__builtin_offsetof(struct Bits, key) == 0);", "key");
+  reject(first + "unsigned long f(void) { return __builtin_offsetof(Item, absent); }", "absent");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -22194,6 +22310,7 @@ int main(int argc, char** argv) {
     assigned_buffer_null_tests();
     fallthrough_enum_conditions();
     cast_allocator_returns();
+    direct_record_offsets();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

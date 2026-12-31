@@ -134,7 +134,10 @@ private:
       return failure(PrototypeProblem::expected_static_array_bound, token());
     const auto bound_token = token();
     std::optional<u32> bound;
-    if (kind() == Tk::identifier) {
+    // A function-like builtin can start an integer constant expression.
+    // Keep the whole bound for evaluation in the current prototype scope.
+    const bool invocation = resolve_rows_ && pos_ + 1 < tokens_.size() && tokens_[pos_ + 1].kind == Tk::l_paren;
+    if (kind() == Tk::identifier && !invocation) {
       // Only completed earlier declarators introduce names at this point
       // (N3096 and N3220 §6.2.1/4,7).
       const auto prior = names_.find(tokens_[pos_].payload);

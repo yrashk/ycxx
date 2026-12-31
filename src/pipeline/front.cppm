@@ -156,6 +156,7 @@ struct SemaResult {
   std::vector<std::pair<std::uint32_t, std::uint32_t>> body_enumerators;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> member_record_types;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> enum_tag_uses;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> offset_designators;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> local_struct_tags;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
   std::vector<PolicySite> policy_aliases;
@@ -4426,6 +4427,8 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     place_reference(site, "C body enumerator");
   for (const auto& site : sema.member_record_types)
     place_reference(site, "C member record type");
+  for (const auto& site : sema.offset_designators)
+    place_reference(site, "C offsetof designator");
   for (const auto& site : sema.enum_tag_uses)
     place_reference(site, "C enum tag");
   for (const auto& site : sema.local_struct_tags)

@@ -236,6 +236,8 @@ void file_scope_enum_casts(const ast::Target& target) {
     std::string_view anchor;
   };
   constexpr std::array rejected{
+      Rejected{"struct S { int a; }; enum { A = __builtin_offsetof(struct S, missing) };",
+               invalid_enumerator_value, "missing"},
       Rejected{"enum { A = (unsigned int) };", invalid_enumerator_value, "}"},
       Rejected{"enum { A = Self + 1 };", invalid_enumerator_value, "Self"},
       Rejected{"enum { A = Later, Later = 2 };", invalid_enumerator_value, "Later"},
@@ -16819,6 +16821,11 @@ int main() {
   reject.operator()<c23::PrototypeError>("int before(int count); int after(int values[count]);", "count", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter && error.token == 13;
   });
+  reject.operator()<c23::PrototypeError>(
+      "typedef struct Row { int x; int y; } Item; void f(int Item, int a[__builtin_offsetof(Item, y)]);",
+      "__builtin_offsetof", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_array_bound;
+      });
   reject.operator()<c23::PrototypeError>("int q(int n, int values[n + 1]);", "+", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_array_bound;
   });

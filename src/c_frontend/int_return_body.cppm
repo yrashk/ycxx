@@ -125,7 +125,7 @@ struct LookupLocalTypes {
   std::function_ref<std::optional<LocalStructBinding>(ast::QualType)> nested;
   std::function_ref<std::optional<ast::QualType>(ast::u32)> enum_tag;
   // Consume one tagless definition and leave the declarator to the block.
-  std::function_ref<std::optional<LocalStructBinding>(ast::u32&)> define;
+  std::function_ref<std::optional<LocalStructBinding>(ast::u32&, LookupTypedef)> define;
 };
 
 struct IntReturnBodyError {
