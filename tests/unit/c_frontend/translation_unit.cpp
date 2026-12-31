@@ -16221,10 +16221,11 @@ int main() {
         const auto* problem = std::get_if<c23::IntReturnBodyProblem>(&error.problem);
         return problem && *problem == c23::IntReturnBodyProblem::unsupported_record_pointer_return_operand;
       });
-  // #3662. Only a single pointer to an already visible named struct alias.
-  reject.operator()<c23::FunctionDeclarationError, true>(
-      "typedef struct Tag T; T *give(void) { return nullptr; }", "give", {}, [](auto error) {
-        return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
+  // #4559. Named structure results also check their return operands.
+  reject.operator()<c23::IntReturnBodyError, true>(
+      "typedef struct Tag T; T *give(void) { return 1; }", "1", {}, [](auto error) {
+        const auto* problem = std::get_if<c23::IntReturnBodyProblem>(&error.problem);
+        return problem && *problem == c23::IntReturnBodyProblem::unsupported_record_pointer_return_operand;
       });
   // #3818 permits opaque typedef results in declarations. Calls and incomplete definitions remain unsupported.
   reject.operator()<c23::FunctionDeclarationError, true>(
@@ -16279,9 +16280,10 @@ int main() {
       "struct A; struct A *handle;", "handle", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_record_use;
       });
-  reject.operator()<c23::FunctionDeclarationError, true>(
-      "struct A; struct A *lookup(void) { return nullptr; }", "lookup", {}, [](auto error) {
-        return error.problem == c23::FunctionDeclarationProblem::unsupported_type;
+  reject.operator()<c23::IntReturnBodyError, true>(
+      "struct A; struct A *lookup(void) { return 1; }", "1", {}, [](auto error) {
+        const auto* problem = std::get_if<c23::IntReturnBodyProblem>(&error.problem);
+        return problem && *problem == c23::IntReturnBodyProblem::unsupported_record_pointer_return_operand;
       });
   for (const std::string_view text : {
            "struct A; struct B; struct A lookup(void); struct B lookup(void);",

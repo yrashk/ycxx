@@ -9371,6 +9371,171 @@ void record_null_guards() {
   }
 }
 
+// #4559. N3096 §§6.2.7, 6.5.16.1, 6.7.2.3, 6.7.6.3, 6.8.6.4 and 6.9.1.
+// The result type does not require a complete definition of the referent.
+void named_pointer_results() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto header = "/named-result/types.h";
+  constexpr auto file = "/named-result/provider.c";
+  const std::string declarations =
+      "typedef struct Node Alias;\n"
+      "struct Node *pick(Alias *);\n"
+      "const Alias *borrow(const struct Node *);\n"
+      "struct Node *load(Alias **);\n"
+      "const struct Node *read_link(const Alias *const *);\n";
+  const auto opaque = "struct Node;\n" + declarations;
+  const auto complete = "\nstruct Node { int key; };\n" + declarations;
+  auto conflict = complete;
+  conflict.insert(conflict.find("struct Node *pick"), "const ");
+  const std::string root = "#include \"types.h\"\n"
+      "Alias *pick(struct Node *arg) { return arg; }\n"
+      "const struct Node *borrow(const Alias *src) { return src; }\n"
+      "Alias *load(Alias **link) { struct Node *local = *link; return local; }\n"
+      "const Alias *read_link(const struct Node *const *link) { const Alias *view = *link; return view; }\n";
+  const auto inspect = [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    constexpr std::array names{"pick", "borrow", "load", "read_link"};
+    constexpr std::array operands{"arg;", "src;", "local;", "view;"};
+    if (unit.front_failed || unit.functions.size() != names.size()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    std::optional<ast::QualType> record;
+    for (unsigned i = 0; i < names.size(); ++i) {
+      const bool indirect = i >= 2;
+      const bool qualified = i % 2 != 0;
+      const auto& fn = unit.functions[i];
+      const auto entity = std::ranges::find(unit.entities, std::string_view(names[i]), &pl::Entity::name);
+      if (entity == unit.entities.end() || entity->id != fn.entity ||
+          !in.types.is<ast::TFunction>(in.canonical(entity->type))) return false;
+      const auto signature = in.types.get<ast::TFunction>(in.canonical(entity->type));
+      const auto params = in.seqs.elements(signature.params);
+      const auto pointer = in.canonical(signature.ret);
+      if (params.size() != 1 || signature.linkage != ast::LangLinkage::c || !ast::is_pointer(in, pointer)) return false;
+      const auto pointee = in.canonical(ast::pointee_of(in, pointer));
+      if (!in.types.is<ast::TClass>(pointee) ||
+          ast::cv_of(pointee) != (qualified ? ast::Cv::const_ : ast::Cv::none)) return false;
+      if (!record) record = ast::without_cv(pointee);
+      if (ast::without_cv(pointee) != *record) return false;
+      const auto slot = qualified ? in.qualified(pointer, ast::Cv::const_) : pointer;
+      const auto formal = indirect ? ast::pointer_to(in, slot) : pointer;
+      const auto locals = in.seqs.elements(fn.body.locals);
+      if (in.canonical(params.front()) != formal || locals.size() != (indirect ? 2u : 1u) ||
+          in.canonical(locals.front().type) != formal || in.canonical(locals.back().type) != pointer ||
+          !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.empty() || !tree.is<ast::Return>(stmts.back().id)) return false;
+      const auto value = tree.get<ast::Return>(stmts.back().id).value;
+      if (!tree.is<ast::ImplicitConversion>(value.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(value.id);
+      const auto at = fn.body_offset + stmts.back().at + value.at + read.operand.at;
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+          !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != (indirect ? 1u : 0u) ||
+          s.byte_offset(tu, {fn.item, at}) != root.find(operands[i])) return false;
+      if (indirect) {
+        if (!tree.is<ast::LocalVar>(locals[1].decl)) return false;
+        const auto init = tree.get<ast::LocalVar>(locals[1].decl).init;
+        if (!tree.is<ast::ImplicitConversion>(init.id)) return false;
+        const auto load = tree.get<ast::ImplicitConversion>(init.id);
+        if (load.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(load.info.type) != pointer ||
+            !tree.is<ast::Unary>(load.operand.id)) return false;
+        const auto deref = tree.get<ast::Unary>(load.operand.id);
+        if (deref.op != ast::UnaryOp::deref || in.canonical(deref.info.type) != slot ||
+            deref.info.category != ast::ValueCategory::lvalue) return false;
+      }
+      const auto name = i == 1 ? "Node" : "Alias";
+      const auto use = root.rfind(name, root.find(names[i]));
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+      if (!site || site->path != header || site->offset != layout.find(name)) return false;
+
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::copy) || count(ir::Op::ptr_member) || count(ir::Op::load) != (indirect ? 3 : 1))
+        return false;
+      const auto entry = ir::BlockId{0};
+      const auto ret = g.terminator(entry);
+      if (g.node(ret).op != ir::Op::ret || g.params_of(entry).size() != 2) return false;
+      const auto result = g.operands_of(ret).back();
+      if (g.value(result).type != ir::Ty::of(pointer) || g.value(result).param) return false;
+      const auto returned = ir::NodeId(g.value(result).def);
+      if (g.node(returned).op != ir::Op::load) return false;
+      const auto address = g.operands_of(returned)[1];
+      unsigned writes = 0;
+      for (auto node : g.nodes_of(entry)) {
+        if (g.node(node).op != ir::Op::store || g.operands_of(node)[1] != address) continue;
+        ++writes;
+        const auto source = g.operands_of(node).back();
+        if (!indirect) {
+          if (source != g.params_of(entry).back()) return false;
+        } else {
+          if (g.value(source).param || g.value(source).type != ir::Ty::of(pointer)) return false;
+          const auto load = ir::NodeId(g.value(source).def);
+          if (g.node(load).op != ir::Op::load || g.value(g.operands_of(load)[1]).type != ir::Ty::of(formal))
+            return false;
+        }
+      }
+      if (writes != 1) return false;
+    }
+    return true;
+  };
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& layout) {
+        pl::Session cold;
+        for (pl::Session* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, root, "provider.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (layout == conflict) {
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("pick") &&
+                  front.messages.front().text == "incompatible declarations of C function" &&
+                  front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+                  front.messages.front().notes.front().source->file == header &&
+                  front.messages.front().notes.front().source->first.line == 4,
+                  "conflicting pointee qualification identifies the definition and previous prototype");
+          } else {
+            check(!front.has_errors() && object(*s) && inspect(*s, layout), layout);
+          }
+        }
+        check(object(warm) == object(cold), "named pointer definitions agree after completion, conflict and repair");
+      };
+      verify(opaque);
+      const auto before = object(warm);
+      verify(complete);
+      check(before && before == object(warm), "completing a pointer referent does not change pointer-only code");
+      verify(conflict);
+      verify(opaque);
+      check(before && before == object(warm), "repair restores the opaque pointer results");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), opaque);
+      cpp.set_source(tu, "/named-result/provider.cpp", root, "provider.o", {}, config);
+      check(object(cpp).has_value(), "C++ forwards the same pointers without requiring complete records");
+    }
+  }
+  pl::Session s;
+  const std::string tags = "struct Node { int key; }; typedef struct Node Alias; struct Other { int key; }; ";
+  for (const auto body : {"Alias *f(struct Other *p) { return p; }",
+                          "struct Node *f(const Alias *p) { return p; }",
+                          "Alias *f(const Alias *src) { const struct Node *p = src; return p; }"}) {
+    const auto text = tags + body;
+    source(s, file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !object(s) && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind("p;") &&
+          front.messages.front().text == "incompatible pointer type in C record pointer return", text);
+  }
+}
+
 // #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
 // to the current pointer slots, direct result references and return path.
 void tagless_pointer_results() {
@@ -17874,6 +18039,7 @@ int main(int argc, char** argv) {
     nested_record_links();
     object_pointer_member_negation();
     callback_member_null_comparisons();
+    named_pointer_results();
     tagless_pointer_results();
     record_result_locals();
     null_pointer_member_stores();

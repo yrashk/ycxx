@@ -1679,7 +1679,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (record_pointer(in, return_type)) {
         const auto written = in.canonical(return_type);
         const auto leaf = in.canonical(ast::pointee_of(in, written));
-        if (!return_record_typedef || named_record_kind(leaf) || !struct_referent(leaf, true) ||
+        // N3096 §§6.7.6.1, 6.9.1. The result is a pointer object.
+        // Its structure may be incomplete and a typedef need not intervene.
+        if (!struct_referent(leaf, true) ||
             ast::cv_of(written) != ast::Cv::none || !sema::Sema::cv_within(ast::cv_of(leaf), ast::Cv::const_))
           return failure(name_token, FunctionDeclarationError{FunctionDeclarationProblem::unsupported_type,
                          {prototype->function_type, {source_item, name_token}}, {}});
