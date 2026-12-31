@@ -738,7 +738,17 @@ private:
   std::optional<IntExpression> callback_slot(ast::NameId name) {
     if (!calls_ || !calls_->find_slot) return std::nullopt;
     const auto slot = (*calls_->find_slot)(name);
-    if (!slot || *slot >= calls_->locals.size()) return std::nullopt;
+    if (!slot) {
+      // N3096 §§6.2.1, 6.3.2.1, 6.5.2.2. Lookup respects block
+      // hiding. Keep the linked object as an lvalue
+      // so the ordinary indirect call reads its current target once.
+      if (!calls_->lookup_object) return std::nullopt;
+      const auto object = (*calls_->lookup_object)(name);
+      if (!object || !callback_pointer(object->info.type) || sema::Types::is_volatile(object->info.type))
+        return std::nullopt;
+      return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};
+    }
+    if (*slot >= calls_->locals.size()) return std::nullopt;
     const auto& local = calls_->locals[*slot];
     // Scope starts before initialization. A pending slot hides an outer
     // function but cannot supply a pointer value for its own initializer.
