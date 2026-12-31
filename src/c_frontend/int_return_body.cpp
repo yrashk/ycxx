@@ -1509,6 +1509,37 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const u32 first = vars.empty() ? at : pos;
       auto type = in.canonical(**resolved);
       const auto declarator = pos;
+      const auto group = grouped_function_pointer(tokens, pos);
+      if (group) {
+        // N3096 §§6.2.1/7, 6.7.6.1, 6.7.6.3. Parse the complete
+        // signature before binding the local name. The grouped star
+        // qualifies the slot, independently of the function result.
+        if (tagged || storage != eof || scope.switch_entry || !group->name)
+          return failure(unsupported_local_declarator, declarator);
+        if (group->restricted) return failure(unsupported_local_declarator, *group->restricted);
+        const auto compatibility = statics ? statics->compatibility : ast::Compatibility::spec;
+        const auto signature = parse_direct_prototype(in, type, compatibility, tokens.subspan(group->prototype_open),
+                                                      begin + group->prototype_open,
+                                                      LookupPrototypeTypedef{visible_typedef});
+        if (!signature) {
+          return std::unexpected(std::visit([](const auto& error) {
+            IntReturnBodyError result{error.token, unsupported_local_declarator};
+            if constexpr (requires { error.prior_token; }) result.prior_token = error.prior_token;
+            return result;
+          }, signature.error()));
+        }
+        // N3096 §§6.7.6.2–3. Adjustment must not discard an
+        // unchecked bound. Block prototypes do not yet provide the
+        // file-scope row resolver with a prototype-local environment.
+        for (const auto& parameter : signature->parameters)
+          if (parameter.array && parameter.array->bound_token != parameter.array->close)
+            return failure(unsupported_local_declarator, parameter.array->bound_token - begin);
+        if (!supported_callback_declaration(in, signature->function_type))
+          return failure(unsupported_local_declarator, group->prototype_open);
+        pos = signature->next_token - begin;
+        if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
+        type = ast::pointer_to(in, signature->function_type, group->qualifiers);
+      }
       const auto base = type;
       // N3096 §§6.7.2.2, 6.7.8, 6.7.10. The typedef identifies the
       // enum, not its compatible integer. Keep it on the automatic slot
@@ -1516,17 +1547,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Without an initializer, ordinary automatic storage below records
       // an indeterminate value until the program assigns the object.
       const bool enumeration = in.types.is<ast::TEnum>(base);
-      // N3096 §§6.2.4, 6.7.8, 6.7.10. Keep the typedef's signature
-      // and the slot's qualification through automatic initialization.
+      // N3096 §§6.2.4, 6.7.8, 6.7.10. Keep the signature and the slot's
+      // qualification through automatic initialization.
       const bool callback = callback_object(base);
       if (callback && (storage != eof || scope.switch_entry || sema::Types::is_volatile(base) ||
-                       kind(pos) != identifier || (kind(pos + 1) != equal && kind(pos + 1) != l_square)))
+                       (!group && (kind(pos) != identifier || (kind(pos + 1) != equal && kind(pos + 1) != l_square)))))
         return failure(unsupported_local_declarator, pos);
       if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !lookup_enum_integer ||
                           !(*lookup_enum_integer)(ast::without_cv(base)) || kind(pos) != identifier ||
                           (kind(pos + 1) != equal && kind(pos + 1) != semi && kind(pos + 1) != comma)))
         return failure(unsupported_local_declarator, pos);
-      if (!pointer_declarator(in, type, tokens, pos, RowPointers::bind, tagged ? 1u : max_pointer_depth))
+      if (!group && !pointer_declarator(in, type, tokens, pos, RowPointers::bind, tagged ? 1u : max_pointer_depth))
         return failure(unsupported_local_declarator, pos);
       if (tagged && kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7, 6.7.6. In struct S *p, a, *q only a needs a
@@ -1553,7 +1584,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           return failure(local_struct_storage_limit, pos);
       }
       const auto outer = type;
-      const auto site = object_name(in, type, tokens, pos);
+      const auto site = group ? group->name : object_name(in, type, tokens, pos);
       if (!site) return failure(unsupported_local_declarator, pos);
       if (type != outer && kind(pos + 1) == l_square) {
         // N3096 §§6.7.6.1–2. In (*p)[n] only the grouped stars
@@ -1670,7 +1701,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         }
         return error;
       }
-      ++pos;
+      if (!group) ++pos;
       if (tagged && !record_copy && !record_list && !record_array && kind(pos) != semi && kind(pos) != comma &&
           !(kind(pos) == equal && record_pointer(in, type)))
         return failure(unsupported_local_declarator, pos);
