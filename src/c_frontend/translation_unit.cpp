@@ -2819,14 +2819,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.2/4, 6.7, 6.9.2. A bare extern declaration
     // needs no layout. Its eventual initializer requires a complete
     // type at the definition, even when that definition says extern.
-    const auto record_object_name = [&](u32 token, bool single_tagged, ast::QualType type) {
+    const auto record_object_name = [&](u32 token, bool first_declarator, ast::QualType type) {
       if (kind(token) != identifier) return false;
       if (kind(token + 1) == equal) return true;
-      if (!single_tagged || kind(token + 1) != semi) return false;
+      if (!first_declarator || kind(token + 1) != semi) return false;
       if (storage == ast::Storage::extern_) return true;
       // N3096 §6.9.2. A complete, writable structure can use the
       // same compact tentative storage as other uninitialized objects.
-      return specifiers.qualifiers() == ast::Cv::none && visible_record(type);
+      return specifiers.qualifiers() == ast::Cv::none && ast::cv_of(in.canonical(type)) == ast::Cv::none &&
+             visible_record(type);
     };
     std::optional<PrototypeStructTagUse> return_struct_tag;
     const bool enum_tag = kind(pos) == kw_enum;
@@ -3102,8 +3103,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(return_enum_typedef->use_token, unsupported_qualified_enum_result,
                          ast::Loc{source_item, return_enum_typedef->declaration_token});
       }
-      const bool record_object = record_alias && record_kind == kw_struct &&
-                                 record_object_name(pos, tag_specifier && declarator == first, base_type);
+      // N3096 §6.7.8/3. A typedef preserves structure identity, even
+      // without a tag. Only definitions require the visible layout.
+      const bool record_object = record_alias && struct_referent(base_type, true) &&
+                                 record_object_name(pos, declarator == first, base_type);
+      if (record_object && declarator == first && return_record_typedef)
+        result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
       const bool record_result = direct && (return_record_typedef || return_struct_tag);
       if (record_alias && !record_object && !record_result) {
         const bool direct_pointer = kind(pos + 1) == identifier && kind(pos + 2) == l_paren;

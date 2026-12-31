@@ -11202,8 +11202,25 @@ void record_definitions() {
   check_limit("typedef struct { char x[1152921504606846976]; } Big;", unsupported_record_layout);
   check_limit("typedef struct { char x[2305843009213693952]; } Big;", object_array_bound_too_large);
 
-  // These valid declarations are outside the definition-only subset.
-  reject("typedef struct { int x; } Pair; Pair object;", "Pair", unsupported_record_use);
+  // N3096 §§6.7.8, 6.9.2. The tagless definition has a stable
+  // identity, also used for the tentative object and its extern.
+  {
+    constexpr std::string_view text = "typedef struct { int x; } Pair; Pair object; extern Pair object;";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 1 && unit->objects.size() == 1 &&
+          unit->objects.front().first_tentative && in.same_type(unit->objects.front().type, unit->records.front().type) &&
+          unit->record_type_uses.size() == 2 &&
+          input.region.site(unit->record_type_uses.front().first).offset == text.find("Pair object") &&
+          input.region.site(unit->record_type_uses.back().first).offset == text.rfind("Pair object") &&
+          input.region.site(unit->record_type_uses.front().second).offset == text.find("Pair") &&
+          unit->record_type_uses.front().second == unit->record_type_uses.back().second,
+          text);
+  }
   reject("typedef struct { int x; } Pair; Pair *object;", "Pair", unsupported_record_use);
   reject("typedef struct { int x; } Pair; Pair *(make)(void);", "Pair", unsupported_record_use);
   for (const std::string_view text : {"typedef union { int x; } Pair; int read(Pair *value);",
