@@ -2240,6 +2240,15 @@ private:
                         region_.tokens[begin].kind == Tk::star && kind() == Tk::identifier &&
                         at + 1 < end_ && region_.tokens[at + 1].kind == Tk::equal;
     if (output) record_operand_site_ = at;
+    // N3096 §§6.3.2.1, 6.3.2.2, 6.5.4. Discarding a pointer
+    // reads its slot, without requiring a complete referent. Leave
+    // readability and shadowing to ordinary operand lookup.
+    if (void_cast_before(at)) {
+      if (const auto name = direct_name(); name &&
+          (name->after == end_ || region_.tokens[name->after].kind == Tk::comma ||
+           region_.tokens[name->after].kind == Tk::r_paren))
+        record_operand_site_ = name->token;
+    }
     const bool addressing = at != begin && region_.tokens[at - 1].kind == Tk::amp;
     if (addressing && resolve_ && !constant_) {
       // N3096 §§6.3.2.1, 6.5.3.2. &((p->n)) designates the field,

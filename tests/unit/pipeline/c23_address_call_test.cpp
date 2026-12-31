@@ -9536,6 +9536,119 @@ void named_pointer_results() {
   }
 }
 
+// #4739. N3096 §§6.3.2.1–2, 6.5.4 and 6.8.3. A discarded pointer
+// expression does not need a complete definition of the pointee.
+void discarded_record_pointer_parameters() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/discard-pointer/use.c";
+  constexpr auto header = "/discard-pointer/node.h";
+  const std::string opaque = "typedef struct Node Node;\n";
+  const auto complete = opaque + "struct Node { int key; };\n";
+  const std::string root = "#include \"node.h\"\n"
+      "void ignore(struct Node *p) { (void)p; }\n"
+      "int inspect(const Node *p) { (void)p; { int p = 1; (void)p; } (void)p; return 0; }\n";
+  auto missing = root;
+  missing.replace(missing.rfind("p;"), 1, "absent");
+  const auto inspect = [&](pl::Session& s) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != i + 1 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto pointer = in.canonical(slots[0].type);
+      if (!ast::is_pointer(in, pointer) || !in.types.is<ast::TClass>(ast::pointee_of(in, pointer)) ||
+          ast::cv_of(ast::pointee_of(in, pointer)) != (i ? ast::Cv::const_ : ast::Cv::none)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || (i && body.size() != 4)) return false;
+      auto pos = root.find("(void)p", root.find(i ? "inspect" : "ignore"));
+      for (unsigned j = 0; j < (i ? 3u : 1u); ++j) {
+        auto stmt = body[j];
+        auto base = fn.body_offset + stmt.at;
+        const auto slot = j == 1 ? 1u : 0u;
+        if (slot) {
+          if (!tree.is<ast::Compound>(stmt.id)) return false;
+          const auto inner = tree.children(tree.get<ast::Compound>(stmt.id).stmts);
+          if (inner.size() != 2) return false;
+          stmt = inner.back();
+          base += stmt.at;
+        }
+        if (!tree.is<ast::ExprStmt>(stmt.id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmt.id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void ||
+            discard.info.type != ast::builtin(in, ast::Builtin::void_) ||
+            !tree.is<ast::ImplicitConversion>(discard.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(discard.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+            in.canonical(read.info.type) != in.canonical(slots[slot].type) ||
+            !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != slot ||
+            s.byte_offset(tu, {fn.item, base + expr.at}) != pos ||
+            s.byte_offset(tu, {fn.item, base + expr.at + discard.operand.at + read.operand.at}) != pos + 6)
+          return false;
+        pos = root.find("(void)p", pos + 1);
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      for (auto node : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(node).op;
+        if (op == ir::Op::copy || op == ir::Op::ptr_member || op == ir::Op::ptr_add) return false;
+        if (op == ir::Op::load) {
+          const auto address = graph.value(graph.operands_of(node)[1]);
+          if (address.param || graph.node(ir::NodeId(address.def)).op != ir::Op::alloc) return false;
+        }
+      }
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout) {
+        pl::Session cold;
+        for (pl::Session* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& object = s->get<pl::Tu>({tu}).object;
+          if (text == missing)
+            check(front.has_errors() && !object && !front.messages.empty() &&
+                  front.messages.front().offset == text.find("absent"), text);
+          else
+            check(!front.has_errors() && object && inspect(*s), text);
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, "discarded pointer edit agrees cold");
+      };
+      verify(root, opaque);
+      const auto before = warm.get<pl::Tu>({tu}).object;
+      verify(root, complete);
+      verify(missing, complete);
+      verify(root, opaque);
+      check(before && before == warm.get<pl::Tu>({tu}).object, "repair restores the discarded parameter reads");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), opaque);
+      cpp.set_source(tu, "/discard-pointer/use.cpp", root, "use.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ can discard an incomplete record pointer");
+    }
+  }
+  pl::Session s;
+  const auto bad = opaque + "void ignore(Node *p) { { Node *p; (void)p; } }";
+  source(s, file, bad);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == bad.rfind("p;"), "an indeterminate inner pointer hides the readable parameter");
+}
+
 // #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
 // to the current pointer slots, direct result references and return path.
 void tagless_pointer_results() {
@@ -18040,6 +18153,7 @@ int main(int argc, char** argv) {
     object_pointer_member_negation();
     callback_member_null_comparisons();
     named_pointer_results();
+    discarded_record_pointer_parameters();
     tagless_pointer_results();
     record_result_locals();
     null_pointer_member_stores();
