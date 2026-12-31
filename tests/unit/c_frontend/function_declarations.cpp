@@ -160,9 +160,14 @@ void record_value_parameters(ast::Interners& in, ast::Fp128 owner) {
   const auto make = in.names.intern("make_settings");
   const auto producer = ast::pointer_to(in, aggregate_result);
   const auto nested_producer = ast::function_type(in, int_type, std::array{producer}, c_linkage);
+  // #4842. N3096 §§6.2.7 and 6.7.6.3. A producer is valid in
+  // isolation but cannot replace the existing consumer signature.
   expect_problem(functions, {install, {nested_producer, at(49, 5)}},
-                 FunctionDeclarationProblem::unsupported_type, std::nullopt);
-  check(c23::supported_callback_declaration(in, canonical) && !c23::supported_callback_declaration(in, aggregate_result) &&
+                 FunctionDeclarationProblem::incompatible_type, prior);
+  check(defined && functions.lookup(install) == *defined &&
+        functions.declare({in.names.intern("install_producer"), {nested_producer, at(51, 5)}}).has_value(),
+        "an incompatible producer preserves the consumer and can be declared independently");
+  check(c23::supported_callback_declaration(in, canonical) && c23::supported_callback_declaration(in, aggregate_result) &&
         !c23::supported_scalar_prototype(in, canonical) &&
         c23::supported_scalar_prototype(in, pointer) &&
         functions.declare({make, {aggregate_result, at(50, 5)}}).has_value(),

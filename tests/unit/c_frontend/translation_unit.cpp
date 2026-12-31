@@ -2853,6 +2853,45 @@ void nested_pointer_objects() {
   }
 }
 
+// N3096 §§6.5.2.2/1, 6.7.6.3. A pointer declaration needs
+// only the tag. Check its completion at the call, in source order.
+void callback_structure_results() {
+  constexpr auto file = "/c23-unit/callback-result.c";
+  constexpr ast::ItemId item{1};
+  ast::Interners in;
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyze = [&](const pp::Region& region) {
+    return c23::analyze_translation_unit(in, ast::x86_64_linux, ast::Compatibility::spec,
+                                         ast::seed(file), item, region, &arena);
+  };
+  constexpr std::string_view text =
+      "struct R; typedef struct R (*Factory)(int); struct R { int x; }; "
+      "extern struct R object; extern struct R *pointer; "
+      "struct R invoke(Factory fn) { return fn(9); }";
+  const auto input = pp::preprocess(text, file);
+  const auto unit = analyze(input.region);
+  check(input.diags.empty() && unit && unit->standalone_aliases.size() == 1 &&
+        ast::is_pointer(in, unit->standalone_aliases.front().type) &&
+        unit->records.size() == 2 && std::ranges::all_of(unit->records, [&](const auto& record) {
+          return in.types.is<ast::TClass>(record.type);
+        }), "a factory typedef publishes a pointer alias and only class types reach record layout");
+  check(unit && unit->result_struct_tags.size() == 2 &&
+        input.region.site(unit->result_struct_tags.front().use_token).offset == text.find("R (*") &&
+        input.region.site(unit->result_struct_tags.front().declaration_token).offset == text.find('R'),
+        "the callback result references the original forward declaration");
+
+  constexpr std::string_view early =
+      "struct R; typedef struct R (*Factory)(int); struct S { int x; }; "
+      "struct S invoke(Factory fn) { return fn(9); } struct R { int x; };";
+  const auto bad = pp::preprocess(early, file);
+  const auto result = analyze(bad.region);
+  const auto* error = result ? nullptr : std::get_if<c23::IntReturnBodyError>(&result.error().failure);
+  check(bad.diags.empty() && error &&
+        has_return_problem(*error, c23::DirectIntCallProblem::unsupported_prototype) &&
+        bad.region.site(result.error().at.offset).offset == early.find("fn(9)"),
+        "completion after a callback cannot supply its return layout, before checking destination compatibility");
+}
+
 // N3096 §§6.2.1–2 and 6.7. A block extern retains the visible
 // declaration's linkage and entity without allocating a local object.
 void block_extern_objects() {
@@ -13925,6 +13964,7 @@ int main() {
     file_scope_record_value_prototypes(*target);
   }
   nested_pointer_objects();
+  callback_structure_results();
   block_extern_objects();
   for_storage_declarations();
   wide_forwarding();

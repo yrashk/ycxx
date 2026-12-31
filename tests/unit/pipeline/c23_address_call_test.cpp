@@ -16031,7 +16031,7 @@ void callback_integer_pointers() {
 }
 
 constexpr std::string_view unsupported_callback =
-    "C callback call currently requires an int, long long, void pointer or discarded void result and fixed int, "
+    "C callback call currently requires an int, long long, void pointer, supported structure or discarded void result and fixed int, "
     "long long, unsigned long, integer pointer, void pointer, record pointer or supported integer structure parameters";
 
 // #4044. N3096 §§6.5.2.2 and 6.5.3.4. Adapt 13146dd62 and 57adcf6cf

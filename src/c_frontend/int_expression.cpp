@@ -947,14 +947,14 @@ private:
     // N3096 §6.5.2.2. A direct call can supply the designator
     // of a second call. Check each prototype at its own argument list.
     const bool factory = !indirect && callback_pointer(fn.ret);
-    const bool callback_result = discarded_void || admitted_callback_integer(in_, fn.ret) || void_pointer_result(in_, fn.ret);
+    const bool callback_result = record_value || discarded_void || admitted_callback_integer(in_, fn.ret) || void_pointer_result(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
              admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
     };
     // N3096 §6.5.2.2/1. Only the outer call supplies the structure.
     // Check layout here and nominal compatibility at the use site.
-    if (record_value && (indirect || !in_.types.is<ast::TClass>(fn.ret) || !supported_record(fn.ret)))
+    if (record_value && (!in_.types.is<ast::TClass>(fn.ret) || !supported_record(fn.ret)))
       return fail(designator.token, unsupported_prototype);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
