@@ -3,8 +3,14 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
-## Experimental native C23 (#3414, 2026-12-30)
+## Experimental native C23 (#3414, 2026-12-31)
 
+- On Linux x86-64, the [Miniz codec](docs/realworld/miniz.md) at
+  `335840a55` passed 12/12 C and C++ consumer links and 768/768
+  cross-decodes with GCC and Clang. The three unchanged codec sources
+  build with archive and stdio disabled. The stock four-source build
+  passed 12/12 preprocessing checks and 0/12 syntax and object checks
+  per stage (#3427).
 - All eight [structure workloads](tests/own/c23/structures) passed
   on x86-64 Linux at `4b4b001a09c1fe360e0aaee143d353a132b1f3df`.
   The [mixed library](tests/own/c23/structures/mixed) passes a structure

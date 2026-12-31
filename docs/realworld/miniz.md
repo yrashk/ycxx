@@ -98,3 +98,22 @@ object generation. Preprocessing requires nonempty output and reports its
 byte count and SHA-256. There are 12 rows per stage across all three YCXX profiles including
 `miniz_zip.c` without the two exclusions. Other targets and the historical
 36-row per-stage comparison remain tracked in #3427.
+
+## Linux x86-64 results at 335840a55
+
+The [main replay](https://github.com/yrashk/ycxx/issues/4402#issuecomment-8252793753)
+at `335840a55af5c60c1803384c4ec8f37cd9b4af4d` passed every codec row
+in the table. The binary identifies build revision `ce4675a39`, whose tree
+matches the merged revision. This replay predates the stricter trace
+checks in #4814. All 9/9 cold and resident provider pairs matched byte for
+byte. Consumer edit, repeat and restoration each passed 6/6. Provider
+validation and immediate reuse each passed 18/18 with zero reported
+executions and early cutoffs. The daemon reported no errors.
+
+Median provider wall time across nine requests per lifecycle was 0.117 s
+cold and 0.079 s resident. The daemon peaked at 242408 KiB. Other work ran
+concurrently, so these timings cannot establish a speedup.
+
+The stock command exited unsuccessfully. Preprocessing passed 12/12.
+Syntax and object generation each passed 0/12. YCXX diagnosed an unsupported
+function prototype at `miniz_zip.h:347:113` (#3427).
