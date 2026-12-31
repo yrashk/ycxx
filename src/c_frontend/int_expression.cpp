@@ -630,8 +630,8 @@ private:
       const auto kind = ast::kind_of(value.node);
       const bool unary = kind == ast::Nodes::index_of<ast::Unary>();
       const bool read = value.category == ast::ValueCategory::lvalue &&
-                        (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>() ||
-                         record_slot(value));
+                        (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::DeclRef>() ||
+                         kind == ast::Nodes::index_of<ast::Member>() || record_slot(value));
       const bool address = unary && builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
       // N3096 §6.3.2.1/3. A decayed array already supplies a pointer
       // value. Check its element type and qualifiers below as for &a[0].
@@ -1847,12 +1847,17 @@ private:
           // measure_value still checks the source-point bound before decay.
           if (ast::is_array(in_, object->info.type))
             return array_identifier(builder_.add(*object, 1), object->info.type);
-          // A file-scope record can supply the same dot designator as a
-          // local. Convert only the selected member, including array decay.
-          const bool receiver = use == PrimaryUse::field_receiver && pos_ + 1 < end_ &&
-                                region_.tokens[pos_ + 1].kind == Tk::period &&
+          // N3096 §§6.3.2.1, 6.5.2.3. Keep file-scope objects
+          // as lvalues. Arrow and pointer initialization both read
+          // the pointer once, without loading the whole structure.
+          const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
+          const bool receiver = use == PrimaryUse::field_receiver && next == Tk::period &&
                                 in_.types.is<ast::TClass>(in_.canonical(object->info.type));
-          if (!receiver && !admitted_scalar_object(in_, object->info.type))
+          const bool pointer_read = record_pointer(in_, object->info.type) &&
+              ((use == PrimaryUse::field_receiver && next == Tk::arrow) ||
+               (record_operand_site_ == pos_ && pos_ + 1 == end_ &&
+                calls_->destination && record_pointer(in_, *calls_->destination)));
+          if (!receiver && !pointer_read && !admitted_scalar_object(in_, object->info.type))
             return failure(unsupported_identifier_operand);
           ++pos_;
           // Keep the lvalue until its context applies conversion (N3096 §§6.5.1/3, 6.3.2.1/2).
