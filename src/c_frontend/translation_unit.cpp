@@ -861,6 +861,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::vector<FileScopeRecord> children;
     std::optional<ast::Fp128> child_scope;
     std::vector<ast::Placed> placements;
+    std::vector<sema::UnnamedBitFieldRec> padding;
+    std::optional<u32> first_padding;
     u32 depth = 1;
     std::unordered_map<ast::NameId, u32> names;
     while (kind(pos) != r_brace) {
@@ -1048,7 +1050,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(declarator, unsupported_member_declarator);
         if (restrict_qualifier(kind(pos)) && ast::is_function(in, member_type))
           return failure(pos, restricted_function_pointer);
-        if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
+        const bool unnamed = kind(pos) == colon;
         // The name inside (*name) belongs to the record. The prototype
         // has its own parameter scope (N3096 §§6.2.1, 6.2.3, 6.7.2.1).
         u32 token = pos;
@@ -1060,11 +1062,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!bound) return std::unexpected(bound.error());
           if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
           field_type = *bound;
-        } else {
+        } else if (!unnamed) {
           if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
           ++pos;
         }
-        const auto name = name_at(token);
         const auto layout = placement ? placement : types.fixed_scalar_placement(field_type);
         if (!layout) return failure(token, unsupported_record_member);
         auto field = *layout;
@@ -1082,23 +1083,34 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // greater than its base width. Only literal widths are admitted.
           if (kind(pos) != int_lit) return failure(pos, unsupported_bit_field_width);
           const auto& literal = region.literal(tokens[pos]);
-          if (literal.bad || literal.overflow) return failure(pos, invalid_bit_field_width);
+          const auto invalid_width = unnamed ? invalid_padding_width : invalid_bit_field_width;
+          if (literal.bad || literal.overflow) return failure(pos, invalid_width);
           if (literal.ud_suffix != lex::no_name ||
               sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10).empty())
             return failure(pos, unsupported_bit_field_width);
-          if (!literal.value || literal.value > ast::width_of(target, *builtin))
-            return failure(pos, invalid_bit_field_width);
+          if ((!literal.value && !unnamed) || literal.value > ast::width_of(target, *builtin))
+            return failure(pos, invalid_width);
           ++pos;
           if (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace)
             return failure(pos, unsupported_bit_field_width);
-          field.bit_width = ast::u8(literal.value);
-
           // N3096 §6.7.2/7. Only plain int follows the implementation
           // choice. AMD64 psABI Bit-Field Ranges specifies unsigned.
           // The pinned peers and AArch64 use signed plain int.
           if (*builtin == ast::Builtin::int_ && !explicit_signed && compatibility == ast::Compatibility::spec &&
               target.architecture == ast::Architecture::x86_64)
             field_type = ast::builtin(in, ast::Builtin::unsigned_int, ast::cv_of(field_type));
+          // N3096 §§6.7.2.1/12, 6.7.10. Unnamed fields affect
+          // placement but never consume a member or initializer ordinal.
+          if (unnamed) {
+            if (!first_padding) first_padding = colon_at;
+            const auto width = ast::u8(literal.value);
+            padding.push_back({u32(members.size()), field_type, width});
+            placements.push_back(ast::unnamed_bit_field_placed(field, target, compatibility, width, 0));
+            if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
+            ++pos;
+            break;
+          }
+          field.bit_width = ast::u8(literal.value);
         } else if (kind(pos) == l_square) {
           if (!allows_array || (after_comma && pointer_array)) return failure(pos, unsupported_member_declarator);
           // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
@@ -1113,6 +1125,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const bool more = kind(pos) == comma;
         if (kind(pos) != semi && !(more && ordinary_list && !pointer_array))
           return failure(pos, unsupported_member_declarator);
+        const auto name = name_at(token);
         const auto [prior, fresh] = names.emplace(name, u32(members.size()));
         if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
         members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width},
@@ -1122,6 +1135,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!more) break;
       }
     }
+    if (members.empty() && first_padding) return failure(*first_padding, unsupported_unnamed_bit_field);
     if (members.empty()) return failure(pos, unsupported_record_member);
     ++pos;
     if (has_alias && kind(pos) != identifier) return failure(pos, expected_typedef_name);
@@ -1154,11 +1168,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §6.7.2.3/9. Stable identity across edits does not make
         // two tagless declarations in one TU compatible. Clang accepts
         // matching child definitions, so compare their fields as well.
-        return compatibility == ast::Compatibility::clang && a.inline_record && b.inline_record &&
-               std::ranges::equal(first.inline_records[*a.inline_record].members,
-                                  children[*b.inline_record].members, same_field);
+        if (compatibility != ast::Compatibility::clang || !a.inline_record || !b.inline_record) return false;
+        const auto& left = first.inline_records[*a.inline_record];
+        const auto& right = children[*b.inline_record];
+        return left.unnamed_bit_fields == right.unnamed_bit_fields &&
+               std::ranges::equal(left.members, right.members, same_field);
       };
-      if (!std::ranges::equal(first.members, members, matches))
+      if (first.unnamed_bit_fields != padding || !std::ranges::equal(first.members, members, matches))
         return failure(name_token, is_union ? incompatible_union_definition : incompatible_struct_definition,
                        ast::Loc{source_item, first.name_token});
     }
@@ -1193,7 +1209,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto array = types.rec(field);
       return array.bound > 0 && array.bound <= 8 && in.canonical(array.inner) == integer;
     };
-    limits.integer_parameter_shape = native_layout && tagged && !is_union && !members.empty() && members.size() <= 4;
+    limits.integer_parameter_shape = native_layout && tagged && !is_union && padding.empty() && members.size() <= 4;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
       if (member.bit_width || !parameter_field(field)) limits.integer_parameter_shape = false;
@@ -1217,7 +1233,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!binding) declaration = keyword;
     else if (binding->first == name_token) declaration = name_token;
     records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
-                       std::move(children)});
+                       std::move(children), std::move(padding)});
     completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union,
                                               limits, std::move(names), std::move(layout.offsets)});
     return {};
@@ -2949,7 +2965,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case function_member_type: return "C record member cannot have function type";
       case incomplete_record_member: return "C record member has incomplete type";
       case record_nesting_too_deep: return "C structure nesting by value exceeds 64 levels";
-      case unsupported_unnamed_bit_field: return "unnamed C bit-fields are not supported";
+      case unsupported_unnamed_bit_field: return "C structure with only unnamed bit-fields is not supported";
+      case invalid_padding_width: return "unnamed C bit-field width exceeds its declared type width";
       case unsupported_union_bit_field: return "C union bit-fields are not supported";
       case unsupported_bit_field_target: return "C bit-field layout is unavailable on this target";
       case unsupported_bit_field_type:

@@ -92,6 +92,7 @@ enum class TranslationUnitProblem {
   unsupported_bit_field_type,
   unsupported_bit_field_width,
   invalid_bit_field_width,
+  invalid_padding_width,
   unsupported_member_array_bound,
   unsupported_flexible_member,
   unsupported_member_array_rank,
@@ -271,6 +272,7 @@ struct FileScopeRecord {
   ast::u32 alias_token;  // Used only for a fresh alias.
   bool union_ = false;  // Layout discriminator for definitions with members.
   std::vector<FileScopeRecord> inline_records{};
+  std::vector<sema::UnnamedBitFieldRec> unnamed_bit_fields{};
 };
 
 struct FileScopeEnumeratorSource {

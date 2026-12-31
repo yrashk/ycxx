@@ -740,6 +740,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     ClassShape shape;
     shape.entity = in.types.get<ast::TClass>(definition.type).entity;
     shape.union_ = definition.union_;
+    shape.unnamed_bit_fields = definition.unnamed_bit_fields;
     publish_bit_widths(shape, definition.members);
     if (definition.declaration_token && !declare_at(shape.entity, *definition.declaration_token)) return false;
     for (const auto& member : definition.members) {

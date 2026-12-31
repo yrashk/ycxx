@@ -266,7 +266,7 @@ struct RecordLayoutProbe {
 const pl::ClassShape* only_bit_field_record(const pl::Shapes& shapes) {
   const pl::ClassShape* result = nullptr;
   for (const auto& shape : shapes.classes) {
-    if (shape.bit_widths.empty()) continue;
+    if (shape.bit_widths.empty() && shape.unnamed_bit_fields.empty()) continue;
     if (result) return nullptr;
     result = &shape;
   }
@@ -3715,6 +3715,111 @@ void bit_field_profile_edits(const ast::Target& target) {
   }
 }
 
+// #4791. N3096 §§6.7.2.1, 6.7.2.3, 6.7.10 and 7.21.
+// The final int keeps the enclosing alignment independent of whether
+// an unnamed field contributes alignment on this target.
+void unnamed_int_bit_fields(const ast::Target& target, ast::Compatibility mode) {
+  using c23_tentative_object_test::RecordLayoutProbe;
+  using c23_tentative_object_test::RecordBitFieldProbe;
+  constexpr auto header = "/c23-named-int-bit-fields/row.h";
+  const std::string root =
+      "#include \"row.h\"\n"
+      "typedef struct Row Item;\n"
+      "static_assert(sizeof(Item) == SIZE);\n"
+      "static_assert(__builtin_offsetof(struct Row, b) == OFFSET);\n"
+      "struct Row row = {1, 2, 3};\n"
+      "unsigned long position(void) { return __builtin_offsetof(Item, end); }\n";
+  const std::string zero = "struct Row { char a; unsigned : 0; char b; int end; };\n";
+  const std::string pad = "struct Row { char a; unsigned : 3; char b; int end; };\n";
+  const std::string invalid = "struct Row { char a; unsigned : 33; char b; int end; };\n"
+                              "#define OFFSET 4\n#define SIZE 12\n";
+  const auto initial = zero + "#define OFFSET 4\n#define SIZE 12\n";
+  const auto changed = pad + "#define OFFSET 2\n#define SIZE 8\n";
+  const auto fields = [](bool padded) {
+    return RecordBitFieldProbe::Value{{0, 0, 0}, {padded ? 2u : 4u, 0, 0}, {padded ? 4u : 8u, 0, 0}};
+  };
+  const auto inspect = [&](pl::Session& session, bool padded) {
+    const auto* shape = bit_field_shape(session, tu);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    auto& in = session.interners();
+    const auto character = ast::builtin(in, ast::Builtin::char_);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    if (!shape || shape->fields != std::vector{character, character, integer} ||
+        shape->unnamed_bit_fields.size() != 1 || unit.front_failed || unit.variables.size() != 1) return false;
+    const auto& gap = shape->unnamed_bit_fields.front();
+    const auto layout = padded ? RecordLayoutProbe::Value{8, 4, 0, 2, 4} : RecordLayoutProbe::Value{12, 4, 0, 4, 8};
+    if (gap.before != 1 || gap.type != ast::builtin(in, ast::Builtin::unsigned_int) ||
+        gap.bit_width != (padded ? 3 : 0) || gap.wide_bit_width ||
+        session.get<RecordLayoutProbe>(tu) != layout || session.get<RecordBitFieldProbe>(tu) != fields(padded))
+      return false;
+    const auto init = unit.variables.front().init;
+    if (init == ast::ConstId::none || !in.values.is<ast::VAggregate>(init)) return false;
+    const auto elems = in.values.get<ast::VAggregate>(init).elems;
+    return in.seqs.size(elems) == 3 && in.seqs.at(elems, 0) == ast::int_value(in, target, character, 1) &&
+           in.seqs.at(elems, 1) == ast::int_value(in, target, character, 2) &&
+           in.seqs.at(elems, 2) == ast::int_value(in, target, integer, 3);
+  };
+  pl::Session warm;
+  bit_field_source(warm, root, target, mode);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    bit_field_source(cold, root, target, mode);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == invalid) {
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().source &&
+              front.messages.front().source->first.column == invalid.find("33") + 1 &&
+              front.messages.front().text == "unnamed C bit-field width exceeds its declared type width" &&
+              session->get<pl::UnitShapes>(tu).classes.empty() && !session->get<pl::Tu>({tu}).object,
+              "an oversized unnamed width diagnoses its literal and withdraws the previous shape");
+      } else {
+        check(!front.has_errors() && inspect(*session, text == changed) && session->get<pl::Tu>({tu}).object,
+              "unnamed padding changes layout without consuming a positional initializer");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident and cold unnamed bit-field objects agree");
+    return object;
+  };
+  const auto before = edit(initial);
+  const auto after = edit(changed);
+  check(before && after && before != after, "the changed field offsets reach native code and data");
+  edit(invalid);
+  check(edit(initial) == before, "repair restores the zero-width boundary and original object");
+
+  bit_field_source(warm, pad + pad, target, mode);
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<RecordBitFieldProbe>(tu) == fields(true),
+        "matching repetitions keep one set of unnamed layout entries");
+  for (const auto repeat : {"struct Row { char a; unsigned : 4; char b; int end; };\n",
+                            "struct Row { char a; char b; unsigned : 3; int end; };\n"}) {
+    bit_field_source(warm, pad + repeat, target, mode);
+    const auto& bad = warm.get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().source &&
+          bad.messages.front().source->first.line == 2 && bad.messages.front().notes.size() == 1 &&
+          bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 1 &&
+          !warm.get<pl::Tu>({tu}).object, "compatibility considers the width and position of unnamed fields");
+  }
+  const bool unsigned_plain = mode == ast::Compatibility::spec && target.architecture == ast::Architecture::x86_64;
+  for (const bool use_unsigned : {true, false}) {
+    const auto text = std::string("struct S { char x; int : 3; }; struct S { char x; ") +
+                      (use_unsigned ? "unsigned" : "signed") + " int : 3; };";
+    bit_field_source(warm, text, target, mode);
+    check(warm.get<pl::TuFront>(tu).has_errors() == (use_unsigned != unsigned_plain),
+          "plain int padding follows the same target signedness as named fields");
+  }
+  bit_field_source(warm, "typedef struct { char a; unsigned : 0; char b; int end; } Item;\n", target, mode);
+  check(warm.get<RecordLayoutProbe>(tu) == RecordLayoutProbe::Value{12, 4, 0, 4, 8},
+        "a tagless typedef uses the same zero-width placement");
+  pp::Config config;
+  config.target = &target;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "row.cpp", zero, "row.o", {}, config);
+  check(!cpp.get<pl::TuFront>(tu).has_errors() && cpp.get<RecordBitFieldProbe>(tu) == fields(false),
+        "the C++ layout control retains its own unnamed field");
+}
+
 void named_int_bit_field_constraints() {
   pl::Session session;
   const auto reject = [&](const std::string& spelling, const std::string_view marker, std::string_view message,
@@ -3731,7 +3836,7 @@ void named_int_bit_field_constraints() {
   reject("struct Bad { unsigned int field:33; };\n", "33", invalid);
   reject("struct Bad { int field:-1; };\n", "-", deferred);
   reject("struct Bad { int field:1+2; };\n", "+", deferred);
-  reject("struct Bad { int : 3; };\n", ":", "unnamed C bit-fields are not supported");
+  reject("struct Bad { int : 3; };\n", ":", "C structure with only unnamed bit-fields is not supported");
   reject("typedef union { int field:3; } Bad;\n", ":", "C union bit-fields are not supported");
   reject("struct Bad { _Bool field:1; };\n", ":",
          "C bit-fields currently require a directly written signed, unsigned or plain int base");
@@ -9165,6 +9270,7 @@ int main() {
       structure_union_members(*target, mode);
       named_union_layout(*target, mode);
       named_int_bit_fields(*target, mode);
+      unnamed_int_bit_fields(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
       pointer_alias_lists(*target, mode);
