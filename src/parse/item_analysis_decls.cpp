@@ -4842,8 +4842,13 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
   // but introduces no variant name ([class.bit]/2).
   const bool namespace_padding = !d.named && record.anonymous_union_variable && record.local_owner == items::none &&
       (record.parent == items::none || items[record.parent].kind != ItemKind::class_def);
+  // [class.union], [class.bit]. The shared union layout places each variant at bit zero.
+  const bool is_union = p_->class_rec_is_union(it_->parent);
+  const bool named_union_field = is_union && d.named && record.brace_begin > record.begin &&
+      p_->region().tokens[record.brace_begin - 1].kind == Tk::identifier &&
+      (type == sema::Builtin::int_ || type == sema::Builtin::unsigned_int);
   if (d.name_at != d.begin || d.template_args || member_template_ || spec.is_static || !q_.defining_bases(owner).empty() ||
-      (p_->class_rec_is_union(it_->parent) && !namespace_padding) || record.template_depth != 0 || record.specialization ||
+      (is_union && !namespace_padding && !named_union_field) || record.template_depth != 0 || record.specialization ||
       sema::Types::cv(s_.types().canonical(d.type)) != sema::Cv::none ||
       !type || !ast::is_integral(*type) || *type == sema::Builtin::bool_ || size == 0 || size > 8 ||
       attributed(record.begin, record.brace_begin) || attributed(it_->begin, ps_.index())) {
@@ -4862,6 +4867,10 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
   // Only an unnamed bit-field can have width zero ([class.bit]/1).
   if (!known || (width == 0 && d.named) || width > 255) {
     s_.diag(at, d.named ? Diag::bit_field_width : Diag::unnamed_bit_field_width);
+    return std::nullopt;
+  }
+  if (named_union_field && width > u64(size * 8)) {
+    s_.diag(at, Diag::bit_field_declaration);
     return std::nullopt;
   }
   if (ps_.is(Tk::equal) || ps_.is(Tk::l_brace)) {
