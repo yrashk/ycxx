@@ -755,8 +755,11 @@ private:
       const auto slot = (*calls_->find_slot)(name);
       if (!slot || *slot >= calls_->locals.size()) return false;
       const auto& local = calls_->locals[*slot];
-      if (local.entity != ast::EntityId::none ||
-          (local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate))) return false;
+      // N3096 §§6.5.2.2, 6.7.10. Lack of a declaration initializer
+      // says nothing about a later scalar assignment. Keep the slot
+      // metadata and let ordinary operand analysis check the read.
+      if (local.entity != ast::EntityId::none || (local.flags & ast::local_flag::bypass_indeterminate) ||
+          (array && (local.flags & ast::local_flag::indeterminate))) return false;
       auto type = local.type;
       if (array) {
         if (!ast::is_array(in_, type)) return false;

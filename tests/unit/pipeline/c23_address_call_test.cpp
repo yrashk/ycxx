@@ -10511,6 +10511,97 @@ void automatic_record_sizeof() {
   });
 }
 
+// #4749. N3096 §§6.3.2.1, 6.5.2.2, 6.5.16 and 6.7.10. An ordinary
+// assignment supplies the argument while the declaration stays uninitialized.
+void assigned_integer_callback_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int dispatch(struct Hooks *p, int n) { int saved; saved = n; return p->run(saved); }\n"
+      "int invoke(Method cb, int n) { int saved; saved = n; return cb(saved); }\n";
+  const std::string method = "typedef int (*Method)(int);\n";
+  const std::string fields = "struct Hooks { Method run; int pad; };\n";
+  const auto first = method + fields;
+  const auto moved = method + "struct Hooks { int pad; Method run; };\n";
+  field_edits(root, first, moved,
+      {{"typedef int (*Method)(void *);\n" + fields, "saved);"},
+       {"typedef int (*Method)(int, int);\n" + fields, ");"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto read = [&](ast::NodeId id, unsigned slot) {
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto value = tree.get<ast::ImplicitConversion>(id);
+      return value.conversion == ast::ConversionKind::lvalue_to_rvalue && value.info.type == integer &&
+             tree.is<ast::LocalRef>(value.operand.id) && tree.get<ast::LocalRef>(value.operand.id).local == slot;
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 3 || slots[2].type != integer || !(slots[2].flags & ast::local_flag::indeterminate) ||
+          !tree.is<ast::LocalVar>(slots[2].decl) || tree.get<ast::LocalVar>(slots[2].decl).init.id != ast::NodeId::none ||
+          !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 3 || !tree.is<ast::ExprStmt>(body[1].id) || !tree.is<ast::Return>(body[2].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(body[1].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto assignment = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (assignment.op != ast::AssignOp::assign || !tree.is<ast::LocalRef>(assignment.lhs.id) ||
+          tree.get<ast::LocalRef>(assignment.lhs.id).local != 2 || !read(assignment.rhs.id, 1)) return false;
+      const auto result = tree.get<ast::Return>(body[2].id).value;
+      if (!tree.is<ast::Call>(result.id)) return false;
+      const auto call = tree.get<ast::Call>(result.id);
+      const auto args = tree.children(call.args);
+      const auto use = i ? root.rfind("saved)") : root.find("saved)");
+      const auto at = fn.body_offset + body[2].at + result.at;
+      if (call.function != ast::EntityId::none || args.size() != 1 || !read(args.front().id, 2) ||
+          s.byte_offset(tu, {fn.item, at + args.front().at}) != use) return false;
+      if (!i) {
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find("run"))});
+        if (!site || site->path != field_header || site->offset != layout.find("run")) return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      if (std::ranges::count(g.nodes, ir::Op::call_ind, &ir::Node::op) != 1) return false;
+      const auto invoke = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call_ind, &ir::Node::op) - g.nodes.begin());
+      const auto inputs = g.operands_of(invoke);
+      if (inputs.size() != 3 || g.value(inputs.back()).type != ir::Ty::of(integer) || g.value(inputs.back()).param)
+        return false;
+      const auto load = ir::NodeId(g.value(inputs.back()).def);
+      if (g.node(load).op != ir::Op::load) return false;
+      const auto saved = g.operands_of(load)[1];
+      if (g.value(saved).param) return false;
+      const auto alloc = ir::NodeId(g.value(saved).def);
+      const auto imms = g.imms_of(alloc);
+      if (g.node(alloc).op != ir::Op::alloc || imms.size() < 3 ||
+          imms[0] != std::to_underlying(integer) || (imms[2] & 0xffu) != std::to_underlying(ir::Init::indeterminate))
+        return false;
+      unsigned writes = 0, reads = 0;
+      for (auto node : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(node).op;
+        if ((op != ir::Op::load && op != ir::Op::store) || g.operands_of(node)[1] != saved) continue;
+        if (op == ir::Op::store) {
+          const auto source = g.value(g.operands_of(node).back());
+          if (source.param || g.node(ir::NodeId(source.def)).op != ir::Op::load || node >= load) return false;
+          ++writes;
+        } else {
+          if (node != load || node >= invoke) return false;
+          ++reads;
+        }
+      }
+      if (writes != 1 || reads != 1) return false;
+    }
+    return true;
+  });
+}
+
 // #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
 // to the current pointer slots, direct result references and return path.
 void tagless_pointer_results() {
@@ -15439,13 +15530,16 @@ void callback_member_calls() {
       rejects(program("table->unstable(right, Accent, left)"), "unstable", bad_member, "unstable;");
       rejects(program("direct(right, left)"), ");", arity);
       rejects(program("table->selected(right,,left)"), ",left", {});
-      // Current callback argument subset only. The dead arm prevents an
-      // indeterminate read, so this is not a C constraint or runtime failure.
+      // #4749. The dead arm permits checking the declaration independently
+      // of any assignment, without evaluating an indeterminate read.
       const auto guarded_local = [&](std::string_view declaration) {
         return std::string(prefix) + std::format(
             "{} if (0) return table->selected(saved, 9, left); return 0; }}\n", declaration);
       };
-      rejects(guarded_local("int saved;"), "saved,", unsupported);
+      install(warm, guarded_local("int saved;"));
+      check(object(warm).has_value(), "a declaration without initialization does not block an unevaluated call");
+      rejects(guarded_local("int saved[2];"), "saved,", unsupported);
+      rejects(guarded_local("volatile int saved = 1;"), "saved,", unsupported);
       rejects(guarded_local("static int saved = 1;"), "saved,", unsupported);
       install(warm, guarded_local("int saved = 1;"));
       check(object(warm).has_value(), "the same guarded call accepts an initialized automatic slot");
@@ -19071,6 +19165,7 @@ int main(int argc, char** argv) {
     grouped_callback_fields();
     returned_enum_field_assignments();
     automatic_record_sizeof();
+    assigned_integer_callback_arguments();
     tagless_pointer_results();
     record_result_locals();
     null_pointer_member_stores();
