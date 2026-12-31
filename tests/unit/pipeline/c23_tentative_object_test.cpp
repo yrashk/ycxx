@@ -9533,6 +9533,95 @@ void automatic_record_designators(const ast::Target& target, ast::Compatibility 
   }
 }
 
+// #4808. N3096 §§6.6, 6.7.10. Each block-static row starts its own
+// cursor. Even a clause replaced later must bind and be constant.
+void static_row_designators(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/static-rows/use.c";
+  constexpr auto header = "/static-rows/row.h";
+  const std::string first = "struct Row { int first; int next; int spare; int last; };\n";
+  const std::string moved = "\nstruct Row { int next; int first; int spare; int last; };\n";
+  const std::string missing = "struct Row { int first; int next; int spare; int tail; };\n";
+  const auto source = [](std::string_view row) {
+    return std::string("#include \"row.h\"\nint lookup(int n) {\n  static struct Row rows[3] = {") +
+           std::string(row) + ", {.next = 14}};\n  return rows[0].next;\n}\n";
+  };
+  const auto root = source("{.last = 91, .first = 11, 23, .last = 7}");
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 1 || !object) return false;
+    for (auto name : {"first", "next", "last"}) {
+      const auto token = std::format(".{}", name);
+      for (auto at = root.find(token); at != std::string::npos; at = root.find(token, at + 1)) {
+        const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(at + 1)});
+        if (!site || site->path != header || site->offset != text.find(name)) return false;
+      }
+    }
+    auto& in = session.interners();
+    const auto& table = unit.variables.front();
+    if (table.dynamic || table.guarded || !in.types.is<ast::TArray>(table.type) ||
+        !in.values.is<ast::VAggregate>(table.init)) return false;
+    const auto array = in.types.get<ast::TArray>(table.type);
+    const auto value = in.values.get<ast::VAggregate>(table.init);
+    const auto rows = in.seqs.elements(value.elems);
+    if (value.type != table.type || rows.size() != 3 || !in.types.is<ast::TClass>(array.elem)) return false;
+    std::array<unsigned, 12> expected{};
+    const auto start = text == moved ? 1u : 0u;
+    expected[start] = 11;
+    expected[start + 1] = 23;
+    expected[3] = 7;
+    expected[4 + (1 - start)] = 14;
+    std::vector<std::uint8_t> bytes(48);
+    for (unsigned i = 0; i < rows.size(); ++i) {
+      if (!in.values.is<ast::VAggregate>(rows[i])) return false;
+      const auto row = in.values.get<ast::VAggregate>(rows[i]);
+      const auto fields = in.seqs.elements(row.elems);
+      if (row.type != array.elem || fields.size() != 4) return false;
+      for (unsigned j = 0; j < fields.size(); ++j) {
+        const auto slot = i * 4 + j;
+        if (fields[j] != ast::int_value(in, target, ast::Builtin::int_, expected[slot])) return false;
+        bytes[slot * 4] = static_cast<std::uint8_t>(expected[slot]);
+      }
+    }
+    const auto symbol = std::ranges::find_if(object->symbols, [](const auto& sym) {
+      return sym.name_view() == "lookup.rows" || sym.name_view() == "_lookup.rows";
+    });
+    if (symbol == object->symbols.end() || symbol->bind != ycxx::obj::binding::local ||
+        !symbol->section || *symbol->section >= object->sections.size() || symbol->offset != 0) return false;
+    const auto& data = object->sections[*symbol->section];
+    return data.bytes == bytes && data.relocs.empty();
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  const auto edit = [&](const std::string& text, const std::string& input, std::string_view bad = {}) {
+    pl::Session cold;
+    for (auto* session : {&warm, &cold}) {
+      session->set_source(tu, file, input, "use.o", {}, config);
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (bad.empty())
+        check(!front.has_errors() && inspect(*session, text),
+              "static row designators bind every occurrence and emit only the final typed fields and zero tail");
+      else
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == input.find(bad) &&
+              !session->get<pl::Tu>({tu}).object, input);
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "edited static record arrays match cold output");
+    return object;
+  };
+  const auto original = edit(first, root);
+  const auto changed = edit(moved, root);
+  check(original && changed && original != changed, "moving first redirects the positional clause to spare");
+  edit(missing, root, "last");
+  edit(first, source("{.last = n, .last = 7}"), "n,");
+  edit(first, source("{.last = 1, 33, .first = 7}"), "33");
+  check(original && edit(first, root) == original, "repair restores the designated table and its source bindings");
+}
+
 // #4800. N3096 §§6.2.1, 6.2.3, 6.5.2.5, 6.7.8 and 6.7.10.
 // The spelled typedef owns the source reference. The object and
 // pointer argument share the canonical type of the underlying record.
@@ -11209,6 +11298,7 @@ int main() {
       automatic_record_literals(*target, mode);
       positional_record_literals(*target, mode);
       automatic_record_designators(*target, mode);
+      static_row_designators(*target, mode);
       record_literal_typedefs(*target, mode);
       mixed_integer_record_literals(*target, mode);
       record_literal_copies(*target, mode);

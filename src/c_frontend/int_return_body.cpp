@@ -988,7 +988,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::vector<ast::Child> elements;
     std::vector<ast::ConstId> constants;
     if (is_static) {
-      constants.reserve(record.members.size());
+      constants.resize(record.members.size(), ast::ConstId::none);
     } else {
       if (record.members.size() > remaining_elements) return failure(unsupported_local_initializer, init);
       remaining_elements -= u32(record.members.size());
@@ -1000,7 +1000,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     bool designated = false;
     for (std::size_t i = 0; i < record.members.size() || kind(pos) == period; ++i) {
       if (kind(pos) == period) {
-        if (is_static || !lookup_member || !local_types) return failure(unsupported_local_initializer, pos);
+        if (!lookup_member || !local_types) return failure(unsupported_local_initializer, pos);
         if (!designated) {
           if (!simple_integer_record(record)) return failure(unsupported_local_initializer, pos);
           designated = true;
@@ -1048,23 +1048,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       } else if (!(enumeration || admitted_scalar_object(in, type) || callback || record_pointer(in, type))) {
         return failure(unsupported_local_initializer, pos);
       }
-      // N3096 §§6.6, 6.7.10. A static row uses the same positional
-      // traversal, but scalar clauses must be constant expressions.
+      // N3096 §§6.6, 6.7.10. A later designator may overwrite
+      // any earlier slot. Validate every written clause and fill
+      // omissions only after visiting the entire list.
+      if (kind(pos) == r_brace) continue;
       if (is_static) {
-        if (kind(pos) == r_brace) {
-          constants.push_back(static_scalar_zero(in, target, type));
-          continue;
-        }
         const auto range = scalar_initializer_range(tokens, pos);
         if (!range) return failure(unsupported_local_initializer, range.error());
         const auto value = static_initializer(type, *range);
         if (!value) return std::unexpected(value.error());
-        constants.push_back(*value);
+        constants[i] = *value;
         pos = range->next;
-      } else if (kind(pos) == r_brace) {
-        // Fill omissions after visiting every explicit clause. A
-        // designation can skip a field and later return to it.
-        continue;
       } else if (array || child) {
         if (kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
         const auto open = pos;
@@ -1109,7 +1103,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
     }
     if (kind(pos) != r_brace) return failure(excess_record_initializer, pos);
-    for (std::size_t i = 0; i < elements.size(); ++i) {
+    for (std::size_t i = 0; i < record.members.size(); ++i) {
+      if (is_static) {
+        if (constants[i] == ast::ConstId::none)
+          constants[i] = static_scalar_zero(in, target, in.canonical(record.members[i].type));
+        continue;
+      }
       if (elements[i] != ast::Child{}) continue;
       if (!remaining_expansion_nodes) return failure(body_too_large, init);
       --remaining_expansion_nodes;
