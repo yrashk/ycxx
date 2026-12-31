@@ -15937,6 +15937,20 @@ void callback_member_stores() {
                    "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
                    "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field"),
             "the volatile field is diagnosed at the store independently of a guarded read");
+      // #4830. N3096 §§6.3.2.1, 6.5.16.1. Moving the source
+      // and destination in opposite directions must rebind both.
+      const std::string copy = "#include \"records.h\"\n"
+          "void copy(SlotRef dst, ReadSlotRef src) { dst->alloc = src->spare; }\n";
+      set(warm, copy, layout);
+      const auto initial = object(warm);
+      for (const auto* shape : {&moved, &layout}) {
+        pl::Session cold;
+        set(cold, copy, *shape);
+        set(warm, copy, *shape);
+        const auto image = object(warm);
+        check(initial && image && image == object(cold) && (initial == image) == (shape == &layout),
+              "copying a callback tracks both field offsets through an edit and restoration");
+      }
       check(verify(original, layout, "default_alloc", 1) == first, "repair restores the original callback binding and object");
     }
   }

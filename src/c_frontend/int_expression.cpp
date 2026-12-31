@@ -2944,19 +2944,24 @@ private:
     return {common, common};
   }
 
+  // N3096 §§6.3.2.1, 6.5.16.1. Discard only the pointer
+  // object's qualifiers. Its adjusted function type must still match.
+  Expression callback_value(IntExpression object, ast::QualType destination, u32 token,
+                            std::optional<u32> declaration) {
+    if (!in_.same_type(ast::without_cv(object.type), ast::without_cv(destination)))
+      return Expression(std::unexpect, token, IntExpressionProblem::incompatible_callback_assignment_value,
+                        std::nullopt, std::nullopt, declaration);
+    return pointer_value(object);
+  }
+
   // #4027. The two prototypes already carry adjusted parameter types.
   // Require exact identity before decay. A null pointer constant
   // has no designator and takes the ordinary null conversion instead.
   Expression callback_designator(ast::QualType destination, std::optional<u32> declaration = {}) {
     using enum IntExpressionProblem;
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
-    if (const auto parameter = callback_parameter(name)) {
-      if (!in_.same_type(ast::without_cv(parameter->type), ast::without_cv(destination)))
-        return Expression(std::unexpect, pos_, incompatible_callback_assignment_value,
-                          std::nullopt, std::nullopt, declaration);
-      ++pos_;
-      return pointer_value(*parameter);
-    }
+    if (const auto parameter = callback_parameter(name))
+      return callback_value(*parameter, destination, pos_++, declaration);
     const auto decl = visible_function(name);
     if (!decl) return failure(unsupported_callback_assignment_value);
     const auto type = in_.canonical((*decl)->type);
@@ -3287,6 +3292,16 @@ private:
           const auto converted = null_pointer(*value, ast::without_cv(type));
           if (!converted) return failure_at(start, unsupported_callback_assignment_value);
           value = *converted;
+          ++depth;
+          break;
+        }
+        // #4830. Resolve the source as a read even when both
+        // designators name the same slot. Only ScalarAssign stores.
+        if (kind() == Tk::identifier && end_ - pos_ >= 3 && region_.tokens[pos_ + 1].kind == Tk::arrow) {
+          const auto source = field_path(depth, FieldUse::callback);
+          if (!source) return source;
+          if (pos_ < end_ && kind() != Tk::comma) return failure(unsupported_callback_assignment_value);
+          value = callback_value(*source, type, pos_ - 1, value->member_declaration);
           ++depth;
           break;
         }
