@@ -3017,11 +3017,12 @@ private:
                          : assignment ? incompatible_structure_source : incompatible_structure_initializer;
     // N3096 §§6.5.16.1 and 6.7.10. A call produces a value directly.
     // Only a designated source below requires an lvalue conversion.
-    if (!argument && kind() == Tk::identifier &&
-        pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren) {
-      auto value = call(depth, {rhs, rhs + 1}, {.record_value = true});
+    if (kind() == Tk::identifier && pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren) {
+      // N3096 §6.5.2.2. A record argument can itself be a call.
+      // Bound this recursive edge and leave delimiters to the outer call.
+      auto value = bounded_expression([&] { return call(depth, {rhs, rhs + 1}, {.record_value = true}); });
       if (value && (!in_.same_type(value->type, type) ||
-                    (kind() != Tk::eof && !(assignment && kind() == Tk::comma))))
+                    (!argument && kind() != Tk::eof && !(assignment && kind() == Tk::comma))))
         return failure_at(rhs, mismatch);
       return value;
     }
@@ -3590,7 +3591,7 @@ private:
     return left;
   }
 
-  Expression expression(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
+  Expression bounded_expression(auto&& parse) {
     // Bound descent even on threads without discoverable stack bounds. A
     // recursive edge enters an argument, parentheses, a subscript, a conditional arm or a right operand.
     // The post-order checks also count iteratively parsed left and unary chains.
@@ -3599,12 +3600,19 @@ private:
     if (frames_ > max_depth + 1 || stack::deep())
       return failure_at(root_, IntExpressionProblem::nested_too_deeply);
     ++frames_;
-    const u32 begin = pos_;
-    auto result = binary_operands(depth, minimum_precedence);
-    if (result && minimum_precedence == std::to_underlying(BinaryPrecedence::logical_or) && kind() == Tk::question)
-      result = conditional(*result, begin, depth);
+    auto result = parse();
     --frames_;
     return result;
+  }
+
+  Expression expression(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
+    return bounded_expression([&] {
+      const u32 begin = pos_;
+      auto result = binary_operands(depth, minimum_precedence);
+      if (result && minimum_precedence == std::to_underlying(BinaryPrecedence::logical_or) && kind() == Tk::question)
+        result = conditional(*result, begin, depth);
+      return result;
+    });
   }
 
   ast::QualType conditional_pointer(ast::QualType left, ast::QualType right, u32 question) {
