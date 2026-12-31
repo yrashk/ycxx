@@ -2581,6 +2581,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         record.placement.size > remaining_table_bytes)
       return failure(next, record.union_ ? static_union_budget_exceeded : static_record_budget_exceeded);
     remaining_table_bytes -= record.placement.size;
+    // #4919. Only named file objects with flat structure storage admit
+    // callback fields here. A bounded range belongs to a compound literal.
+    const bool flat_structure = !end && !record.union_ && !record.copy_limits.flexible &&
+        std::ranges::none_of(members, [&](const auto& member) {
+          const auto field = in.canonical(member.type);
+          return types.is_array(field) || types.is_class(field);
+        });
     std::vector<ast::ConstId> values;
     values.reserve(members.size());
     std::map<std::size_t, RecordRows> aggregates;
@@ -2596,7 +2603,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         values.push_back(*zero);
         continue;
       }
-      if (!static_scalar_field(field))
+      if (!static_scalar_field(field) && !(flat_structure && callback_object(field) && !types.is_volatile(field)))
         return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
       values.push_back(static_scalar_zero(in, target, field));
     }
