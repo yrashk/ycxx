@@ -2335,8 +2335,13 @@ private:
     // N3096 §§6.3.2.1, 6.5.3.4. Only a whole record name can be
     // measured without a read. Nested arithmetic still requires values.
     const auto saved_measurement = measured_name_;
-    if (measured)
-      if (const auto name = direct_name()) measured_name_ = name->token;
+    if (measured) {
+      if (const auto name = direct_name()) {
+        const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
+        if (next != Tk::l_square && next != Tk::l_paren && next != Tk::arrow && next != Tk::period && !step(next))
+          measured_name_ = name->token;
+      }
+    }
     auto operand = measured ? with_void(VoidEnd::sizeof_operand, primary_operand)
                  : void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
     unevaluated_ = saved;
