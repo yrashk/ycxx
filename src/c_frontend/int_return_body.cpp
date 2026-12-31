@@ -1070,7 +1070,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return std::ranges::all_of(record.members, [&](const auto& member) {
       const auto type = in.canonical(member.type);
       if (member.bit_width || ast::cv_of(type) != ast::Cv::none) return false;
-      return admitted_integer_value(in, type) ||
+      return admitted_integer_value(in, type) || callback_object(type) ||
              (ast::is_pointer(in, type) && (admitted_scalar_object(in, type) || record_pointer(in, type)));
     });
   };
