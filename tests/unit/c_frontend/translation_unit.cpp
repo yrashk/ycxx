@@ -10484,7 +10484,32 @@ void record_definitions() {
   reject("typedef struct First Alias; typedef struct Second Alias;", "Alias", conflicting_typedef_type, true);
   reject("int Alias; typedef struct Tag Alias;", "Alias", object_name_conflict, true);
   reject("typedef struct Tag Alias; int Alias(void);", "Alias", ordinary_name_conflict, true);
-  reject("typedef const struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  // #4565. N3096 §§6.2.7, 6.7.3 and 6.7.8. Qualification belongs
+  // to the named type and survives both a synonym and tag completion.
+  {
+    constexpr std::string_view text =
+        "typedef const struct Tag Alias; typedef Alias View; int read(View *); "
+        "struct Tag { int key; }; int read(const struct Tag *);";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->functions.size() == 2, text);
+    if (unit && unit->functions.size() == 2) {
+      const auto& first = unit->functions.front();
+      const auto& second = unit->functions.back();
+      const auto params = in.seqs.elements(in.types.get<ast::TFunction>(first.declaration.type).params);
+      const auto pointer = params.size() == 1 ? in.canonical(params.front()) : ast::builtin(in, ast::Builtin::void_);
+      check(first.group.identity == second.group.identity && first.declaration.type == second.declaration.type &&
+            ast::is_pointer(in, pointer) && ast::cv_of(pointer) == ast::Cv::none &&
+            ast::cv_of(ast::pointee_of(in, pointer)) == ast::Cv::const_,
+            "the repeated declaration preserves a mutable pointer to const Tag");
+    }
+  }
+  reject("typedef struct Tag Alias; typedef const struct Tag Alias;", "Alias", conflicting_typedef_type, true);
+  reject("typedef volatile struct Tag Alias;", "Alias", unsupported_typedef_declarator);
   reject("typedef struct Tag Alias, View;", ",", unsupported_typedef_declarator);
   reject("typedef struct Tag Alias; Alias value;", "Alias", unsupported_record_use);
   reject("typedef struct { int x; } Pair; typedef Pair *(*Factory)(void);", "(*Factory", unsupported_typedef_declarator);

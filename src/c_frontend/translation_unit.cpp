@@ -2441,7 +2441,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ++pos;
       }
       if (is_typedef) {
-        const bool bare = kind(pos) == identifier && specifiers.qualifiers() == ast::Cv::none;
+        // N3096 §§6.7.3, 6.7.8. Keep const on the named structure
+        // itself, below any pointer derived later from the synonym.
+        const bool bare = kind(pos) == identifier &&
+            (specifiers.qualifiers() == ast::Cv::none ||
+             (kind(keyword) == kw_struct && specifiers.qualifiers() == ast::Cv::const_));
         if (!bare && (kind(keyword) == kw_union || kind(pos) != star))
           return failure(pos, unsupported_typedef_declarator);
         const auto& tag = bind_tag(token);

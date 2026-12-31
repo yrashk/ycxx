@@ -13934,6 +13934,107 @@ void postfix_record_array_sizes() {
         "evaluated member decay projects the array and evaluated postfix advances its pointer once");
 }
 
+// #4565. N3096 §§6.2.7, 6.5.16.1, 6.7.3 and 6.7.8.
+// A qualifier-only edit changes assignability without changing layout.
+void const_record_alias_pointees() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string tag = "struct Tile;\n";
+  const std::string aliases = "typedef Supply Alias;\n";
+  const auto frozen = tag + "typedef const struct Tile Supply;\n" + aliases;
+  const auto plain = tag + "typedef struct Tile Supply;\n" + aliases;
+  const std::string complete = "struct Tile { int value; };\n";
+  const std::string api = "const struct Tile *forward_tile(Alias *p);\nvoid install(Supply **slot, Alias *p);\n";
+  const auto root = std::string(field_include) +
+      "const struct Tile *forward_tile(Supply *p) { return p; }\n"
+      "const struct Tile *forward_tile(Alias *p);\n"
+      "void install(Supply **slot, Alias *p) { *slot = p; }\n";
+  const auto put = std::string(field_include) + "int put(struct Tile **slot, Alias *p) { *slot = p; return 1; }\n";
+  const auto inspect = [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto& forward = unit.functions.front();
+    const auto& install = unit.functions.back();
+    const auto params = in.seqs.elements(forward.body.locals);
+    const auto slots = in.seqs.elements(install.body.locals);
+    if (params.size() != 1 || slots.size() != 2) return false;
+    const auto pointer = in.canonical(params.front().type);
+    if (!ast::is_pointer(in, pointer) || ast::cv_of(pointer) != ast::Cv::none ||
+        ast::cv_of(ast::pointee_of(in, pointer)) != ast::Cv::const_ ||
+        !in.types.is<ast::TClass>(ast::pointee_of(in, pointer)) || in.canonical(slots[1].type) != pointer ||
+        in.canonical(slots[0].type) != ast::pointer_to(in, pointer)) return false;
+    for (auto name : {"Supply", "Alias"}) {
+      const auto pos = root.rfind(name);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      if (!site || site->path != field_header || site->offset != layout.find(name)) return false;
+    }
+    if (!tree.is<ast::Compound>(install.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(install.body.tree).stmts);
+    if (body.empty() || !tree.is<ast::ExprStmt>(body.front().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(body.front().id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (in.canonical(store.info.type) != pointer || !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(store.rhs.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+        !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 1) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, install.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    unsigned writes = 0;
+    for (auto id : g.nodes_of(ir::BlockId{0})) {
+      if (g.node(id).op != ir::Op::store) continue;
+      const auto args = g.operands_of(id);
+      const auto addr = g.value(args[1]);
+      if (addr.param || g.node(ir::NodeId(addr.def)).op != ir::Op::load) continue;
+      if (addr.type != ir::Ty::of(ast::pointer_to(in, pointer)) || g.value(args.back()).type != ir::Ty::of(pointer))
+        return false;
+      ++writes;
+    }
+    return writes == 1;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, std::string_view error = {}) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(field_header), layout);
+          s->set_source(tu, field_file, text, "slot.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& object = s->get<pl::Tu>({tu}).object;
+          if (error.empty()) check(object && (text != root || inspect(*s, layout)), text);
+          else check(!object && front.has_errors() && !front.messages.empty() &&
+                     front.messages.front().offset == text.rfind(error), text);
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, layout);
+        return warm.get<pl::Tu>({tu}).object;
+      };
+      verify(root, frozen + api);
+      verify(root, frozen + complete + api);
+      const auto before = verify(put, plain + complete);
+      verify(put, frozen + complete, "p;");
+      const auto repaired = verify(put, plain + complete);
+      check(before && before == repaired, "removing pointee const restores the original slot assignment");
+      verify(std::string(field_include) + "void bad(Supply *const *slot, Alias *p) { *slot = p; }", frozen, "=");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(field_header), frozen + complete + api);
+      cpp.set_source(tu, "/field-edits/use.cpp", root, "slot.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), root);
+    }
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -22358,6 +22459,7 @@ int main(int argc, char** argv) {
     cast_allocator_returns();
     direct_record_offsets();
     postfix_record_array_sizes();
+    const_record_alias_pointees();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
