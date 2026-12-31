@@ -25,6 +25,9 @@ set_tests_properties(daemon.c23_block_enumerators PROPERTIES LABELS "daemon;comp
 add_test(NAME daemon.c23_flexible_copy
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_flexible_copy.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_flexible_copy PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_flexible_index
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_flexible_index.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_flexible_index PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_post_store_guards
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_post_store_guards.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_post_store_guards PROPERTIES LABELS "daemon;compat")

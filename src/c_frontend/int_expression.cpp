@@ -2101,8 +2101,14 @@ private:
       arrow = false;
     }
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
-    if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
+    // N3096 §§6.5.2.1, 6.7.2.1/20. A flexible member decays at its
+    // declared offset. Subscript scaling requires only the complete
+    // element, never a fabricated array bound or the padded record size.
+    const bool flexible = types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none;
+    if (flexible && (!(indexed_read || use == FieldUse::indexed_member) ||
+                     !admitted_integer_object(in_, types.rec(type).inner)))
       return reject(unsupported_indexed_member);
+    const auto storage_type = flexible ? types.rec(type).inner : type;
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
     // for both reads and stores. The consuming operation promotes a
     // read, and simple assignment converts to the destination type.
@@ -2145,7 +2151,7 @@ private:
         // N3096 §§6.5.2.1, 6.5.16. The same integer family as a
         // scalar subscript. Preserve const for the lvalue check below.
         if (sema::Types::is_volatile(element)) return reject(unsupported_assignment_member_type);
-        if (!admitted_integer_object(in_, element) || !types.fixed_scalar_placement(type))
+        if (!admitted_integer_object(in_, element) || !types.fixed_scalar_placement(storage_type))
           return reject(unsupported_indexed_member);
       }
     } else if (use == FieldUse::update) {
@@ -2159,7 +2165,7 @@ private:
         return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_scalar_member_type);
       }
     } else if (array) {
-      if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
+      if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(storage_type))
         return reject(unsupported_scalar_member_type);
     } else if (use == FieldUse::pointer_argument) {
       if (member->field.bit_width || sema::Types::is_volatile(type) ||

@@ -3996,7 +3996,7 @@ void flexible_record_edits(const ast::Target& target, ast::Compatibility mode) {
   reject(bytes + "struct Packet global = { 1 };", "{");
   reject(bytes + "unsigned long f(void) { return sizeof(struct Packet[2]); }", "struct Packet");
   reject(bytes + "unsigned long f(void) { return alignof(struct Packet[2]); }", "Packet");
-  reject(bytes + "int f(struct Packet *s) { return s->data[0]; }", "data");
+  accept(bytes + "int f(struct Packet *s) { return s->data[0]; }");
   config.standard = ycxx::lex::SourceStandard::cxx26;
   pl::Session cpp;
   cpp.set_source(tu, "fixed.cpp", one + "static_assert(sizeof(Packet) == 4 && alignof(Packet) == 2);"
