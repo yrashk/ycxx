@@ -1261,8 +1261,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Bound this subset to four integer fields or one fixed array of
     // up to eight ints. The shared ABI classifier chooses the transport.
     const auto integer = ast::builtin(in, ast::Builtin::int_);
-    const auto parameter_field = [&](ast::QualType field) {
-      if (field == integer) return true;
+    const auto parameter_field = [&](ast::QualType field, bool bit_field) {
+      // Named bit-fields travel in their containing record. The ABI
+      // classifier uses their occupied bits, not a promoted argument.
+      if (field == integer || (bit_field && field == ast::builtin(in, ast::Builtin::unsigned_int))) return true;
       if (members.size() != 1 || !types.is_array(field) || ast::cv_of(field) != ast::Cv::none) return false;
       const auto array = types.rec(field);
       return array.bound > 0 && array.bound <= 8 && in.canonical(array.inner) == integer;
@@ -1270,7 +1272,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     limits.integer_parameter_shape = native_layout && tagged && !is_union && !flexible && padding.empty() && members.size() <= 4;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
-      if (member.bit_width || !parameter_field(field)) limits.integer_parameter_shape = false;
+      if (!parameter_field(field, member.bit_width != 0)) limits.integer_parameter_shape = false;
       const auto element = types.innermost_array_element(field);
       if (!limits.const_member && (types.is_const(field) || types.is_const(element)))
         limits.const_member = member.name_token;

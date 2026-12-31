@@ -7803,6 +7803,28 @@ void integer_bit_field_updates() {
   }
 }
 
+// #4821. N3096 §§6.5.2.2, 6.7.2.1, 6.9.1. The incoming object
+// changes from one to two register units when the header changes.
+void value_bit_fields() {
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int extract(struct Word value) { return value.code; }\n"
+      "struct Word echo(struct Word value) { return value; }\n";
+  field_edits(root, "struct Word { unsigned code : 6; };\n",
+      "struct Word { int a; int b; signed int code : 17; };\n",
+      {{"struct Word { volatile unsigned code : 6; };\n", "Word"}},
+      [&](pl::Session& s, const std::string&) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    for (const auto& fn : unit.functions) {
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+    }
+    const auto& extract = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    return std::ranges::count(extract.body->nodes, ir::Op::bit_field_load, &ir::Node::op) == 1;
+  });
+}
+
 // #4722. N3096 §§6.3.1.1, 6.3.1.8, 6.5.7 and 6.5.16.2.
 void unsigned_member_compounds() {
   namespace ast = ycxx::ast;
@@ -22829,6 +22851,7 @@ int main(int argc, char** argv) {
     generic_bit_field_profiles();
     integer_bit_field_stores();
     integer_bit_field_updates();
+    value_bit_fields();
     nested_payload_stores();
     nested_link_arguments();
     automatic_enum_objects();
