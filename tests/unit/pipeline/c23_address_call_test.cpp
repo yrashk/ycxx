@@ -1496,13 +1496,14 @@ void empty_array_members() {
     }
   }
   pl::Session s;
-  for (const auto& text : {initial + "int f(void) { struct Packet p = {17, {1}, 31}; return 0; }",
-                           unstable + "int f(void) { struct Packet p = {17, {}, 31}; return 0; }"}) {
-    source(s, file, text);
-    const auto& front = s.get<pl::TuFront>(tu);
-    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
-          front.messages.front().offset == text.rfind('{'), "unsupported array clause at its opening brace");
-  }
+  source(s, file, initial + "int f(void) { struct Packet p = {17, {1}, 31}; return p.after; }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "partial byte array member preserves the following field");
+  const auto text = unstable + "int f(void) { struct Packet p = {17, {}, 31}; return 0; }";
+  source(s, file, text);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == text.rfind('{'), "unsupported array clause at its opening brace");
 }
 
 // #4578. N3096 §§6.2.4, 6.3.2.1, 6.5.2.1 and 6.7.10.

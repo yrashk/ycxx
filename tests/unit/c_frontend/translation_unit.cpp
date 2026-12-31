@@ -15470,9 +15470,9 @@ int main() {
   pointer_config.standard = lex::SourceStandard::c23;
   pp::Session pointer_session(host, pointer_config);
 
-  // #4649. N3096 §§6.3.2.1, 6.5.16.1 and 6.7.10. Empty and omitted
+  // #4649. N3096 §§6.3.2.1, 6.5.16.1 and 6.7.10. Empty and partial
   // clauses initialize the entire array without dropping element const.
-  for (const std::string_view clause : {"{}", "{11}", "{11, {}, 23}"}) {
+  for (const std::string_view clause : {"{}", "{11}", "{11, {}, 23}", "{11, {1}, 23}"}) {
     const auto text = std::format(
         "int read(const int *); struct Frozen {{ int before; const int values[3]; int after; }}; "
         "int f(void) {{ struct Frozen r = {}; return read(r.values); }}", clause);
@@ -15486,16 +15486,27 @@ int main() {
     if (slots.size() != 1) continue;
     const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init;
     const auto fields = in.ast.children(in.ast.get<ast::InitList>(init.id).elems);
-    check(fields.size() == 3 && in.ast.is<ast::ValueInit>(fields[1].id), text);
-    if (fields.size() != 3 || !in.ast.is<ast::ValueInit>(fields[1].id)) continue;
+    check(fields.size() == 3, text);
+    if (fields.size() != 3) continue;
     const auto element = ast::with_cv(ast::builtin(in, ast::Builtin::int_), ast::Cv::const_);
     const auto array = ast::array_of(in, target, element, ast::int_value(in, target, target.size_type, 3));
     const auto written = clause.contains(',');
     const auto site = input.region.site(fn.begin + 1 + init.at + fields[1].at).offset;
-    check(in.ast.get<ast::ValueInit>(fields[1].id).info.type == array &&
-          site == (written ? text.rfind('{') : text.find('}', text.find("r ="))) &&
-          (!written || in.ast.width(fields[1].id) == 2),
-          "the const array retains its empty braces or the enclosing closing brace");
+    if (clause.contains("{1}")) {
+      check(in.ast.is<ast::InitList>(fields[1].id), text);
+      if (!in.ast.is<ast::InitList>(fields[1].id)) continue;
+      const auto list = in.ast.get<ast::InitList>(fields[1].id);
+      const auto cells = in.ast.children(list.elems);
+      check(list.info.type == array && site == text.rfind('{') && cells.size() == 3 &&
+            in.ast.is<ast::Literal>(cells[0].id) && in.ast.is<ast::ValueInit>(cells[1].id) &&
+            in.ast.is<ast::ValueInit>(cells[2].id), "const array retains its first clause and zeros the tail");
+    } else {
+      check(in.ast.is<ast::ValueInit>(fields[1].id) &&
+            in.ast.get<ast::ValueInit>(fields[1].id).info.type == array &&
+            site == (written ? text.rfind('{') : text.find('}', text.find("r ="))) &&
+            (!written || in.ast.width(fields[1].id) == 2),
+            "the const array retains its empty braces or the enclosing closing brace");
+    }
     const auto call = in.ast.get<ast::Call>(returned_expression(in, fn));
     const auto args = in.ast.children(call.args);
     check(args.size() == 1 && in.ast.is<ast::ImplicitConversion>(args[0].id), text);
@@ -15519,7 +15530,6 @@ int main() {
     // Valid C outside the current subset. The diagnostic belongs to the initializer clause.
     reject_at("struct F { volatile int a[3]; }; int f(void) { struct F r = {}; return 0; }", "};");
     reject_at("struct F { volatile int a[3]; }; int f(void) { struct F r = {{}}; return 0; }", "{");
-    reject_at("struct F { const int a[3]; }; int f(void) { struct F r = {{1}}; return 0; }", "{");
   }
   // #4670. N3096 §§6.3.2.1, 6.5.16 and 6.5.16.1. Only the source
   // undergoes lvalue conversion, even when both names denote the same object.
