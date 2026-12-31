@@ -273,4 +273,70 @@ with patch.object(zipfile.ZipExtFile, 'read', bounded):
     assert refresh() == current
 with patch.object(zipfile.ZipExtFile, 'read', lambda member, n: bounded(member, n).replace(b': ', b':', 1)):
     assert refresh() is None
+
+
+def check_clause_map():
+    import tomllib
+
+    # Use the checked-in draft inventory independently of regular test discovery.
+    inventory = Path(__file__).resolve().parents[2] / 'docs/c23-clauses.toml'
+    clauses = tomllib.loads(inventory.read_text())['clauses']
+    references = Counter('own/c23/' + path for clause in clauses for path in clause.get('tests', []))
+    absent = data['clause_map']
+    assert absent['revision'] == checkout and absent['draft'] == 'WG14 N3220'
+    assert absent['reconciliation'] == 'pending'
+    assert len(absent['clauses']) == len(clauses)
+    for source, entry in zip(clauses, absent['clauses']):
+        assert (entry['id'], entry['title']) == (source['id'], source['title'])
+        assert entry['tests'] == sorted('own/c23/' + t for t in set(source.get('tests', [])))
+
+    unknown = dict.fromkeys(data['hosts'], 'UNMEASURED')
+    assert absent['cases'] == dict.fromkeys(references, unknown)
+    assert absent['wg14'] == {}
+    # A historical pass must never fill a missing current observation.
+    old_pass = next(c['name'] for c in cases if c['outcome'] == 'PASS' and c['name'] in references)
+    shared = next(name for name, count in references.items() if count > 1 and name.endswith('.run.c'))
+    example = shared.replace('own/', 'wg14/', 1)
+    codes = {'linux-x86_64': 'PASS', 'linux-arm64': 'FAIL', 'darwin-arm64': 'UNSUPPORTED'}
+    # Supply only part of the mapping. Include an unmapped own case and a
+    # WG14 example whose relative path collides with a mapped fixture.
+    reports = {host: {shared: code, example: 'PASS', run: 'PASS'} for host, code in codes.items()}
+    measured = current | {'results': reports}
+    stale_page, stale = c23.page(checkout, measured | {'revision': revision})
+    assert stale['clause_map'] == absent and stale_page == page
+    rendered, payload = c23.page(checkout, measured)
+    mapping = payload['clause_map']
+    assert mapping['clauses'] == absent['clauses']
+    assert mapping['cases'] == absent['cases'] | {shared: codes}
+    assert mapping['wg14'] == {example: dict.fromkeys(codes, 'PASS')}
+    for name in (old_pass, 'own/c23/first-native/link/c-to-c', 'own/c23/procedural/mixed',
+                 'own/c23/structures/mixed'):
+        assert mapping['cases'][name] == unknown, name
+
+    # Each clause links to its fixture. Stage totals count the fixture once.
+    source = f'/blob/{checkout}/tests/{shared}'
+    assert page.body.count(source) == references[shared]
+    assert rendered.body.count(source) == references[shared] + 1
+    for clause in mapping['clauses']:
+        if shared in clause['tests']:
+            anchor = 'clause-' + clause['id']
+            assert f'id="{anchor}"' in rendered.body and f'#{anchor})' in rendered.markdown
+    missing_runs = sum(n.endswith('.run.c') for n in references) - 1
+    missing_cell = f'{missing_runs} UNMEASURED'
+    totals = [f'1 PASS, {missing_cell}', f'1 FAIL, {missing_cell}', f'{missing_cell}, 1 UNSUPPORTED']
+    assert '<th>Run</th><td>' + '</td><td>'.join(totals) + '</td>' in rendered.body
+    assert '| Run | ' + ' | '.join(totals) + ' |' in rendered.markdown
+    for text in (page.body, page.markdown):
+        own = text.split('Mapped YCXX fixtures · ', 1)[1].split('WG14 observed cases · ', 1)[0]
+        assert 'UNMEASURED' in own and 'PASS' not in own
+    for text in (rendered.body, rendered.markdown):
+        assert 'WG14 N3220' in text and 'pending' in text
+        assert source in text and f'/blob/{checkout}/tests/{example}' in text
+        own = text.split('Mapped YCXX fixtures · ', 1)[1].split('WG14 observed cases · ', 1)[0]
+        assert own.startswith(str(len(references)))
+        assert own.count('1 PASS') == 1 and own.count('1 FAIL') == 1 and own.count('1 UNSUPPORTED') == 1
+        assert 'WG14 observed cases · 1' in text
+
+
+check_clause_map()
 print('site C23 evidence: ok')
