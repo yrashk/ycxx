@@ -7825,6 +7825,25 @@ void value_bit_fields() {
   });
 }
 
+// #4823. N3096 §6.7.10. Unnamed fields affect layout only.
+void initialized_bit_fields() {
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int read(unsigned int n) { struct Item v = {.code = n, .bias = -2}; return v.code + v.bias; }\n";
+  field_edits(root, "struct Item { unsigned code:3; signed int bias:5; };\n",
+      "struct Item { signed int bias:7; unsigned : 0; unsigned code:11; };\n",
+      {{"struct Item { unsigned code:3; signed int other:5; };\n", "bias"}},
+      [&](pl::Session& s, const std::string&) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& nodes = generated.body->nodes;
+    return std::ranges::count(nodes, ir::Op::bit_field_store, &ir::Node::op) == 2 &&
+           std::ranges::count(nodes, ir::Op::bit_field_load, &ir::Node::op) == 2;
+  });
+}
+
 // #4722. N3096 §§6.3.1.1, 6.3.1.8, 6.5.7 and 6.5.16.2.
 void unsigned_member_compounds() {
   namespace ast = ycxx::ast;
@@ -22852,6 +22871,7 @@ int main(int argc, char** argv) {
     integer_bit_field_stores();
     integer_bit_field_updates();
     value_bit_fields();
+    initialized_bit_fields();
     nested_payload_stores();
     nested_link_arguments();
     automatic_enum_objects();

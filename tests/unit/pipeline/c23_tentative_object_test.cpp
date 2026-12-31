@@ -10281,7 +10281,12 @@ void mixed_integer_record_literals(const ast::Target& target, ast::Compatibility
   check(before && after && before != after, "257 wraps to one only in the byte field");
   edit(invalid);
   check(edit(narrow) == before, "repair restores the original conversions, layout and object");
-  for (const auto member : {"const int code", "volatile int code", "unsigned code : 5"}) {
+  // #4823. An empty literal initializes even a narrowed integer field.
+  const auto bits = declaration("unsigned code : 5");
+  warm.set_source(tu, file, bits + "int read(void) { return (struct Data){}.gap; }", "use.o", {}, config);
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object,
+        "an empty literal containing a bit-field materializes a zeroed object");
+  for (const auto member : {"const int code", "volatile int code"}) {
     const auto fields = declaration(member);
     const auto prefix = fields + "int bad(void) { return ";
     warm.set_source(tu, file, prefix + "(struct Data){}.gap; }", "use.o", {}, config);

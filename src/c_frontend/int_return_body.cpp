@@ -972,7 +972,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // converts each value to its own field type before aggregate storage.
     return !record.flexible && std::ranges::all_of(record.members, [&](const auto& field) {
       const auto type = in.canonical(field.type);
-      if (field.bit_width || ast::cv_of(type) != ast::Cv::none) return false;
+      if (ast::cv_of(type) != ast::Cv::none) return false;
       if (nested && local_types && in.types.is<ast::TClass>(type)) {
         const auto child = local_types->nested(type);
         return child && check(*child, false);
@@ -1036,7 +1036,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto type = in.canonical(member.type);
       const bool pointer = ast::is_pointer(in, type);
       const bool callback = pointer && ast::is_function(in, ast::pointee_of(in, type));
-      if (member.bit_width || ast::cv_of(type) != ast::Cv::none)
+      // Automatic InitList lowering already stores into the physical
+      // field at its declared width. Static packing is checked separately.
+      if ((is_static && member.bit_width) || ast::cv_of(type) != ast::Cv::none)
         return failure(unsupported_local_initializer, pos);
       // The record declaration checked the nonfixed enum's compatible
       // integer. Keep its nominal type through assignment conversion.
