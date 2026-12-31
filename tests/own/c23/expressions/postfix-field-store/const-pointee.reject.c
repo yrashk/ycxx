@@ -3,6 +3,6 @@ struct Reader { const int *cursor; };
 void bad(struct Reader *p, int x) {
     *p->cursor++ = x;
 }
-//! error[ycxx]@4:9
+//! error[ycxx]@4:18
 //! error[gcc]@4:18
 //! error[clang]@4:18

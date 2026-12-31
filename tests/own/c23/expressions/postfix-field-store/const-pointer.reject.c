@@ -3,6 +3,6 @@ struct Fixed { int *const cursor; };
 void bad(struct Fixed *p, int x) {
     *p->cursor++ = x;
 }
-//! error[ycxx]@4:9
+//! error[ycxx]@4:15
 //! error[gcc]@4:15
 //! error[clang]@4:15

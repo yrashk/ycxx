@@ -7702,7 +7702,7 @@ void postincrement_pointer_member_store() {
   const std::string first = "struct Output { unsigned char *cursor; int pad; };\n";
   const std::string moved = "struct Output { int pad; int *cursor; };\n";
   field_edits(root, first, moved,
-      {{"struct Output { int *const cursor; };\n", "cursor"},
+      {{"struct Output { int *const cursor; };\n", "++"},
        {"struct Output { const int *cursor; };\n", "="},
        {"struct Output { int *volatile cursor; };\n", "cursor"},
        {"struct Output { volatile int *cursor; };\n", "cursor"}},
