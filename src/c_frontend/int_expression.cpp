@@ -982,9 +982,9 @@ private:
             const bool void_statement = discarded_void && discarded_root_ == begin;
             if (!indirect && (fn.ret == int_type || enum_call || void_statement) && record_pointer(in_, param))
               assigned_argument_ = at;
-          } else if (kind() == Tk::amp && (record_pointer(in_, param) || context_pointer(param))) {
+          } else if (kind() == Tk::amp) {
             // N3096 §6.3.2.3. Form the object address before converting
-            // to void pointer so the normal qualifier check sees its type.
+            // to void pointer or diagnosing an incompatible pointer type.
             record_operand_site_ = at;
           }
         }
