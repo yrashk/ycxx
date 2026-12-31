@@ -1400,7 +1400,7 @@ private:
               // statement context and the enclosing jump checks.
               const bool arrow = record_operand_site_ == pos_ && pos_ + 1 < end_ &&
                                  region_.tokens[pos_ + 1].kind == Tk::arrow;
-              const bool receiver = (indexed || arrow) && calls_->record_store.has_value();
+              const bool receiver = (indexed && calls_->record_store.has_value()) || arrow;
               const bool assigned_read = (guard_read || assigned_argument_ == pos_ || receiver) &&
                                          calls_->assigned_slot &&
                                          (*calls_->assigned_slot)(*slot);
@@ -2729,6 +2729,15 @@ private:
       if (!cast) return failure_at(type_at, record_store_cast);
       if (*cast != in_.canonical(destination))
         return failure_at(type_at, member ? record_member_cast_type : record_store_type);
+      // N3096 §§6.3.2.3/7, 6.5.4. Interpret an explicitly cast
+      // opaque field exactly as in a fixed argument. Require the
+      // complete initializer or RHS before publishing a first store.
+      if (!member && end_ - pos_ == 3 && region_.tokens[pos_ + 1].kind == Tk::arrow) {
+        pos_ = start;
+        auto field = record_cast_operand(depth, false);
+        if (!field || (*field && pos_ != end_)) return failure_at(start, record_store_value);
+        return *field;
+      }
     }
     const auto operand = pos_;
     if (member) {

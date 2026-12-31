@@ -11554,6 +11554,84 @@ void forward_enum_parameters() {
         front.messages.front().offset == hidden.rfind("x)"), hidden);
 }
 
+// #4762. N3096 §§6.3.2.3, 6.5.2.3, 6.5.4 and 6.5.16.1.
+// The caller has converted a State pointer to an opaque handle.
+void opaque_field_first_assignment() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "struct Hidden; typedef struct State { int key; } State;\n";
+  const auto first = types + "struct User { struct Hidden *opaque; int pad; };\n";
+  const auto moved = types + "struct User { int pad; struct Hidden *opaque; };\n";
+  const std::string start = "int set(struct User *s, int n) { State *p; ";
+  const std::string assign = "p = (State *)s->opaque; ";
+  const std::string tail = "p->key = n; return n; }";
+  const auto root = field_include + start + assign + tail;
+  field_edits(root, first, moved,
+      {{types + "struct User { struct Hidden *other; };\n", "opaque"},
+       {types + "struct User { struct Hidden *volatile opaque; };\n", "opaque"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 3 || !(slots[2].flags & ast::local_flag::indeterminate) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto target = in.canonical(slots[2].type);
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 4 || !tree.is<ast::ExprStmt>(body[1].id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(body[1].id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (store.op != ast::AssignOp::assign || !tree.is<ast::LocalRef>(store.lhs.id) ||
+        tree.get<ast::LocalRef>(store.lhs.id).local != 2 || !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+    const auto cast = tree.get<ast::ImplicitConversion>(store.rhs.id);
+    if (cast.conversion != ast::ConversionKind::reinterpret || in.canonical(cast.info.type) != target ||
+        cast.operand.at != 4 || !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) == target ||
+        !tree.is<ast::Member>(read.operand.id)) return false;
+    const auto field = tree.get<ast::Member>(read.operand.id);
+    const auto at = fn.body_offset + body[1].at + expr.at + discard.operand.at + store.rhs.at;
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find("opaque"))});
+    if (!field.arrow || field.field != (layout == first ? 0u : 1u) ||
+        !site || site->path != field_header || site->offset != layout.find("opaque") ||
+        s.byte_offset(tu, {fn.item, at}) != root.find("(State *)") ||
+        s.byte_offset(tu, {fn.item, at + 6}) != root.find("opaque")) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    if (std::ranges::count(g.nodes, ir::Op::ptr_reinterpret, &ir::Node::op) != 1) return false;
+    std::optional<ir::ValueId> converted, pointer;
+    unsigned reads = 0, uses = 0;
+    for (auto node : g.nodes_of(ir::BlockId{0})) {
+      const auto op = g.node(node).op;
+      const auto args = g.operands_of(node);
+      if (op == ir::Op::load && g.value(g.results_of(node).back()).type == ir::Ty::of(in.canonical(read.info.type)))
+        ++reads;
+      if (op == ir::Op::ptr_reinterpret) {
+        if (g.node(ir::NodeId(g.value(args.front()).def)).op != ir::Op::load) return false;
+        converted = g.results_of(node).front();
+      }
+      if (op == ir::Op::store && args.back() == converted) pointer = args[1];
+      if (op == ir::Op::load && args[1] == pointer) ++uses;
+    }
+    return reads == 1 && pointer && uses == 1;
+  }, field_include + start + "p = reinterpret_cast<State *>(s->opaque); " + tail);
+  pl::Session s;
+  for (const auto& body : {assign + assign, "if (n) { " + assign + "} "}) {
+    const auto text = first + start + body + tail;
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(body.starts_with("if") ? "p->key" : "p ="), text);
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19941,6 +20019,7 @@ int main(int argc, char** argv) {
     indexed_pointer_field_updates();
     enum_parameter_definitions();
     forward_enum_parameters();
+    opaque_field_first_assignment();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
