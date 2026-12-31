@@ -1565,6 +1565,32 @@ A missing host report leaves that host unmeasured.
 Require a successful job as well as all 364 passing rows. The final compiler
 identity and daemon checks can fail after the last row is written.
 
+### Reciprocal C callback ABI checks
+
+On each of the same three hosts, run the command above for that host
+with `--callback-abi` in place of `--record-abi` (#4901). Each provider
+uses its own `mixed.run.c`, `observer.cpp`, `provider.h`, `api.h` and
+`checks.h` from `tests/own/c23/expressions/`.
+
+- `callback-storage` checks function identity, initialization and
+  updates through shared objects (#4869).
+- `linked-callbacks` replaces callbacks in a variable and table across
+  translation units and checks the calls before and after replacement (#4871).
+- `callback-parameter-bounds` calls a C++ function through C function
+  pointers whose array parameters use omitted, fixed and shadowed bounds (#4875).
+
+Each host requires 12 peer controls and 144 mixed runs, separate from
+the 364 record checks. Both peers run at `-O0` and `-O2`. The mixed runs
+use both compiler directions and all three YCXX profiles, cold and
+resident. Replace the YCXX path with `--peers-only` to run just the controls.
+
+CI attempts both suites even if the first fails and retains failed rows.
+Check `c23-callback-abi-<host>` for all 156 passing rows and require a
+successful job. The runner compares hashes of all five inputs, both
+objects and the executable between cold and resident runs. It also
+checks the YCXX binary hash and resident daemon identity. Only a native
+execution provides runtime evidence for that host.
+
 ## Atomic, initialization and advanced integer cases
 
 On x86-64 Linux with glibc 2.41, the #3434 runner at `037e59ce8` replayed
