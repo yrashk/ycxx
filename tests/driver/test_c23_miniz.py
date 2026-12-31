@@ -20,6 +20,49 @@ finally:
 
 
 PROVIDER_STAGES = ('provider-validation', 'provider-reuse')
+# Independent of the parser's table. docs/TRACE.md lists these query outcomes.
+OUTCOMES = ('executed', 'cutoff', 'verified', 'reused', 'durable', 'input',
+            'recomputed', 'waited', 'failed', 'stopped')
+
+
+def records(events, summary):
+    return [*events, dict(summary=summary), dict(exit_status=0, diagnostics='')]
+
+
+class MinizTrace(unittest.TestCase):
+    def test_each_count_is_required_and_exact(self):
+        root = dict(id=1, kind='Build', parent=0, outcome='reused')
+        counts = dict.fromkeys(OUTCOMES, 0)
+        counts.update(reused=1, events=1)
+        gate.trace(records([root], counts), 0, {})
+        for key, value in counts.items():
+            for fault in ('missing', 'boolean', 'mismatch'):
+                with self.subTest(key=key, fault=fault):
+                    summary = counts.copy()
+                    if fault == 'missing':
+                        del summary[key]
+                    elif fault == 'boolean':
+                        summary[key] = bool(value)
+                    else:
+                        summary[key] += 1
+                    with self.assertRaises(ValueError):
+                        gate.trace(records([root], summary), 0, {})
+
+    def test_each_outcome_matches_its_own_events(self):
+        events = [dict(id=1, kind='Build', parent=0, outcome='executed')]
+        events.extend(dict(id=i, kind='Tu', parent=1, outcome=name)
+                      for i, name in enumerate(OUTCOMES, 2))
+        counts = dict.fromkeys(OUTCOMES, 1)
+        counts.update(executed=2, events=len(events))
+        gate.trace(records(events, counts), 0, {})
+        # Preserve both the number of events and the sum of all outcome counts.
+        for key in OUTCOMES:
+            with self.subTest(key=key):
+                summary = counts.copy()
+                summary[key] -= 1
+                summary['verified' if key == 'reused' else 'reused'] += 1
+                with self.assertRaises(ValueError):
+                    gate.trace(records(events, summary), 0, {})
 
 
 # by design: the matrix reads the resident process's VmHWM from Linux procfs.
@@ -64,24 +107,31 @@ class MinizEvidence(unittest.TestCase):
                         outcome = 'reused' if outcome == 'executed' else 'executed'
                     if target and fault == stage + '-verified':
                         outcome = 'verified'
+                    if target and fault == stage + '-unknown-root':
+                        outcome = 'unknown'
                     events = [dict(id=1, kind='Build', parent=0, outcome=outcome)]
-                    if outcome == 'verified':
+                    if outcome == 'verified' and not (target and fault == stage + '-no-hit'):
                         events.append(dict(id=2, kind='Tu', parent=1, outcome='reused'))
-                    for dependency in ('cutoff', 'executed'):
-                        if target and fault == stage + '-' + dependency:
+                    for dependency in ('cutoff', 'executed', 'unknown'):
+                        if target and fault in (stage + '-' + dependency, stage + '-hide-' + dependency):
                             events.append(dict(id=len(events) + 1, kind='Tu', parent=1, outcome=dependency))
-                    counts = {key: sum(event['outcome'] == key for event in events)
-                              for key in ('executed', 'reused', 'cutoff')}
-                    # Mutate one field at a time, keeping the other checks satisfied.
-                    if target and fault == stage + '-unknown':
-                        events[0]['outcome'] = 'unknown'
+                    counts = dict.fromkeys(OUTCOMES, 0)
+                    for event in events:
+                        key = event['outcome']
+                        if target and fault == stage + '-hide-' + key:
+                            key = 'reused'
+                        counts[key] = counts.get(key, 0) + 1
                     if target and fault == stage + '-empty':
                         counts['reused'] = 0
-                    gate.trace([
-                        *events,
-                        dict(summary=dict(**counts, events=len(events))),
-                        dict(exit_status=0, diagnostics=''),
-                    ], 0, row)
+                    summary = dict(**counts, events=len(events))
+                    if target and fault == stage + '-null-summary':
+                        summary = None
+                    if target and fault == stage + '-list-summary':
+                        summary = [summary]
+                    if target and fault == stage + '-missing-id':
+                        # A parser skipping id-less records would see matching totals.
+                        events.append(dict(kind='Tu', parent=1, outcome='executed'))
+                    gate.trace(records(events, summary), 0, row)
 
             def inject(stage, action, **fields):
                 # Corrupt just one request and restore its input before the next
@@ -176,7 +226,7 @@ class MinizEvidence(unittest.TestCase):
                 self.assertEqual(self.totals[stage], [count * 2 // 3, count])
 
     def test_validation_requires_a_known_build_outcome(self):
-        self.matrix('provider-validation-unknown')
+        self.matrix('provider-validation-unknown-root')
         self.assertEqual(self.totals['provider-validation'], [12, 18])
         self.assertEqual(self.totals['provider-reuse'], [18, 18])
 
@@ -191,6 +241,29 @@ class MinizEvidence(unittest.TestCase):
             with self.subTest(stage=stage, fault=fault):
                 self.matrix(stage + '-' + fault)
                 self.assertEqual(self.totals[stage], [4, 6] if stage == 'repeat' else [12, 18])
+
+    def test_unknown_child_with_its_own_summary_key(self):
+        self.matrix('provider-reuse-unknown')
+        self.assertEqual(self.totals['provider-reuse'], [12, 18])
+
+    def test_verified_validation_still_requires_reuse(self):
+        self.matrix('provider-validation-no-hit')
+        self.assertEqual(self.totals['provider-validation'], [15, 18])
+        self.assertEqual(self.totals['provider-reuse'], [18, 18])
+
+    def test_malformed_traces_keep_denominators(self):
+        stages = ('repeat', *PROVIDER_STAGES)
+        faults = ('hide-executed', 'hide-cutoff', 'hide-unknown', 'null-summary',
+                  'list-summary', 'missing-id')
+        for stage, fault in itertools.product(stages, faults):
+            with self.subTest(stage=stage, fault=fault):
+                self.matrix(stage + '-' + fault)
+                for phase in stages:
+                    count = 6 if phase == 'repeat' else 18
+                    passed = count * 2 // 3 if phase == stage else count
+                    self.assertEqual(self.totals[phase], [passed, count])
+                self.assertEqual(self.totals['restore'], [6, 6])
+                self.assertEqual(self.totals['native-cross'], [768, 768])
 
     def test_provider_bytes(self):
         for stage, when in itertools.product(PROVIDER_STAGES, ('before', 'after')):

@@ -905,6 +905,83 @@ void record_prototype_result_header(const ast::Target& target, ast::Compatibilit
         "restoring the forward header restores the same prototype, source sites and empty object");
 }
 
+// #3818. N3096 §§6.2.7, 6.7.6.3, 6.7.8. A macro supplying a
+// result and parameter shares one invocation site across both roles.
+void record_prototype_macro_roles(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/c23-macro-roles/probe.c";
+  constexpr auto header = "/c23-macro-roles/variant.h";
+  constexpr std::string_view root = "#include \"variant.h\"\nextern DECL;\nLeft visit(struct Node *);\n";
+  constexpr std::string_view aliases = "typedef struct Node Left;\ntypedef struct Node Right;\n";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto prepare = [&](pl::Session& session) {
+    session.set_source(c, file, std::string(root), "probe.o", {}, config);
+  };
+  pl::Session warm;
+  prepare(warm);
+  using Ids = std::pair<ast::Fp128, ast::Fp128>;
+  std::optional<Ids> baseline;
+  const auto edit = [&](std::string_view result, std::string_view parameter) {
+    const auto macro = std::format("#define DECL {} visit({} *p)\n", result, parameter);
+    pl::Session cold;
+    prepare(cold);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), std::string(aliases) + macro);
+      const auto site = definition(*session, c, file, root.find("DECL"));
+      const auto& front = session->get<pl::TuFront>(c);
+      const auto object = session->get<pl::Tu>({c}).object;
+      if (parameter == "Missing") {
+        check(front.has_errors() && !site && !object,
+              "an unknown parameter alias withdraws the shared invocation binding and previous object");
+        continue;
+      }
+      const auto direct = definition(*session, c, file, root.find("Left"));
+      check(!front.has_errors() && direct && direct->path == header && direct->offset == aliases.find("Left") &&
+            (result == parameter ? site && site->path == header && site->offset == aliases.find(result) : !site),
+            "only a unique declaration across both roles resolves DECL, independently of the written redeclaration");
+      const auto trace = trace_value(*session, c);
+      const auto role = [&](std::string_view kind, std::string_view name, std::size_t column) {
+        return std::format("C prototype {} typedef {} at {}:2:8 (spelled at {}:3:{}) declared at {}:{}:21",
+                           kind, name, file, header, column, header, name == "Left" ? 1 : 2);
+      };
+      check(trace.contains(role("result record", result, macro.find(result) + 1)) &&
+            trace.contains(role("record", parameter, macro.rfind(parameter) + 1)) &&
+            trace.contains(std::format("C prototype result record typedef Left at {}:3:1 declared at {}:1:21",
+                                       file, header)),
+            "the two replacement-list spellings and the independent result use retain distinct trace sites");
+      const auto& unit = session->get<pl::TuUnit>(c);
+      auto& in = session->interners();
+      const auto fn = std::ranges::find(unit.entities, std::string_view("visit"), &pl::Entity::name);
+      if (fn == unit.entities.end() || !in.types.is<ast::TFunction>(in.canonical(fn->type))) {
+        check(false, "both declarations publish the same visit function");
+        continue;
+      }
+      const auto type = in.canonical(fn->type);
+      const auto& prototype = in.types.get<ast::TFunction>(type);
+      const auto params = in.seqs.elements(prototype.params);
+      const auto node = prototype.ret;
+      const Ids ids{in.entities.fp(fn->id), in.types.fp(type)};
+      if (!baseline) baseline = ids;
+      check(ids == *baseline && in.types.is<ast::TClass>(node) &&
+            prototype.linkage == ast::LangLinkage::c && params.size() == 1 &&
+            in.types.is<ast::TPointer>(params.front()) && in.types.get<ast::TPointer>(params.front()).pointee == node &&
+            std::ranges::count(unit.entities, std::string_view("visit"), &pl::Entity::name) == 1 &&
+            unit.functions.empty() && front.shapes.classes.empty() && object && object->symbols.empty() &&
+            std::ranges::none_of(object->sections, [](const auto& section) { return !section.relocs.empty(); }),
+            "alias edits preserve one incomplete nominal C signature and an empty declaration-only object");
+    }
+    check(warm.get<pl::Tu>({c}).object == cold.get<pl::Tu>({c}).object &&
+          trace_value(warm, c) == trace_value(cold, c), "resident macro edits agree with cold traces and objects");
+  };
+  edit("Left", "Left");
+  edit("Left", "Right");
+  edit("Right", "Right");
+  edit("Left", "Missing");
+  edit("Left", "Left");
+}
+
 // #3652. N3096 §§6.2.1, 6.2.3, 6.7.6.3 and 6.7.8.
 // Adapt b5468e704 to exercise both kinds of prototype references.
 void record_typedef_references(const ast::Target& target, ast::Compatibility mode) {
@@ -1510,6 +1587,7 @@ int main() {
       enum_prototype_source_facts(*target, mode, true);
       record_typedef_references(*target, mode);
       record_prototype_result_header(*target, mode);
+      record_prototype_macro_roles(*target, mode);
       record_prototype_parameter_header(*target, mode);
       parameter_tag_references(*target, mode);
       enum_tag_record_members(*target, mode);

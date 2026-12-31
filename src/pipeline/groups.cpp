@@ -656,7 +656,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
   out.assertion_enumerators = std::move(analyzed->assertion_enumerators);
   out.member_bound_enumerators = std::move(analyzed->member_bound_enumerators);
   out.body_enumerators = std::move(analyzed->body_enumerators);
-  out.member_record_types = std::move(analyzed->member_record_types);
+  out.record_type_uses = std::move(analyzed->record_type_uses);
   out.enum_tag_uses = std::move(analyzed->enum_tag_uses);
   out.layout_references = std::move(analyzed->layout_references);
   out.local_struct_tags = std::move(analyzed->local_struct_tags);

@@ -1022,7 +1022,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // reference independently of the shared nominal layout.
         if (!inline_record) {
           const auto use = kind(type_site) == identifier ? type_site : type_site + 1;
-          result.member_record_types.emplace_back(use, record_declaration->offset);
+          result.record_type_uses.emplace_back(use, record_declaration->offset);
         }
         // Bound the longest by-value path, even for one-byte records.
         constexpr u32 max_record_depth = 64;
@@ -1208,7 +1208,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return a.name == b.name && a.bit_width == b.bit_width && in.same_type(a.type, b.type);
       };
       const auto matches = [&](const RecordMember& a, const RecordMember& b) {
-        if (!same_field(a, b)) return false;
+        if (!same_field(a, b)) {
+          // Clang 23.1.6 keeps the first Pack definition even when a
+          // later direct field names a differently sized structure (#4405).
+          // This is a redeclaration exception only. Never make the tags
+          // compatible or replace the first member type or its placement.
+          if (compatibility != ast::Compatibility::clang || is_union || a.inline_record || b.inline_record ||
+              a.name != b.name || a.bit_width != b.bit_width) return false;
+          const auto left = in.canonical(a.type);
+          const auto right = in.canonical(b.type);
+          return ast::cv_of(left) == ast::cv_of(right) &&
+                 named_record_kind(left) == kw_struct && named_record_kind(right) == kw_struct;
+        }
         if (!a.inline_record && !b.inline_record) return true;
         // N3096 §§6.2.7/1, 6.7.2.3 example 1. Matching anonymous
         // members may repeat. Only Clang also accepts named fields
@@ -2016,6 +2027,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         return nested_record(result.records.back().type);
       };
+      const auto note_designator = [&](u32 use, u32 declaration) {
+        result.layout_references.emplace_back(use, declaration);
+      };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
@@ -2023,7 +2037,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              remaining_table_bytes, source_item, warn, declare_extern,
                                                              StaticLocalContext::Definition{begin, name_token}},
                                           members, LookupIntEnumerator{body_enumerator},
-                                          va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define},
+                                          va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define, note_designator},
                                           LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});
       if (record_error) return std::unexpected(*record_error);
       if (!sema) {
@@ -2693,6 +2707,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
       // Each comma starts another declarator over the original
       // specifiers. Pointer qualifiers and bounds apply to that alias alone.
+      // Bind the written specifier once, before any declarator adds a
+      // name. Navigation follows each synonym, not the canonical tag.
+      if (alias_specifier && (record_alias || record_pointer(in, **type))) {
+        const auto& binding = typedefs.at(name_at(*alias_specifier));
+        result.record_type_uses.emplace_back(*alias_specifier, binding.at.offset);
+      }
       const bool named_union = record_kind == kw_union;
       const auto first = pos;
       for (;;) {
@@ -3364,13 +3384,13 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_compound_literal_context:
         return "C compound literal currently needs an evaluated operand in the outer function block";
       case unsupported_compound_literal_type:
-        return "C compound literal currently requires unqualified int";
+        return "unsupported C compound literal type (expected unqualified int or a supported structure)";
       case incomplete_compound_literal_type:
         return "C compound literal requires a complete object type or an array of unknown size";
       case unsupported_compound_literal_storage:
         return "C compound literal storage-class specifiers are not supported yet";
       case unsupported_compound_literal_initializer:
-        return "unsupported C int compound literal initializer";
+        return "unsupported C compound literal initializer";
       case excess_compound_literal_initializer:
         return "excess initializer in C scalar compound literal";
       case expected_compound_literal_close_brace:
@@ -3393,7 +3413,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incomplete_structure_destination: return "C structure assignment requires a complete destination type";
       case unmodifiable_structure_destination: return "C structure assignment requires a modifiable destination";
       case unsupported_structure_return_operand:
-        return "C structure return currently requires a parameter of the same structure type";
+        return "C structure return currently requires a parameter or compound literal of the same structure type";
       case incompatible_structure_initializer: return "C structure initializer requires a compatible structure value";
       case unsupported_volatile_structure_initializer: return "volatile C structure copy initialization is not supported";
       case incompatible_structure_source: return "C structure assignment requires compatible structure types";

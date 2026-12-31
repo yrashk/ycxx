@@ -282,6 +282,11 @@ struct EnumCallResult {
 };
 using LookupEnumCall = std::function_ref<EnumCallResult(ast::NameId, ast::QualType)>;
 
+struct LiteralStorage {
+  std::function_ref<std::expected<IntExpression, IntExpressionError>(ast::u32, ast::u32)> record;
+  std::vector<ast::QualType> slots{};
+};
+
 struct IntCallContext {
   // File-scope assertions need only the visible type and object names.
   std::optional<LookupReturnFunction> lookup = std::nullopt;
@@ -305,9 +310,9 @@ struct IntCallContext {
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;
   std::optional<LookupEnumCall> enum_call = std::nullopt;
-  // Root-block expressions draft private int slots after locals. Publish
+  // Root-block expressions draft private object slots after locals. Publish
   // them only after a complete statement succeeds, never during lookup.
-  ast::u32* pending_literals = nullptr;
+  LiteralStorage* pending_literals = nullptr;
 };
 
 // A direct pointer to a nominal record may be passed without access to

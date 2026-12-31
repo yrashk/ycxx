@@ -316,7 +316,7 @@ struct FileScopeDeclarations {
   std::vector<std::pair<ast::u32, ast::u32>> assertion_enumerators;
   std::vector<std::pair<ast::u32, ast::u32>> member_bound_enumerators;
   std::vector<std::pair<ast::u32, ast::u32>> body_enumerators;
-  std::vector<std::pair<ast::u32, ast::u32>> member_record_types;
+  std::vector<std::pair<ast::u32, ast::u32>> record_type_uses;
   std::vector<std::pair<ast::u32, ast::u32>> enum_tag_uses;
   std::vector<std::pair<ast::u32, ast::u32>> layout_references;
   std::vector<std::pair<ast::u32, ast::u32>> local_struct_tags;

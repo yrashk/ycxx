@@ -159,8 +159,7 @@ def compare_provider(row):
 
 
 def trace(records, rc, row):
-    procedural_trace(records, rc, row)
-    summary, = [r['summary'] for r in records if 'summary' in r]
+    summary = procedural_trace(records, rc, row)
     row['cutoff'] = summary['cutoff']
 
 

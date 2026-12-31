@@ -278,6 +278,59 @@ class C23Fixtures(unittest.TestCase):
                         if expected == 'UNRESOLVED':
                             self.assertEqual(steps, [])
 
+    def test_c23_compatibility_selector_is_for_ycxx_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            path = repo / 'profile.accept.c'
+            path.write_text('int value = VALUE;\n')
+            compilers = {name: toolchain.Compiler(name, name, {'syntax'}, standard='c23')
+                         for name in ('ycxx', 'gcc', 'clang')}
+            for name, compiler in compilers.items():
+                ctx = kinds.Ctx(repo, compiler, compilers, 'clang', repo / 'work', 15)
+                for profile in ('clang', 'gcc', 'spec'):
+                    with self.subTest(compiler=name, profile=profile):
+                        flags = ['-pedantic-errors', f'-fcompat={profile}', '-DVALUE=7']
+                        test = discover.Test('own/c23/profile.accept.c', path, 'own', 'accept',
+                                             {'FLAGS': [' '.join(flags)]})
+                        with mock.patch.object(kinds, 'run', return_value=Run(0, '', '', 0)) as run:
+                            code, output, _ = kinds.execute(test, ctx)
+                        self.assertEqual(code, 'PASS', output)
+                        run.assert_called_once()
+                        expected = flags if name == 'ycxx' else ['-pedantic-errors', '-DVALUE=7']
+                        self.assertEqual(run.call_args.args[2], compiler.syntax(path, expected))
+
+                # Filtering before validation could hide an unknown selector or
+                # turn a misplaced selector into a valid -D argument pair.
+                for flags in ('-fcompat=unknown -DVALUE=7', '-D -fcompat=clang VALUE=7'):
+                    with self.subTest(compiler=name, flags=flags):
+                        test = discover.Test('own/c23/profile.accept.c', path, 'own', 'accept',
+                                             {'FLAGS': [flags]})
+                        with mock.patch.object(kinds, 'run', return_value=Run(0, '', '', 0)) as run:
+                            code, output, steps = kinds.execute(test, ctx)
+                        self.assertEqual(code, 'UNRESOLVED', output)
+                        self.assertEqual(steps, [])
+                        run.assert_not_called()
+
+    def test_c23_default_preprocessing_oracle_omits_compatibility_selector(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            path = repo / 'profile.pp.c'
+            path.write_text('int value = VALUE;\n')
+            compilers = {name: toolchain.Compiler(name, name, {'preprocess'}, standard='c23')
+                         for name in ('ycxx', 'clang')}
+            ctx = kinds.Ctx(repo, compilers['ycxx'], compilers, 'clang', repo / 'work', 15)
+            for profile in ('clang', 'gcc', 'spec'):
+                with self.subTest(profile=profile):
+                    flags = ['-pedantic-errors', f'-fcompat={profile}', '-DVALUE=7']
+                    test = discover.Test('own/c23/profile.pp.c', path, 'own', 'preprocess',
+                                         {'FLAGS': [' '.join(flags)]})
+                    with mock.patch.object(kinds, 'run', return_value=Run(0, 'int value = 7;\n', '', 0)) as run:
+                        code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, 'PASS', output)
+                    commands = [call.args[2] for call in run.call_args_list]
+                    self.assertEqual(commands, [compilers['ycxx'].preprocess(path, flags),
+                                                compilers['clang'].preprocess(path, ['-pedantic-errors', '-DVALUE=7'])])
+
     def test_c23_default_peer_preprocessing_compares_tokens(self):
         spaced = ('const char *s="a  b";\n', 'const char *s="a b";\n')
         equivalent = ('# 1 "one.c"\nint \\u00F8 = 1;\n', '# 2 "two.c" 1\nint ø=1;\n')

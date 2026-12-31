@@ -69,15 +69,24 @@ class Compiler:
         return {'gcc': ['-pedantic-errors', '-fdiagnostics-plain-output'],
                 'clang': ['-pedantic-errors', '-fno-color-diagnostics']}.get(self.name, [])
 
+    def _fixture_flags(self, flags):
+        # Only YCXX selects a compatibility profile. Filter after fixture
+        # validation for each actual compiler, including a second -E oracle.
+        if self.standard == 'c23' and self.name != 'ycxx':
+            return [f for f in flags if f not in ('-fcompat=spec', '-fcompat=gcc', '-fcompat=clang')]
+        return flags
+
     def syntax(self, src, flags=()):
-        return [self.exe, f'-std={self.standard}', *self.target_flags, '-fsyntax-only', *self._diag_flags(), *flags, src]
+        return [self.exe, f'-std={self.standard}', *self.target_flags, '-fsyntax-only', *self._diag_flags(),
+                *self._fixture_flags(flags), src]
 
     def preprocess(self, src, flags=()):
-        return [self.exe, f'-std={self.standard}', *self.target_flags, '-E', *flags, src]
+        return [self.exe, f'-std={self.standard}', *self.target_flags, '-E', *self._fixture_flags(flags), src]
 
     def build(self, src, out, flags=()):
         # ycxx: the same c++-compatible command line; its interpreter will sit behind it (§4.6).
-        return [self.exe, f'-std={self.standard}', *self.target_flags, *self._diag_flags(), *flags, src, '-o', out]
+        return [self.exe, f'-std={self.standard}', *self.target_flags, *self._diag_flags(),
+                *self._fixture_flags(flags), src, '-o', out]
 
     def lacks(self, feature):
         """Why this compiler cannot do `feature`, or '' when it can."""
