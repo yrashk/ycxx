@@ -438,8 +438,32 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!lookup_typedef || file_object(name)) return std::nullopt;
     return (*lookup_typedef)(token);
   };
+  // A local alias can shadow a file typedef of the same spelling and
+  // type. Keep the ordinary binding's source site for navigation.
+  const auto named_record = [&](u32 token, std::optional<ast::QualType> alias) -> std::optional<LocalStructBinding> {
+    if (!local_types) return std::nullopt;
+    std::optional<u32> declaration;
+    if (alias)
+      if (const auto prior = binding(name_at(token - begin))) declaration = begin + prior->at;
+    return local_types->named(token, alias, declaration);
+  };
+  // sizeof, alignof and offsetof fold away the operand. Record its
+  // lexical declaration first, including a same-type shadow.
+  const auto outer_members = lookup_member;
+  const auto block_layout = [&](u32 token, std::optional<ast::QualType> alias) {
+    if (alias) {
+      if (const auto current = binding(name_at(token - begin));
+          current && std::holds_alternative<ast::QualType>(current->value)) {
+        local_types->note_designator(token, begin + current->at);
+        return alias;
+      }
+    }
+    return outer_members->layout_type(token, alias);
+  };
+  if (lookup_member && local_types)
+    lookup_member->layout_type = decltype(lookup_member->layout_type){block_layout};
   const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
-    const auto tag = local_types ? local_types->named(token, std::nullopt) : std::nullopt;
+    const auto tag = named_record(token, std::nullopt);
     if (!tag) return std::nullopt;
     return tag->type;
   };
@@ -1434,7 +1458,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto alias = tagged ? std::nullopt : record_alias(tag - begin);
     if (!tagged && (!alias || ast::cv_of(in.canonical(*alias)) != ast::Cv::none))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
-    const auto record = local_types ? local_types->named(tag, alias) : std::nullopt;
+    const auto record = named_record(tag, alias);
     if (alias && (!record || record->union_))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     if (!record || !record->align) return std::unexpected(IntExpressionError{tag, incomplete_compound_literal_type});
@@ -1558,7 +1582,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
       // the same saved bindings and slot lifetimes as scalar locals.
       // Keep switch entry out until bypassed pointer initialization is modeled.
-      if (*resolved || (storage != eof && !is_static) || scope.switch_entry || (returns_record && is_static))
+      if (*resolved || (storage != eof && !is_static && storage != kw_typedef) || scope.switch_entry || (returns_record && is_static))
         return failure(unsupported_local_declarator, pos);
       // N3096 §§6.2.1, 6.7.2.3. Bind before checking the members,
       // so a pointer can name its own still-incomplete record.
@@ -1582,7 +1606,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!alias && local_types && kind(pos + 1) == star &&
             !local_types->declare_tag(begin + pos - 1, begin + scope.first))
           return failure(unsupported_local_declarator, pos);
-        const auto found = local_types ? local_types->named(begin + pos, alias) : std::nullopt;
+        const auto found = named_record(begin + pos, alias);
         if (!found)
           return failure(alias ? unsupported_local_declarator :
                          kind(pos - 1) == kw_union ? unknown_local_union_tag : unknown_local_struct_tag, pos);
@@ -1697,7 +1721,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool record_list = record_init && kind(pos + 2) == l_brace;
       // N3096 §§6.2.5, 6.7.10. The positional view exposes exactly
       // the first member. Storage still uses the complete union layout.
-      if (tagged && tagged->union_ && type == base) {
+      // N3096 §§6.2.3, 6.7.8. A record typedef is an ordinary
+      // binding, even when incomplete. No storage or initializer.
+      const bool record_typedef = tagged && storage == kw_typedef;
+      if (record_typedef && (type != base || kind(pos + 1) == l_square))
+        return failure(unsupported_local_declarator, pos);
+      if (tagged && tagged->union_ && type == base && !record_typedef) {
         if (!tagged->align) return failure(incomplete_local_union, pos);
         if (!record_list) return failure(unsupported_local_declarator, pos);
         if (tagged->members.size() != 1 ||
@@ -1706,7 +1735,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       if (tagged && is_static && !record_array && (!record_list || tagless))
         return failure(unsupported_local_declarator, pos);
-      if (tagged && type == base) {
+      if (tagged && type == base && !record_typedef) {
         const bool initialized = record_copy || record_list || record_array;
         // N3096 §§6.2.4, 6.7.10. Both spellings use the same
         // indeterminate automatic slot when the initializer is absent.
@@ -1763,7 +1792,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (types.is_array(type)) {
           if (is_extern && !admitted_array_element(in, types.innermost_array_element(type)))
             return failure(unsupported_local_declarator, name_token);
-        } else if (!pointer && !admitted_integer_object(in, type)) {
+        } else if (!pointer && !record_typedef && !admitted_integer_object(in, type)) {
           return failure(unsupported_local_declarator, name_token);
         }
         // Scope begins after the entire declarator. Evaluate a bound

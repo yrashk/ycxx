@@ -1571,7 +1571,10 @@ private:
       if (kind() != Tk::identifier) return failure(expected_direct_offset);
     }
     if (kind() != Tk::r_paren) return failure(expected_direct_offset);
-    const auto offset = calls_->lookup_member->offset(type, alias, path);
+    const auto name = tagged ? type + 1 : type;
+    const auto record = calls_->lookup_member->layout_type(name, alias);
+    if (!record) return failure_at(name, invalid_offset_type);
+    const auto offset = calls_->lookup_member->offset(name, *record, path);
     if (!offset) return std::unexpected(offset.error());
     ++pos_;
     return integer_literal(target_.size_type, *offset, pos_ - begin);

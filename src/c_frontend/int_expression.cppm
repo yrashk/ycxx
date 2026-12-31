@@ -265,7 +265,7 @@ struct LookupStructMember {
   std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType, bool, bool)> placement;
   std::function_ref<std::optional<ast::QualType>(ast::u32, std::optional<ast::QualType>)> layout_type;
   std::function_ref<std::expected<ast::u64, IntExpressionError>(
-      ast::u32, std::optional<ast::QualType>, std::span<const OffsetStep>)> offset;
+      ast::u32, ast::QualType, std::span<const OffsetStep>)> offset;
 };
 
 // N3096 §6.7.2.2. Fixed enumerators have a nominal type even inside

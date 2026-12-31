@@ -125,11 +125,12 @@ struct LocalStructBinding {
 // An ordinary typedef has already passed block-scope lookup. A tag
 // instead uses the separate tag namespace at the written token.
 struct LookupLocalTypes {
-  std::function_ref<std::optional<LocalStructBinding>(ast::u32, std::optional<ast::QualType>)> named;
+  std::function_ref<std::optional<LocalStructBinding>(ast::u32, std::optional<ast::QualType>,
+                                                      std::optional<ast::u32>)> named;
   // A nested field carries its resolved tag identity, including unions.
   std::function_ref<std::optional<LocalStructBinding>(ast::QualType)> nested;
   LookupEnumTag enum_tag;
-  // Consume one tagless definition and leave the declarator to the block.
+  // Consume one record definition and leave the declarator to the block.
   std::function_ref<std::optional<LocalStructBinding>(ast::u32&, const IntCallContext&)> define;
   std::function_ref<void(ast::u32, ast::u32)> note_designator;
   using PriorName = std::function_ref<std::optional<ast::u32>(ast::NameId)>;

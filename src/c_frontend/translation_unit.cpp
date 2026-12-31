@@ -1612,12 +1612,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   file_scope.lookup_tag = layout_tag;
   // N3096 §§6.2.3, 6.7.2.1, 7.21. Use the same target layout
   // as field accesses, including padding and union overlap.
-  const auto member_offset = [&](u32 type, std::optional<ast::QualType> alias, std::span<const OffsetStep> path)
+  const auto member_offset = [&](u32 name, ast::QualType type, std::span<const OffsetStep> path)
       -> std::expected<ast::u64, IntExpressionError> {
     using enum IntExpressionProblem;
-    const auto name = alias ? type : type + 1;
-    alias = layout_type(name, alias);
-    const auto* definition = alias ? visible_record(in.canonical(*alias), true) : nullptr;
+    const auto* definition = visible_record(in.canonical(type), true);
     if (!definition) return std::unexpected(IntExpressionError{name, invalid_offset_type});
     const auto* owner = &result.records[definition->index];
     ast::u64 offset = 0;
@@ -2290,17 +2288,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!definition || definition->copy_limits.flexible || definition->copy_limits.volatile_member) return std::nullopt;
         return positional_record(type, *definition);
       };
-      const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias)
+      const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias, std::optional<u32> declaration)
           -> std::optional<LocalStructBinding> {
         // N3096 §6.7.8. Resolve the written name in its own namespace,
         // then look up the visible layout by the same nominal type.
         ast::QualType type;
         if (alias) {
-          const auto binding = typedefs.find(name_at(token));
-          if (binding == typedefs.end() || binding->second.type != *alias ||
-              (!struct_referent(*alias, true) && named_record_kind(*alias) != kw_union))
-            return std::nullopt;
-          result.local_record_typedefs.push_back({token, binding->second.at.offset});
+          if (!declaration) {
+            const auto binding = typedefs.find(name_at(token));
+            if (binding == typedefs.end() || binding->second.type != *alias ||
+                (!struct_referent(*alias, true) && named_record_kind(*alias) != kw_union))
+              return std::nullopt;
+            declaration = binding->second.at.offset;
+          }
+          result.local_record_typedefs.push_back({token, *declaration});
           type = in.canonical(*alias);
         } else {
           const auto tag = prototype_struct(token, kind(token - 1));

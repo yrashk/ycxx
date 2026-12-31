@@ -14417,6 +14417,41 @@ void direct_record_offsets() {
   reject(first + "unsigned long f(void) { return __builtin_offsetof(Item, absent); }", "absent");
 }
 
+// #4896. N3096 §§6.2.1, 6.5.3.4, 6.7.8 and 7.21. Both typedefs
+// name the same record. Renaming only the inner declaration changes
+// navigation inside the block without moving any use or changing its type.
+void block_record_typedef_navigation() {
+  std::string text =
+      "struct Entry { int key; }; typedef struct Entry Item;\n"
+      "int read(void) {\n"
+      "  { typedef struct Entry Item;\n"
+      "    Item value = { sizeof(Item) + alignof(Item) + __builtin_offsetof(Item, key) };\n"
+      "  }\n"
+      "  Item value = { sizeof(Item) + alignof(Item) + __builtin_offsetof(Item, key) };\n"
+      "  return value.key;\n"
+      "}\n";
+  const auto outer = text.find("Item;");
+  const auto inner = text.rfind("Item;");
+  pl::Session warm;
+  for (bool shadow : {true, false, true}) {
+    text.replace(inner, 4, shadow ? "Item" : "View");
+    pl::Session cold;
+    for (auto* s : {&warm, &cold}) {
+      source(*s, field_file, text);
+      check(!s->get<pl::TuFront>(tu).has_errors(), text);
+      for (std::string_view spelling : {"Item value", "sizeof(Item)", "alignof(Item)", "__builtin_offsetof(Item,"}) {
+        const auto resolves = [&](std::size_t start, std::size_t declaration) {
+          const auto use = static_cast<ycxx::ast::u32>(start + spelling.find("Item"));
+          const auto site = s->get<pl::DefinitionAt>({tu, pp::path_id(field_file), use});
+          return site && site->path == field_file && site->offset == declaration;
+        };
+        check(resolves(text.find(spelling), shadow ? inner : outer), spelling);
+        check(resolves(text.rfind(spelling), outer), spelling);
+      }
+    }
+  }
+}
+
 // #4551. N3096 §§6.3.2.1, 6.5.2.3–4 and 6.5.3.4.
 // The postfix operand must be modifiable even though it is not evaluated.
 void postfix_record_array_sizes() {
@@ -23239,6 +23274,7 @@ int main(int argc, char** argv) {
     fallthrough_enum_conditions();
     cast_allocator_returns();
     direct_record_offsets();
+    block_record_typedef_navigation();
     postfix_record_array_sizes();
     const_record_alias_pointees();
     automatic_int_literals();
