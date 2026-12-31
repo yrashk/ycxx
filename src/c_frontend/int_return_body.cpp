@@ -1451,7 +1451,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // unnamed local per activation. Its lifetime starts before any label
   // or branch. The initializer remains in the written expression.
   u32 returns_seen = 0;
-  const auto literal_record = [&](u32 tag, u32 brace) -> std::expected<IntExpression, IntExpressionError> {
+  const auto literal_record = [&](u32 tag, u32 brace, ast::NameId initializing) -> std::expected<IntExpression, IntExpressionError> {
     using enum IntExpressionProblem;
     // N3096 §§6.2.3, 6.5.2.5. Only an explicit struct specifier
     // bypasses ordinary shadowing of an alias with the same spelling.
@@ -1478,7 +1478,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // the local declaration initializer's expansion and storage checks.
     auto pos = brace - begin;
     if (!charge_records(*record, 2)) return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
-    const auto init = record_initializer(in.names.intern(""), *record, pos);
+    const auto init = record_initializer(initializing, *record, pos);
     if (!init) {
       const auto& error = init.error();
       if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
@@ -1930,15 +1930,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!array) slots.insert_or_assign(name, Binding{name_token, index});
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
       if (record_list) ++pos;  // Skip the assignment token.
-      // N3096 §§6.2.4, 6.5.2.5. The pointer can outlive its
-      // initializer. Keep the unnamed object in the same block-entry
-      // storage as literals in assignments and structure copies.
-      const bool pointer_init = scope.literal_storage && !is_static && ast::is_pointer(in, type);
-      LiteralStorage pending{literal_record};
+      // N3096 §§6.2.4, 6.5.2.5, 6.7.10. The destination conversion
+      // can read a member or retain an address. Both use the same
+      // block-entry storage, independent of the destination type.
+      // Member expressions still occur in the enclosing initializer.
+      // Retain its restriction on reads of the just-declared object.
+      const auto record_operand = [&](u32 tag, u32 brace) { return literal_record(tag, brace, name); };
+      LiteralStorage pending{record_operand};
       const auto init = record_list ? record_initializer(name, *tagged, pos, is_static)
                       : record_array ? record_array_initializer(index, name_token, pos, *tagged, is_static)
                       : array ? array_initializer(name, locals[index].type, index, name_token, pos, is_static, alias_bound)
-                              : scalar_initializer(name, type, pos, is_static, literal_copy || pointer_init ? &pending : nullptr);
+                              : scalar_initializer(name, type, pos, is_static, scope.literal_storage ? &pending : nullptr);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
       auto& local = locals[index];
@@ -2301,7 +2303,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // switch contexts independently of the depth comparison.
     // A label preserves its enclosing block. Unbraced control
     // substatements have their own scope and receive no allocator.
-    LiteralStorage pending{literal_record};
+    const auto record_operand = [&](u32 tag, u32 brace) { return literal_record(tag, brace, in.names.intern("")); };
+    LiteralStorage pending{record_operand};
     auto* literals = block && block->literal_storage ? &pending : nullptr;
     const bool straight = !enclosing && nesting == path.size();
     if (!label && expression_start(token)) {
