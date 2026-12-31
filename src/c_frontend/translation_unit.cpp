@@ -3214,11 +3214,11 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C indexed member access requires a fixed array of structures or supported integers, or a pointer to a supported integer";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-               "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
+               "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
       case expected_member_assignment_operator: return "unsupported C member assignment operator for this field";
       case unsupported_member_chain:
         return "C chained member assignment currently requires distinct integer fields of one structure "
-               "through the same pointer and an integer literal";
+               "through the same pointer and an integer literal or parameter";
       case unsupported_member_assignment_value:
         return "C pointer member assignment requires a compatible pointer or null pointer constant";
       case unsupported_callback_assignment_value:

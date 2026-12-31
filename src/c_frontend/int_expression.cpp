@@ -1678,7 +1678,7 @@ private:
   // ScalarAssign promotes the old value and narrows only on store.
   bool integer_field_store(ast::QualType type) const {
     const auto b = ast::builtin_of(in_, type);
-    return b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int ||
+    return b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int || b == ast::Builtin::unsigned_char ||
            b == ast::Builtin::unsigned_long || b == ast::Builtin::short_ || b == ast::Builtin::unsigned_short;
   }
 
@@ -2821,7 +2821,7 @@ private:
       u32 start, operator_at, depth;
     };
     std::vector<Destination> stores;
-    u32 chained_fields = 0;
+    bool chained_fields = false;
     u32 start = pos_;
     // Only the leftmost designator can be the destination here.
     // In a + p->field = x the field still undergoes an ordinary read.
@@ -2843,7 +2843,7 @@ private:
       const bool enum_field = member && in_.types.is<ast::TEnum>(type);
       const bool simple = (discarded_root_ == start || enum_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
-      const bool field_store = member && (simple || chained_fields != 0);
+      const bool field_store = member && (simple || chained_fields);
       // Both lookups checked the compatible integer type. Keep the
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
@@ -2908,7 +2908,7 @@ private:
       // possible prefix of ordinary local integer destinations.
       if (end_ - start >= 4 && kind() == Tk::identifier && region_.tokens[start + 1].kind == Tk::arrow &&
           region_.tokens[start + 2].kind == Tk::identifier && region_.tokens[start + 3].kind == Tk::equal) {
-        if (chained_fields == 2 || discarded_root_ != stores.front().start) return failure(unsupported_member_chain);
+        if (discarded_root_ != stores.front().start) return failure(unsupported_member_chain);
         if (member) {
           const auto& outer = stores.back();
           if (outer.op != A::assign || outer.operator_at != outer.start + 3 ||
@@ -2916,8 +2916,16 @@ private:
               region_.name(region_.tokens[outer.start]) != region_.name(region_.tokens[start]))
             return failure(unsupported_member_chain);
           if (!admitted_integer_value(in_, type)) return failure_at(outer.start + 2, unsupported_member_chain);
-          if (region_.name(region_.tokens[outer.start + 2]) == region_.name(region_.tokens[start + 2]))
-            return failure_at(start + 2, unsupported_member_chain);
+          // N3096 §§6.5/2, 6.5.16. Check the whole run, including
+          // nonadjacent repeats. Each arrow has the same base and
+          // each additional assignment adds one level of AST depth.
+          if (stores.size() >= max_depth) return failure(nested_too_deeply);
+          const auto field = region_.name(region_.tokens[start + 2]);
+          for (const auto& prior : stores | std::views::reverse) {
+            if (ast::kind_of(prior.object.node) != ast::Nodes::index_of<ast::Member>()) break;
+            if (field == region_.name(region_.tokens[prior.start + 2]))
+              return failure_at(start + 2, unsupported_member_chain);
+          }
         } else {
           for (const auto& slot : stores)
             if (slot.op != A::assign || ast::kind_of(slot.object.node) != ast::Nodes::index_of<ast::LocalRef>() ||
@@ -2926,12 +2934,21 @@ private:
         value = field_path(depth, FieldUse::store);
         if (!value) return value;
         if (!admitted_integer_value(in_, value->type)) return failure_at(start + 2, unsupported_member_chain);
-        chained_fields = member ? 2 : 1;
+        chained_fields = true;
         continue;
       }
-      if (chained_fields && (kind() != Tk::int_lit ||
-                             (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind != Tk::comma)))
-        return failure(unsupported_member_chain);
+      if (chained_fields) {
+        if (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind != Tk::comma)
+          return failure(unsupported_member_chain);
+        if (kind() != Tk::int_lit) {
+          if (kind() != Tk::identifier || !calls_ || !calls_->find_slot) return failure(unsupported_member_chain);
+          const auto slot = (*calls_->find_slot)(in_.names.intern(region_.name(region_.tokens[pos_])));
+          if (!slot || *slot >= calls_->locals.size() ||
+              !(calls_->locals[*slot].flags & sema::local_flag::parameter) ||
+              !admitted_integer_object(in_, calls_->locals[*slot].type))
+            return failure(unsupported_member_chain);
+        }
+      }
       // N3096 §§6.5.16, 6.7.2.2. Lookup on the right depends on
       // the destination type, regardless of how the lvalue was formed.
       const bool integer_store = enum_store || admitted_integer_value(in_, type);

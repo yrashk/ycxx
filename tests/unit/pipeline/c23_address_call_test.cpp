@@ -12567,6 +12567,88 @@ void enum_provider_callback_parameters() {
   check(s.get<pl::Tu>({tu}).object.has_value(), invoke);
 }
 
+// #4773. N3096 §§6.5, 6.5.16 and 6.5.16.1. Narrow first, then
+// propagate that value outwards through every intervening assignment.
+void long_member_chains() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Row { unsigned long wide; unsigned int mid; unsigned short tiny; };\n";
+  const std::string moved = "struct Row { unsigned short tiny; unsigned long wide; unsigned int mid; };\n";
+  const auto root = std::string(field_include) +
+      "int reset(struct Row *p) { int x = 0; int y = 0; "
+      "x = y = p->wide = p->mid = p->tiny = 65537UL; return x; }\n";
+  field_edits(root, first, moved,
+      {{"struct Row { unsigned long wide; unsigned int mid; const unsigned short tiny; };\n", "tiny"},
+       {"struct Row { unsigned long wide; unsigned int mid; unsigned short other; };\n", "tiny"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 4 || !tree.is<ast::ExprStmt>(body[2].id)) return false;
+    auto expr = tree.get<ast::ExprStmt>(body[2].id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void) return false;
+    expr = discard.operand;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const std::array types{integer, integer, ast::builtin(in, ast::Builtin::unsigned_long),
+                           ast::builtin(in, ast::Builtin::unsigned_int), ast::builtin(in, ast::Builtin::unsigned_short)};
+    const auto ordinal = [&](unsigned i) { return (i + (layout == first ? 0u : 1u)) % 3; };
+    for (unsigned i = 0; i < types.size(); ++i) {
+      if (!tree.is<ast::ScalarAssign>(expr.id)) return false;
+      const auto store = tree.get<ast::ScalarAssign>(expr.id);
+      if (store.op != ast::AssignOp::assign || store.info.category != ast::ValueCategory::prvalue ||
+          store.info.type != types[i] || store.computation != types[i]) return false;
+      if (i < 2) {
+        if (!tree.is<ast::LocalRef>(store.lhs.id) || tree.get<ast::LocalRef>(store.lhs.id).local != i + 1) return false;
+      } else if (!tree.is<ast::Member>(store.lhs.id) || tree.get<ast::Member>(store.lhs.id).field != ordinal(i - 2))
+        return false;
+      expr = store.rhs;
+      if (!i) continue;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(expr.id);
+      if (cast.conversion != ast::ConversionKind::integral || cast.info.type != types[i]) return false;
+      expr = cast.operand;
+    }
+    if (!tree.is<ast::Literal>(expr.id) ||
+        ast::int_bits(in, tree.get<ast::Literal>(expr.id).value) != ast::Bits128{65537, 0}) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    unsigned remaining = 3;
+    std::optional<ir::ValueId> previous;
+    for (auto node : g.nodes_of(ir::BlockId{0})) {
+      if (g.node(node).op != ir::Op::store) continue;
+      const auto args = g.operands_of(node);
+      const auto address = ir::NodeId(g.value(args[1]).def);
+      if (g.node(address).op != ir::Op::ptr_member) continue;
+      if (!remaining || g.imms_of(address).back() != ir::encode({ir::Step::field, ordinal(remaining - 1)})) return false;
+      const auto value = g.value(args.back());
+      const auto conversion = ir::NodeId(value.def);
+      if (value.type != ir::Ty::of(types[remaining + 1]) || g.node(conversion).op != ir::Op::iconv ||
+          (previous && g.operands_of(conversion).front() != *previous)) return false;
+      previous = args.back();
+      --remaining;
+    }
+    return remaining == 0;
+  });
+  pl::Session s;
+  std::string fields, stores;
+  for (unsigned i = 0; i < 129; ++i) {
+    fields += std::format("int m{}; ", i);
+    stores += std::format("p->m{} = ", i);
+  }
+  const auto text = "struct Big { " + fields + "}; int f(struct Big *p) { " + stores + "0; return 1; }";
+  source(s, field_file, text);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == text.find("p->m128"), "the 129th receiver exceeds the chain limit");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -13041,7 +13123,7 @@ void null_pointer_member_stores() {
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
+          "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
       constexpr auto callback_rhs = "C callback assignment requires a visible function or callback parameter";
       check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
@@ -13296,7 +13378,7 @@ void integer_member_store_sequences() {
       constexpr auto immutable = "C assignment requires a modifiable struct member";
       constexpr auto wrong_field =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
+          "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
@@ -13509,9 +13591,13 @@ void chained_member_stores() {
       reject("state->wide = state->watched = 1;", "watched");
       reject("state->wide = state->packed = 1;", "packed");
       reject("state->wide = state->label = 0;", "label");
-      reject("state->wide = state->small = state->third = 1;", "state->third");
+      install(warm, program("state->wide = state->small = state->third = 1;"));
+      check(object(warm).has_value(), "three distinct integer members accept a chained assignment");
+      reject("state->wide = state->small = state->wide = 1;", "wide");
+      reject("state->wide = state->small = other->third = 1;", "other->", "TallyRef state, TallyRef other");
       reject("state->wide = (state++)->small = 1;", "state++");
-      reject("state->wide = state->small = n;", "n;", "TallyRef state, int n");
+      install(warm, program("state->wide = state->small = n;", "TallyRef state, int n"));
+      check(object(warm).has_value(), "a nonvolatile integer parameter supplies the final value");
       reject("state->wide = state->small = n++;", "n++", "TallyRef state, int n");
       const std::string overlap =
           "union Overlap { unsigned long wide; unsigned int small; };\n"
@@ -13942,7 +14028,7 @@ void callback_member_stores() {
       check(object(warm).has_value(), "the same callback conversion works outside an if");
       check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
                    "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-                   "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field"),
+                   "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field"),
             "the volatile field is diagnosed at the store independently of a guarded read");
       check(verify(original, layout, "default_alloc", 1) == first, "repair restores the original callback binding and object");
     }
@@ -20971,6 +21057,7 @@ int main(int argc, char** argv) {
     named_enum_call_results();
     automatic_named_enums();
     enum_provider_callback_parameters();
+    long_member_chains();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
