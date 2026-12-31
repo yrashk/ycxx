@@ -7410,7 +7410,7 @@ void field_edits(const std::string& root, const std::string& first, const std::s
       pl::Session warm;
       const auto verify = [&](const std::string& layout, std::string_view error = {}) {
         pl::Session cold;
-        for (auto s : {&warm, &cold}) {
+        for (pl::Session* s : {&warm, &cold}) {
           s->db().set<pp::FileContent>(pp::path_id(field_header), layout);
           s->set_source(tu, field_file, root, "use.o", {}, config);
           const auto& front = s->get<pl::TuFront>(tu);
