@@ -2732,38 +2732,81 @@ void nested_record_edits(const ast::Target& target) {
         "inner record edits do not reanalyze an unrelated translation unit");
 }
 
-// N3096 §§6.2.7, 6.7.2.3. The two inner tags are distinct, even
-// though their members and layouts match. Keep the constraint in every
-// profile while the peer disagreement is under investigation (#3530).
+// #4405. N3096 §§6.2.7, 6.7.2.3. Clang retains the first Pack
+// definition even when the second names a different nested structure.
 void nested_tag_mismatch(const ast::Target& target, ast::Compatibility mode) {
-  using Probe = c23_tentative_object_test::RecordLayoutProbe;
-  const std::string first = "struct Unit { int count; };\nstruct Lot { int count; };\n"
-                            "struct Pack { struct Unit item; };\n";
-  const auto install = [&](pl::Session& session, std::string_view tag) {
-    pp::Config config;
-    config.standard = ycxx::lex::SourceStandard::c23;
-    config.target = &target;
-    config.compatibility = mode;
-    session.set_source(tu, "pack.c", first + std::format("struct Pack {{ struct {} item; }};\n", tag),
-                       "pack.o", {}, config);
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  constexpr auto file = "/pack/use.c";
+  constexpr auto header = "/pack/types.h";
+  const std::string root =
+      "#include \"types.h\"\n"
+      "unsigned long extent(void) { return sizeof(struct Pack); }\n"
+      "int read_count(struct Pack *p) { return p->item.count; }\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto inspect = [&](pl::Session& session, bool wide) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& records = session.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 2 || records.size() != 3) return false;
+    auto& in = session.interners();
+    const auto first = in.intern_type(ast::TClass{records[0].entity});
+    const auto second = in.intern_type(ast::TClass{records[1].entity});
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto layout = wide ? Probe::Value{{4, 4, 0}, {8, 8, 0}, {8, 4, 0, 4}}
+                             : Probe::Value{{4, 4, 0}, {4, 4, 0}, {8, 4, 0, 4}};
+    if (in.same_type(first, second) || records[2].fields != std::vector{first, integer} ||
+        session.get<Probe>(tu) != layout) return false;
+    const auto& tree = in.ast;
+    const auto body = unit.functions.front().body.tree;
+    if (!tree.is<ast::Compound>(body)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(body).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+    const auto value = tree.get<ast::Return>(stmts.front().id).value.id;
+    if (!tree.is<ast::Literal>(value)) return false;
+    const auto folded = tree.get<ast::Literal>(value);
+    const auto size = ast::builtin(in, target.size_type);
+    return folded.info.type == size && folded.value == ast::int_value(in, target, size, 8);
   };
-  pl::Session warm, cold;
-  install(warm, "Unit");
-  const Probe::Value expected{4, 4, 0};
-  check(warm.get<Probe>(tu) == expected && warm.get<pl::Tu>({tu}).object,
-        "a repeated definition with the same nested tag has one layout");
-  for (auto* session : {&warm, &cold}) {
-    install(*session, "Lot");
-    const auto& bad = session->get<pl::TuFront>(tu);
-    check(bad.has_errors() && bad.shapes.classes.empty() && bad.messages.size() == 1 &&
-          bad.messages.front().where.ends_with("pack.c:4:8") && bad.messages.front().notes.size() == 1 &&
-          bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 3 &&
-          bad.messages.front().notes.front().source->first.column == 8 && !session->get<pl::Tu>({tu}).object,
-          "a different nested tag conflicts at the later Pack and notes its earlier declaration");
-  }
-  install(warm, "Unit");
-  check(warm.get<Probe>(tu) == expected && warm.get<pl::Tu>({tu}).object,
-        "restoring the nested tag repairs the enclosing definition");
+  pl::Session warm;
+  warm.set_source(tu, file, root, "pack.o", {}, config);
+  const auto edit = [&](bool wide, std::string_view tag, std::string_view marker, bool accept) {
+    const auto text = std::format(
+        "struct Unit {{ int count; }};\nstruct Lot {{ {}; }};\n"
+        "struct Pack {{ struct Unit item; int marker; }};\n"
+        "struct Pack {{ struct {} item; {} marker; }};\n", wide ? "long other" : "int count", tag, marker);
+    pl::Session cold;
+    cold.set_source(tu, file, root, "pack.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (accept) {
+        check(!front.has_errors() && inspect(*session, wide) && session->get<pl::Tu>({tu}).object,
+              "Pack keeps the original Unit field, count access and size while Lot retains its own layout");
+      } else {
+        check(front.has_errors() && front.shapes.classes.empty() && front.messages.size() == 1 &&
+              front.messages.front().where.ends_with("types.h:4:8") && front.messages.front().notes.size() == 1 &&
+              front.messages.front().notes.front().source && front.messages.front().notes.front().source->file == header &&
+              front.messages.front().notes.front().source->first.line == 3 &&
+              front.messages.front().notes.front().source->first.column == 8 && !session->get<pl::Tu>({tu}).object,
+              "a conflicting definition reports both Pack identifiers and withdraws the object");
+      }
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "resident edits to the second definition agree with cold compilation");
+  };
+  edit(false, "Unit", "int", true);
+  const auto original = warm.get<pl::Tu>({tu}).object;
+  const bool clang = mode == ast::Compatibility::clang;
+  edit(false, "Lot", "int", clang);
+  edit(true, "Lot", "int", clang);
+  edit(true, "Lot const", "int", false);
+  edit(true, "Lot", "unsigned int", false);
+  edit(true, "Unit", "unsigned int", false);
+  edit(false, "Unit", "int", true);
+  check(original && original == warm.get<pl::Tu>({tu}).object,
+        "repairing the repeated definition restores the original object");
 }
 
 // N3096 §§6.2.3, 6.7.2.1/3 and 6.7.2.3 (#3535). Adapt 5fe65ffc3

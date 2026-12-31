@@ -1208,7 +1208,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return a.name == b.name && a.bit_width == b.bit_width && in.same_type(a.type, b.type);
       };
       const auto matches = [&](const RecordMember& a, const RecordMember& b) {
-        if (!same_field(a, b)) return false;
+        if (!same_field(a, b)) {
+          // Clang 23.1.6 keeps the first Pack definition even when a
+          // later direct field names a differently sized structure (#4405).
+          // This is a redeclaration exception only. Never make the tags
+          // compatible or replace the first member type or its placement.
+          if (compatibility != ast::Compatibility::clang || is_union || a.inline_record || b.inline_record ||
+              a.name != b.name || a.bit_width != b.bit_width) return false;
+          const auto left = in.canonical(a.type);
+          const auto right = in.canonical(b.type);
+          return ast::cv_of(left) == ast::cv_of(right) &&
+                 named_record_kind(left) == kw_struct && named_record_kind(right) == kw_struct;
+        }
         if (!a.inline_record && !b.inline_record) return true;
         // N3096 §§6.2.7/1, 6.7.2.3 example 1. Matching anonymous
         // members may repeat. Only Clang also accepts named fields
