@@ -1860,6 +1860,27 @@ void direct_call_statements() {
   constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
   reject(value, unsupported_prototype, value.rfind("step"));
 
+  // #4833. N3096 §6.5.2.2. Even a plain argument read is not
+  // sequenced after the call producing the function pointer.
+  {
+    constexpr std::string_view text =
+        "typedef int (*Action)(int); Action pick(void); int apply(int n) { return pick()(n); }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+    if (tu && !tu->empty() && tu->back().definition) {
+      const auto id = returned_expression(in, *tu->back().definition);
+      check(in.ast.is<ast::UnsequencedCall>(id), text);
+      if (in.ast.is<ast::UnsequencedCall>(id)) {
+        const auto outer = in.ast.get<ast::UnsequencedCall>(id);
+        const auto args = in.ast.children(outer.args);
+        check(outer.function == ast::EntityId::none && in.ast.is<ast::Call>(outer.callee.id) &&
+              outer.callee.at == 0 && args.size() == 1 && args[0].at == 4 && in.ast.width(id) == 6,
+              "retain a single factory call as the designator at the original source position");
+      }
+    }
+  }
+
   // N3096 §§6.5.2.2 and 6.5.17. A void call already has the
   // discarded type. Retain its effect and its position in the comma chain.
   {

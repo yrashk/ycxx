@@ -932,6 +932,9 @@ private:
     const bool record_result = !indirect && record_result_site_ == begin && begin == designator.token &&
                                record_pointer(in_, fn.ret);
     const bool forwards_records = record_result || enum_call || admits_record_forwarding(in_, fn.ret);
+    // N3096 §6.5.2.2. A direct call can supply the designator
+    // of a second call. Check each prototype at its own argument list.
+    const bool factory = !indirect && callback_pointer(fn.ret);
     const bool callback_result = discarded_void || admitted_callback_integer(in_, fn.ret) || void_pointer_result(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
@@ -945,7 +948,7 @@ private:
                  record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
-        (!discarded_void && !enum_call && !record_result &&
+        (!discarded_void && !enum_call && !record_result && !factory &&
          !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
         return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
@@ -1231,6 +1234,7 @@ private:
     ++pos_;
     depth = std::max(depth, designator.token - begin);
     if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
+    if (factory && kind() != Tk::l_paren) return fail(designator.token, unsupported_prototype);
     if (discarded_void && !void_operand(begin)) {
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
@@ -1262,7 +1266,9 @@ private:
     // A nested call, update or assignment can change a value read by
     // the indirect designator (even with one argument) or another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
-    const bool interleaved = (indirect || args.size() > 1) && effects_ != prior_effects;
+    // A factory can change even an otherwise pure argument's value.
+    const bool interleaved = (indirect && indirect->direct_call() && !args.empty()) ||
+                             ((indirect || args.size() > 1) && effects_ != prior_effects);
     if (!unevaluated_) ++effects_;
     const auto make = [&]<class Node>() {
       return builder_.add(Node{info, entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
@@ -1270,6 +1276,7 @@ private:
     // Preserve the nominal result at the ABI boundary. Only the
     // comparison promotes it (N3096 §§6.3.1.1, 6.3.1.8).
     const IntExpression call{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
+    if (factory) return this->call(depth, {designator.token, pos_}, &call);
     return enum_call && enum_guard ? integer_object_value(call, int_type) : call;
   }
 
