@@ -924,6 +924,56 @@ void control_flow() {
   check(a.ins.seqs.size(a.body(0).locals) == 3, "n, s and i");
 }
 
+void checked_scalar_conversions() {
+  Analysed a(R"cpp(
+struct NarrowField { unsigned bits : 3; };
+int promote_field(const NarrowField& field) { return +field.bits; }
+bool pointer_truth(const int* value) { return value; }
+struct ConstantMember { static const int value = 271; };
+int read_member() { return ConstantMember::value; }
+bool wide_signed_truth(long value) { return value; }
+enum Lane : unsigned long { wide_lane = 1UL << 40 };
+static_assert(wide_lane + 1 == (1UL << 40) + 1);
+)cpp");
+  check(a.diags().empty(), "bit-field promotion, pointer truth, non-odr-use and enum folding");
+  auto returned = [&](ast::u32 top) {
+    const auto compound = a.get<ast::Compound>(a.body(a.its.top.at(top)).tree);
+    return a.get<ast::Return>(a.children(compound.stmts).at(0).id).value;
+  };
+  const auto result = returned(1);
+  const auto plus = a.get<ast::Unary>(result.id);
+  const auto promotion = a.get<ast::ImplicitConversion>(plus.operand.id);
+  const auto read = a.get<ast::ImplicitConversion>(promotion.operand.id);
+  const auto member = a.get<ast::Member>(read.operand.id);
+  check(result.at == 1 && plus.operand.at == 1 && promotion.operand.at == 0 && read.operand.at == 0,
+        "implicit scalar conversions preserve the operand's relative token position");
+  check(plus.op == ast::UnaryOp::plus && promotion.conversion == ConversionKind::integral &&
+            a.w.types.is(promotion.info.type, Builtin::int_) && promotion.info.bit_width == 0 &&
+            promotion.info.category == ast::ValueCategory::prvalue,
+        "[conv.prom] the unsigned three-bit field promotes to int and loses its bit-field width");
+  check(read.conversion == ConversionKind::lvalue_to_rvalue && a.w.types.is(read.info.type, Builtin::unsigned_int) &&
+            read.info.bit_width == 3 && read.info.category == ast::ValueCategory::prvalue &&
+            member.info.bit_width == 3 && member.info.category == ast::ValueCategory::lvalue,
+        "[conv.lval] the read retains the field width for the ensuing promotion");
+  const auto truth = a.get<ast::ImplicitConversion>(returned(2).id);
+  const auto pointer = a.get<ast::ImplicitConversion>(truth.operand.id);
+  check(truth.conversion == ConversionKind::boolean && truth.info.category == ast::ValueCategory::prvalue &&
+            a.w.types.is(truth.info.type, Builtin::bool_) && truth.operand.at == 0 &&
+            pointer.conversion == ConversionKind::lvalue_to_rvalue && a.spell(pointer.info.type) == "const int *" &&
+            pointer.operand.at == 0 && a.get<ast::LocalRef>(pointer.operand.id).local == 0,
+        "[conv.bool] pointer truth consumes the loaded pointer and has type bool");
+  const auto folded = a.get<ast::Literal>(returned(4).id);
+  check(a.w.types.is(folded.info.type, Builtin::int_) && folded.info.category == ast::ValueCategory::prvalue &&
+            ast::int_bits(a.ins, folded.value) == ast::Bits128{271, 0},
+        "[conv.lval] a non-odr-use has the constant value of the static member");
+  const auto signed_truth = a.get<ast::ImplicitConversion>(returned(5).id);
+  const auto signed_read = a.get<ast::ImplicitConversion>(signed_truth.operand.id);
+  check(signed_truth.conversion == ConversionKind::boolean && a.w.types.is(signed_truth.info.type, Builtin::bool_) &&
+            signed_read.conversion == ConversionKind::lvalue_to_rvalue &&
+            a.w.types.is(signed_read.info.type, Builtin::long_),
+        "[conv.bool] signed long truth has a full-width operand");
+}
+
 // Constant evaluation (#87): the diagnostics a program gets, by kind, in order.
 std::vector<sema::Diag> kinds(std::string_view text) {
   Analysed a(text);
@@ -1515,6 +1565,7 @@ int main() {
   assignments();
   diagnostics();
   control_flow();
+  checked_scalar_conversions();
   handler_kinds();
   constructor_function_try_block();
   coroutine_function_try_block();
