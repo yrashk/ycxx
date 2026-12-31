@@ -1898,12 +1898,16 @@ private:
                          : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
           return field_path(depth, use);
         }
-      } else if (discarded_root_ == begin && tokens.size() >= 7 && kind() == Tk::l_paren &&
-                 next == Tk::amp && tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
-                 tokens[4].kind == Tk::arrow && sema::assignment_operator(tokens[6].kind)) {
-        // N3096 §§6.5.2.3, 6.5.3.2. The address designates the
-        // local without reading it. Preserve the group and arrow.
-        return field_path(depth, FieldUse::store, 1);
+      } else if (discarded_root_ == begin && kind() == Tk::l_paren &&
+                 (next == Tk::identifier || next == Tk::amp)) {
+        // N3096 §§6.5.1, 6.5.2.3, 6.5.3.2. The group contains
+        // either a pointer read or an address. Let the ordinary
+        // primary expression preserve that distinction and the sites.
+        const u32 name = next == Tk::amp ? 2 : 1;
+        if (tokens.size() >= name + 5 && tokens[name].kind == Tk::identifier &&
+            tokens[name + 1].kind == Tk::r_paren && tokens[name + 2].kind == Tk::arrow &&
+            sema::assignment_operator(tokens[name + 4].kind))
+          return field_path(depth, FieldUse::store, 1);
       } else if (tokens.size() >= 5 && kind() == Tk::l_paren && next == Tk::star &&
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
                  tokens[4].kind == Tk::period) {
