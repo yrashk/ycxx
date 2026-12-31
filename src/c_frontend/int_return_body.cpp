@@ -425,9 +425,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   // A declaration may relocate locals. Borrow the current span only for
   // the duration of one expression.
-  // N3096 §§6.2.1, 6.7.10. Integer initializers select ordinary
-  // enumerator lookup by destination. Return expressions resolve
-  // names before conversion, independent of the function result.
+  // N3096 §§6.2.1, 6.7.10. Scalar initializers and returns
+  // resolve names before conversion to the destination type.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
   const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
     const auto tag = lookup_struct ? lookup_struct->named(token, std::nullopt) : std::nullopt;
@@ -602,7 +601,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     };
     // N3096 §§6.2.1/7, 6.3.1.3, 6.7.10/12. Resolve a visible
     // enumerator at its own type before the assignment conversion.
-    auto calls = call_context(admitted_integer_object(in, type) || in.types.is<ast::TEnum>(type));
+    auto calls = call_context(true);
     if (enum_call && in.types.is<ast::TEnum>(type)) calls.enum_call.emplace(*enum_call);
     calls.destination = type;
     const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,

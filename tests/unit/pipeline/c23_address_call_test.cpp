@@ -8535,6 +8535,101 @@ void displaced_callback_arguments() {
   }
 }
 
+// #4736. N3096 §§6.2.1, 6.3.2.3, 6.5.15 and 6.7.10.
+void pointer_initializer_enumerators() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int *pick(unsigned long n, int *a, int *b) { int *p = n < Limit ? a : b; return p; }\n"
+      "int *shadow(int Limit, int *a, int *b) { int *p = Limit ? a : b; return p; }\n";
+  const std::string first = "enum { Limit = 8 };\n";
+  const std::string moved = "\nenum { Zero = 0, Limit = 37 };\n";
+  field_edits(root, first, moved, {{"enum { Other = 8 };\n", "Limit"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto pointer = ast::pointer_to(in, integer);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 4 || slots[3].type != pointer || !tree.is<ast::LocalVar>(slots[3].decl)) return false;
+      const auto init = tree.get<ast::LocalVar>(slots[3].decl).init;
+      if (!tree.is<ast::Conditional>(init.id)) return false;
+      const auto choice = tree.get<ast::Conditional>(init.id);
+      if (choice.info.type != pointer || !tree.is<ast::ImplicitConversion>(choice.condition.id)) return false;
+      const auto test = tree.get<ast::ImplicitConversion>(choice.condition.id);
+      if (test.conversion != ast::ConversionKind::boolean || !tree.is<ast::ImplicitConversion>(test.operand.id))
+        return false;
+      const auto value = tree.get<ast::ImplicitConversion>(test.operand.id);
+      const auto use = i ? root.rfind("Limit") : root.find("Limit");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (i) {
+        if ((site && site->path == field_header) || value.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+            !tree.is<ast::LocalRef>(value.operand.id) || tree.get<ast::LocalRef>(value.operand.id).local != 0)
+          return false;
+      } else {
+        if (!site || site->path != field_header || site->offset != layout.find("Limit") ||
+            value.conversion != ast::ConversionKind::integral || !tree.is<ast::Binary>(value.operand.id)) return false;
+        const auto cmp = tree.get<ast::Binary>(value.operand.id);
+        if (cmp.op != ast::BinaryOp::lt || !tree.is<ast::ImplicitConversion>(cmp.rhs.id)) return false;
+        const auto convert = tree.get<ast::ImplicitConversion>(cmp.rhs.id);
+        if (convert.conversion != ast::ConversionKind::integral || convert.info.type != wide ||
+            !tree.is<ast::Literal>(convert.operand.id)) return false;
+        const auto lit = tree.get<ast::Literal>(convert.operand.id);
+        if (lit.info.type != integer ||
+            ast::int_bits(in, lit.value) != ast::Bits128{layout == first ? 8u : 37u, 0}) return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      if (std::ranges::count(g.nodes, ir::Op::cond_br, &ir::Node::op) != 1) return false;
+      if (!i) {
+        const auto cmp = std::ranges::find(g.nodes, ir::Op::icmp, &ir::Node::op);
+        if (cmp == g.nodes.end()) return false;
+        const auto id = ir::NodeId(cmp - g.nodes.begin());
+        if (g.imms_of(id).front() != std::to_underlying(ir::Pred::ult) ||
+            g.value(g.operands_of(id).back()).type != ir::Ty::of(wide)) return false;
+      }
+    }
+    return true;
+  });
+
+  const std::string zero = "enum { Zero = 0 }; int *empty(void) { int *p = Zero; return p; }";
+  pl::Session s;
+  source(s, field_file, zero);
+  const auto null_init = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 1 || !tree.is<ast::LocalVar>(slots[0].decl)) return false;
+    const auto init = tree.get<ast::LocalVar>(slots[0].decl).init;
+    if (!tree.is<ast::ImplicitConversion>(init.id)) return false;
+    const auto cast = tree.get<ast::ImplicitConversion>(init.id);
+    return cast.conversion == ast::ConversionKind::null_pointer && cast.info.type == slots[0].type &&
+           tree.is<ast::Literal>(cast.operand.id) &&
+           ast::int_bits(in, tree.get<ast::Literal>(cast.operand.id).value) == ast::Bits128{0, 0};
+  };
+  check(s.get<pl::Tu>({tu}).object && null_init(), zero);
+  for (const auto text : {"enum { Zero = 1 }; int *f(void) { int *p = Zero; return p; }",
+                          "enum { Zero = 0 }; int *f(int Zero) { int *p = Zero; return p; }",
+                          "int *f(void) { int *p = Zero; return p; } enum { Zero = 0 };"}) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == std::string_view(text).find("Zero;"), text);
+  }
+  pp::Config cpp;
+  cpp.standard = ycxx::lex::SourceStandard::cxx26;
+  s.set_source(tu, "zero.cpp", zero, "zero.o", {}, cpp);
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, "C++ disallows an enum null initializer");
+}
+
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
 void integer_member_compound_assignments() {
   namespace ast = ycxx::ast;
@@ -17650,6 +17745,7 @@ int main(int argc, char** argv) {
     discarded_void_callbacks();
     grouped_callback_indirection();
     displaced_callback_arguments();
+    pointer_initializer_enumerators();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();
