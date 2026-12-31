@@ -10085,6 +10085,82 @@ void grouped_pointer_member_stores() {
   }
 }
 
+// #4745. N3096 §§6.3.2.3, 6.5.2.2 and 6.5.3.2. The first and last
+// arguments pass the same address with different pointee qualifications.
+void automatic_record_context_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int run(void) { struct Job left; const struct Job right = {}; "
+      "return submit(&left, 7, &right, &left); }\n";
+  const std::string small = "struct Job { int id; };\n";
+  const std::string large = "struct Job { int id; int pad[16]; };\n";
+  const std::string call = "int submit(void *, int, const void *, const void *);\n";
+  field_edits(root, small + call, large + call,
+      {{small + "int submit(void *, int, void *, const void *);\n", "&right"},
+       {small + "struct Other { int id; }; int submit(struct Other *, int, const void *, const void *);\n", "&left"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto submit = std::ranges::find(unit.entities, std::string_view("submit"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || submit == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 2 || !(slots[0].flags & ast::local_flag::indeterminate) ||
+        (slots[1].flags & ast::local_flag::indeterminate) || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto record = in.canonical(slots[0].type);
+    if (!in.types.is<ast::TClass>(record) || in.canonical(slots[1].type) != in.qualified(record, ast::Cv::const_))
+      return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 3 || !tree.is<ast::Return>(body.back().id)) return false;
+    const auto expr = tree.get<ast::Return>(body.back().id).value;
+    if (!tree.is<ast::Call>(expr.id)) return false;
+    const auto invoke = tree.get<ast::Call>(expr.id);
+    const auto args = tree.children(invoke.args);
+    if (invoke.function != submit->id || args.size() != 4 || !tree.is<ast::Literal>(args[1].id)) return false;
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find("submit"))});
+    if (!site || site->path != field_header || site->offset != layout.find("submit")) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::call) != 1 || count(ir::Op::load) || count(ir::Op::copy)) return false;
+    const auto node = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+    const auto inputs = graph.operands_of(node);
+    if (inputs.size() != 5 || graph.value(inputs[2]).type != ir::Ty::of(ast::builtin(in, ast::Builtin::int_)))
+      return false;
+    std::array<std::optional<ir::ValueId>, 2> objects;
+    for (auto i : {0u, 2u, 3u}) {
+      const auto local = i == 2 ? 1u : 0u;
+      const auto formal = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, i ? ast::Cv::const_ : ast::Cv::none));
+      if (!tree.is<ast::ImplicitConversion>(args[i].id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(args[i].id);
+      if (cast.conversion != ast::ConversionKind::pointer || cast.info.type != formal ||
+          !tree.is<ast::Unary>(cast.operand.id)) return false;
+      const auto address = tree.get<ast::Unary>(cast.operand.id);
+      const auto type = in.canonical(slots[local].type);
+      if (address.op != ast::UnaryOp::address_of || in.canonical(address.info.type) != ast::pointer_to(in, type) ||
+          !tree.is<ast::LocalRef>(address.operand.id)) return false;
+      const auto ref = tree.get<ast::LocalRef>(address.operand.id);
+      const auto pos = i == 0 ? root.find("&left") : i == 2 ? root.find("&right") : root.rfind("&left");
+      const auto at = fn.body_offset + body.back().at + expr.at + args[i].at + cast.operand.at;
+      if (ref.local != local || in.canonical(ref.info.type) != type || ref.info.category != ast::ValueCategory::lvalue ||
+          s.byte_offset(tu, {fn.item, at}) != pos ||
+          s.byte_offset(tu, {fn.item, at + address.operand.at}) != pos + 1) return false;
+      const auto value = graph.value(inputs[i + 1]);
+      if (value.param || value.type != ir::Ty::of(formal)) return false;
+      const auto convert = ir::NodeId(value.def);
+      if (graph.node(convert).op != ir::Op::ptr_cast) return false;
+      const auto storage = graph.operands_of(convert).front();
+      if (graph.value(storage).param || graph.node(ir::NodeId(graph.value(storage).def)).op != ir::Op::alloc ||
+          (objects[local] && *objects[local] != storage)) return false;
+      objects[local] = storage;
+    }
+    return objects[0] && objects[1] && objects[0] != objects[1];
+  });
+}
+
 // #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
 // to the current pointer slots, direct result references and return path.
 void tagless_pointer_results() {
@@ -18641,6 +18717,7 @@ int main(int argc, char** argv) {
     null_record_pointer_results();
     record_call_initializers();
     grouped_pointer_member_stores();
+    automatic_record_context_arguments();
     tagless_pointer_results();
     record_result_locals();
     null_pointer_member_stores();
