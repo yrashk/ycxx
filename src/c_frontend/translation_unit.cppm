@@ -153,6 +153,9 @@ enum class TranslationUnitProblem {
   expected_assertion_close_paren,
   expected_assertion_end,
   unsupported_assertion_message,
+  excess_union_initializer_elements,
+  unknown_union_initializer_member,
+  static_union_budget_exceeded,
 };
 
 struct ObjectInitializerError {

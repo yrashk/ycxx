@@ -2419,13 +2419,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto record_initializer = [&](ast::QualType type, u32& next)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     const auto found = completed.find(types.class_of(type));
-    if (found == completed.end() || found->second.union_ || kind(next) != l_brace)
+    if (found == completed.end() || kind(next) != l_brace)
       return failure(next, unsupported_object_initializer);
     const auto& record = found->second;
     const auto members = initializer_fields(record);
+    // N3096 §§6.2.6.1, 6.7.10. A positional union has one value,
+    // but storage and image accounting use the entire padded object.
+    if (record.union_ && (members.size() != 1 || members.front().bit_width ||
+                          !admitted_integer_object(in, in.canonical(members.front().type))))
+      return failure(next, unsupported_object_initializer);
     if (!charge_dense_initializer(remaining_table_bytes, members.size(), 0) ||
         record.placement.size > remaining_table_bytes)
-      return failure(next, static_record_budget_exceeded);
+      return failure(next, record.union_ ? static_union_budget_exceeded : static_record_budget_exceeded);
     remaining_table_bytes -= record.placement.size;
     std::vector<ast::ConstId> values;
     values.reserve(members.size());
@@ -2469,10 +2474,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         -> std::expected<void, TranslationUnitError> {
       if (kind(++next) != identifier) return failure(next, expected_initializer_member);
       const auto selected = owner.ordinals.find(name_at(next));
-      if (selected == owner.ordinals.end()) return failure(next, unknown_initializer_member);
+      if (selected == owner.ordinals.end())
+        return failure(next, owner.union_ ? unknown_union_initializer_member : unknown_initializer_member);
       index = selected->second.ordinal;
       if (&owner == &record && index >= members.size())
-        return failure(next, excess_record_initializer_elements);
+        return failure(next, owner.union_ ? unsupported_object_initializer : excess_record_initializer_elements);
       ++next;
       return {};
     };
@@ -2489,7 +2495,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             if (!named) return named;
           }
         }
-        if (cursor.member >= members.size()) return failure(next, excess_record_initializer_elements);
+        if (cursor.member >= members.size())
+          return failure(next, record.union_ ? excess_union_initializer_elements : excess_record_initializer_elements);
         const auto field = in.canonical(members[cursor.member].type);
         const auto found_group = aggregates.find(cursor.member);
         auto* rows = found_group == aggregates.end() ? nullptr : &found_group->second;
@@ -2813,7 +2820,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
       } else if ((token == kw_struct || (token == kw_union &&
-                  (is_typedef || (kind(pos + 2) == identifier && kind(pos + 3) == l_paren))) ||
+                  (is_typedef || (kind(pos + 2) == identifier &&
+                   (kind(pos + 3) == l_paren || kind(pos + 3) == equal)))) ||
                   (!is_typedef && token == kw_enum)) && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_register) {
@@ -3135,7 +3143,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       // N3096 §6.7.8/3. A typedef preserves structure identity, even
       // without a tag. Only definitions require the visible layout.
-      const bool record_object = record_alias && struct_referent(base_type, true) &&
+      const bool initialized_union = record_kind == kw_union && kind(pos + 1) == equal;
+      const bool record_object = record_alias && (initialized_union || struct_referent(base_type, true)) &&
                                  record_object_name(pos, declarator == first, base_type);
       if (record_object && declarator == first && return_record_typedef)
         result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
@@ -3160,7 +3169,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // The request changes storage placement only, never the tag.
         u32 natural = 0;
         if (record_object) {
-          const auto* definition = visible_record(canonical);
+          const auto* definition = visible_record(canonical, initialized_union);
           if (!definition || definition->copy_limits.flexible)
             return failure(alignment->token, unsupported_aligned_object);
           natural = definition->placement.align;
@@ -3604,8 +3613,11 @@ std::string describe(const TranslationUnitFailure& failure) {
       case static_array_budget_exceeded: return "C static array exceeds the remaining translation-unit storage budget";
       case invalid_object_array_bound: return "a C array bound must be positive";
       case object_array_bound_too_large: return "C array exceeds the target object-size limit";
+      case static_union_budget_exceeded: return "C union initializer exceeds the remaining translation-unit storage budget";
       case static_record_budget_exceeded: return "C struct initializer exceeds the remaining translation-unit storage budget";
       case expected_initializer_member: return "expected a C member name after '.' in initializer";
+      case unknown_union_initializer_member: return "no such C union member in initializer";
+      case excess_union_initializer_elements: return "excess elements in C union initializer";
       case unknown_initializer_member: return "no such C struct member in initializer";
       case expected_designator_equal: return "expected '=' after C member designator";
       case excess_record_initializer_elements: return "excess elements in C struct initializer";
