@@ -12659,7 +12659,7 @@ void block_static_record_tables() {
   const std::string bad = "struct Row { int name; int code; };\n";
   const auto root = std::string(field_include) +
       "int size_rows(void) { static struct Row rows[3] = {{\"one\", 7}, {\"two\"}}; return sizeof rows; }\n";
-  const auto inspect = [&](pl::Session& s, const ast::Target& target, bool expanded) {
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, bool expanded, unsigned count) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     const auto& object = s.get<pl::Tu>({tu}).object;
     if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 1 || !object) return false;
@@ -12674,7 +12674,7 @@ void block_static_record_tables() {
         var.dynamic || var.guarded || !in.types.is<ast::TArray>(var.type)) return false;
     const auto array = in.types.get<ast::TArray>(var.type);
     if (!in.types.is<ast::TClass>(array.elem) || array.bound == ast::ConstId::none ||
-        ast::int_bits(in, array.bound) != ast::Bits128{3, 0}) return false;
+        ast::int_bits(in, array.bound) != ast::Bits128{count, 0}) return false;
     const auto aggregate = [&](ast::QualType type, const std::vector<ast::ConstId>& elements) {
       return in.intern_value(ast::VAggregate{type, in.intern_seq(std::span<const ast::ConstId>(elements))});
     };
@@ -12682,7 +12682,7 @@ void block_static_record_tables() {
                                      ast::int_value(in, target, target.size_type, 4));
     const std::array<std::array<ast::u32, 4>, 2> names{{{'o', 'n', 'e', 0}, {'t', 'w', 'o', 0}}};
     std::vector<ast::ConstId> rows;
-    for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned i = 0; i < count; ++i) {
       auto pointer = in.intern_value(ast::VNullptr{});
       if (i < 2) {
         const auto text = in.intern_value(ast::VString{chars, in.intern_seq(std::span<const ast::u32>(names[i]))});
@@ -12705,7 +12705,7 @@ void block_static_record_tables() {
     const auto ret = ir::NodeId(found - g.nodes.begin());
     auto size = ir::NodeId(g.value(g.operands_of(ret).back()).def);
     if (g.node(size).op == ir::Op::iconv) size = ir::NodeId(g.value(g.operands_of(size).front()).def);
-    const auto extent = ast::int_value(in, target, target.size_type, 3 * stride);
+    const auto extent = ast::int_value(in, target, target.size_type, count * stride);
     if (g.node(size).op != ir::Op::const_ || g.imms_of(size).size() != 1 ||
         g.imms_of(size).front() != std::to_underlying(extent)) return false;
     const bool elf = target.object_format == ast::ObjectFormat::elf;
@@ -12713,12 +12713,12 @@ void block_static_record_tables() {
       return sym.name_view() == (elf ? "size_rows.rows" : "_size_rows.rows");
     });
     if (table == object->symbols.end() || table->bind != obj::binding::local || !table->section ||
-        *table->section >= object->sections.size() || (elf && table->object_size != 3 * stride)) return false;
+        *table->section >= object->sections.size() || (elf && table->object_size != count * stride)) return false;
     const auto& data = object->sections[*table->section];
-    std::vector<std::uint8_t> expected(3 * stride);
+    std::vector<std::uint8_t> expected(count * stride);
     expected[8] = 7;
-    if (table->offset != 0 || data.bytes != expected || data.relocs.size() != 2) return false;
-    for (unsigned i = 0; i < 2; ++i) {
+    if (table->offset != 0 || data.bytes != expected || data.relocs.size() != std::min(count, 2u)) return false;
+    for (unsigned i = 0; i < std::min(count, 2u); ++i) {
       const auto reloc = std::ranges::find_if(data.relocs, [&](const auto& r) { return r.offset == i * stride; });
       if (reloc == data.relocs.end() || reloc->kind != obj::reloc_kind::abs64 || reloc->addend ||
           reloc->symbol >= object->symbols.size()) return false;
@@ -12738,30 +12738,44 @@ void block_static_record_tables() {
       config.target = target;
       config.compatibility = mode;
       pl::Session warm;
-      const auto verify = [&](const std::string& layout) {
+      const auto verify = [&](const std::string& layout, const std::string& text, unsigned count) {
         pl::Session cold;
         for (auto* s : {&warm, &cold}) {
           s->db().set<pp::FileContent>(pp::path_id(field_header), layout);
-          s->set_source(tu, field_file, root, "rows.o", {}, config);
+          s->set_source(tu, field_file, text, "rows.o", {}, config);
           const auto& front = s->get<pl::TuFront>(tu);
-          if (layout == bad)
+          if (layout == bad || !count)
             check(front.has_errors() && !s->get<pl::Tu>({tu}).object && !front.messages.empty() &&
-                  front.messages.front().offset == root.find("\"one\""), layout);
-          else check(inspect(*s, *target, layout == moved), layout);
+                  front.messages.front().offset == text.find(count ? "\"one\"" : "]"), layout);
+          else check(inspect(*s, *target, layout == moved, count), text);
         }
         check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, layout);
         return warm.get<pl::Tu>({tu}).object;
       };
-      const auto before = verify(first);
-      const auto after = verify(moved);
+      const auto before = verify(first, root, 3);
+      const auto after = verify(moved, root, 3);
       check(before && after && before != after, "padded stride changes both sizeof and the second string relocation");
-      verify(bad);
-      check(before && verify(first) == before, "repair restores both strings and all omitted fields");
+      verify(bad, root, 3);
+      check(before && verify(first, root, 3) == before, "repair restores both strings and all omitted fields");
+      // #4775. N3096 §§6.2.1, 6.7.6.2 and 6.7.10. The initializer
+      // completes the array, including the partially initialized second row.
+      const auto start = std::string(field_include) + "int size_rows(void) { static struct Row rows[] = {";
+      const std::string end = "}; return sizeof rows; }\n";
+      const auto one = start + "{\"one\", 7}," + end;
+      const auto two = start + "{\"one\", 7}, {\"two\"}" + end;
+      const auto single = verify(first, one, 1);
+      const auto pair = verify(first, two, 2);
+      check(single && pair && single != pair, "the second inferred row extends storage and adds a relocation");
+      verify(first, start + end, 0);
+      const auto repaired = verify(first, one, 1);
+      check(single && repaired == single, "shrinking after an empty list drops the second relocation");
       config.standard = ycxx::lex::SourceStandard::cxx26;
       pl::Session cpp;
       cpp.db().set<pp::FileContent>(pp::path_id(field_header), first);
       cpp.set_source(tu, "/field-edits/use.cpp", root, "rows.o", {}, config);
       check(cpp.get<pl::Tu>({tu}).object.has_value(), root);
+      cpp.set_source(tu, "/field-edits/use.cpp", two, "rows.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), two);
     }
   }
 }

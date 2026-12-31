@@ -1095,21 +1095,26 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto element = local.type;
     const auto bound_at = ++pos;
     u32 count = 0;
+    // N3096 §§6.7.6.2, 6.7.10. Charge explicit bounds once and
+    // inferred bounds one padded row at a time, before expansion.
+    const auto charge = [&](ast::u64 extent) -> std::expected<void, IntReturnBodyError> {
+      if (is_static) {
+        auto& bytes = statics->remaining_table_bytes;
+        if (!charge_dense_initializer(bytes, extent, record.size) ||
+            !ast::array_size_fits(record.members.size(), extent, bytes) ||
+            !charge_dense_initializer(bytes, extent * record.members.size(), 0))
+          return failure(dense_static_array_initializer_too_large, bound_at);
+      } else {
+        if (extent > remaining_elements) return failure(unsupported_local_declarator, bound_at);
+        if (!charge_records(record, extent)) return failure(local_struct_storage_limit, name_token);
+        remaining_elements -= u32(extent);
+      }
+      return {};
+    };
     if (kind(pos) != r_square) {
       const auto extent = block_extent(pos, record.size);
       if (!extent) return std::unexpected(extent.error());
-      if (is_static) {
-        // Charge the padded image plus both levels of dense constants.
-        auto& bytes = statics->remaining_table_bytes;
-        if (!charge_dense_initializer(bytes, *extent, record.size) ||
-            !ast::array_size_fits(record.members.size(), *extent, bytes) ||
-            !charge_dense_initializer(bytes, *extent * record.members.size(), 0))
-          return failure(dense_static_array_initializer_too_large, bound_at);
-      } else {
-        if (*extent > remaining_elements) return failure(unsupported_local_declarator, bound_at);
-        if (!charge_records(record, *extent)) return failure(local_struct_storage_limit, name_token);
-        remaining_elements -= u32(*extent);
-      }
+      if (const auto ok = charge(*extent); !ok) return std::unexpected(ok.error());
       count = u32(*extent);
     }
     ++pos;
@@ -1119,24 +1124,25 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::vector<ast::ConstId> constants;
     std::vector<ast::ConstId> zero_fields;
     if (is_static) {
-      if (!count || record.members.empty()) return failure(unsupported_local_declarator, bound_at);
+      if (record.members.empty()) return failure(unsupported_local_declarator, bound_at);
       for (const auto& field : record.members) {
         const auto type = in.canonical(field.type);
         if (field.bit_width || ast::cv_of(type) != ast::Cv::none || !admitted_scalar_object(in, type))
           return failure(unsupported_local_initializer, name_token);
-        zero_fields.push_back(static_scalar_zero(in, target, type));
+        if (count) zero_fields.push_back(static_scalar_zero(in, target, type));
       }
     }
     const auto complete = [&] {
       sema::Values values(in, types);
+      if (!count) local.type = types.array(element, constants.size());
       if (constants.size() < count) constants.resize(count, values.aggregate(record.type, zero_fields));
       return Initializer{.type = local.type, .constant = values.aggregate(local.type, constants)};
     };
     // N3096 §§6.2.4, 6.7.10. Use the same absent initializer as
     // other automatic arrays. Only an initializer can infer the bound.
     if (kind(pos) == semi || kind(pos) == comma) {
-      if (is_static) return complete();
       if (!count) return failure(missing_local_initializer, pos);
+      if (is_static) return complete();
       if (sema::Types::is_const(element)) return failure(unsupported_local_declarator, name_token);
       return Initializer{local.type};
     }
@@ -1154,11 +1160,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     while (kind(pos) != r_brace) {
       if (count && (is_static ? constants.size() : rows.size()) == count) return failure(excess_local_array_initializer_elements, pos);
       if (!count) {
-        // Each padded stride is a multiple of the alignment. Charge
-        // inferred storage incrementally before expanding each row.
-        if (!remaining_elements) return failure(unsupported_local_initializer, pos);
-        if (!charge_records(record, 1)) return failure(local_struct_storage_limit, name_token);
-        --remaining_elements;
+        if (const auto ok = charge(1); !ok) return std::unexpected(ok.error());
       }
       const auto row = record_initializer(local.name, record, pos, is_static);
       if (!row) return std::unexpected(row.error());
