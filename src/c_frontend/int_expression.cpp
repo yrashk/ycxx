@@ -1417,10 +1417,15 @@ private:
     ++pos_;
     if (kind() != Tk::identifier) return failure(expected_direct_offset);
     const auto member = pos_++;
+    while (kind() == Tk::period) {
+      ++pos_;
+      if (kind() != Tk::identifier) return failure(expected_direct_offset);
+      ++pos_;
+    }
     if (kind() != Tk::r_paren) return failure(expected_direct_offset);
+    const auto offset = calls_->lookup_member->offset(type, alias, member, pos_);
+    if (!offset) return std::unexpected(offset.error());
     ++pos_;
-    const auto offset = calls_->lookup_member->offset(type, alias, member);
-    if (!offset) return failure_at(offset.error() == invalid_offset_type ? type + tagged : member, offset.error());
     return integer_literal(target_.size_type, *offset, pos_ - begin);
   }
 

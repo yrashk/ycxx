@@ -248,8 +248,8 @@ struct LookupStructMember {
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
   std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType, bool, bool)> placement;
   std::function_ref<std::optional<ast::QualType>(ast::u32, std::optional<ast::QualType>)> layout_type;
-  std::function_ref<std::expected<ast::u64, IntExpressionProblem>(
-      ast::u32, std::optional<ast::QualType>, ast::u32)> offset;
+  std::function_ref<std::expected<ast::u64, IntExpressionError>(
+      ast::u32, std::optional<ast::QualType>, ast::u32, ast::u32)> offset;
 };
 
 // A visible int enumerator is a value, with a separate source binding.

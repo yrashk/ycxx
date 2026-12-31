@@ -1367,15 +1367,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto* definition = visible_record(record);
     return definition ? &definition->copy_limits : nullptr;
   };
-  const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool nested)
+  const auto member_in = [&](const FileScopeRecord& owner, const CompleteRecord& definition, ast::NameId name)
       -> std::expected<StructMember, IntExpressionProblem> {
     using enum IntExpressionProblem;
-    const auto* visible = visible_record(record, nested);
-    if (!visible) return std::unexpected(unsupported_member_assignment_base);
-    const auto& definition = *visible;
     const auto index = definition.ordinals.find(name);
     if (index == definition.ordinals.end()) return std::unexpected(unknown_assignment_member);
-    const auto& owner = result.records[definition.index];
     const auto& member = owner.members[index->second.ordinal];
     if (member.name == name)
       return StructMember{member, index->second.ordinal, member.name_token, enum_integer(in.canonical(member.type))};
@@ -1385,6 +1381,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto& leaf = child.members[ordinal];
     return StructMember{leaf, ordinal, leaf.name_token, enum_integer(in.canonical(leaf.type)),
                         StructMember::Enclosing{member, index->second.ordinal, layout.offsets[ordinal]}};
+  };
+  const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool nested)
+      -> std::expected<StructMember, IntExpressionProblem> {
+    using enum IntExpressionProblem;
+    const auto* visible = visible_record(record, nested);
+    if (!visible) return std::unexpected(unsupported_member_assignment_base);
+    return member_in(result.records[visible->index], *visible, name);
   };
   // N3096 §§6.2.1, 6.5.3.4. The nominal type survives a forward
   // declaration but only a visible definition supplies its padded size.
@@ -1415,21 +1418,38 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   file_scope.lookup_tag = layout_tag;
   // N3096 §§6.2.3, 6.7.2.1, 7.21. Use the same target layout
   // as field accesses, including padding and union overlap.
-  const auto member_offset = [&](u32 type, std::optional<ast::QualType> alias, u32 member)
-      -> std::expected<ast::u64, IntExpressionProblem> {
+  const auto member_offset = [&](u32 type, std::optional<ast::QualType> alias, u32 member, u32 end)
+      -> std::expected<ast::u64, IntExpressionError> {
     using enum IntExpressionProblem;
     const auto name = alias ? type : type + 1;
     alias = layout_type(name, alias);
-    if (!alias) return std::unexpected(invalid_offset_type);
-    const auto record = in.canonical(*alias);
-    const auto* definition = visible_record(record, true);
-    if (!definition) return std::unexpected(invalid_offset_type);
-    const auto field = lookup_member(record, name_at(member), true);
-    if (!field || field->field.bit_width) return std::unexpected(invalid_offset_member);
-    result.layout_references.emplace_back(member, field->declaration_token);
-    if (field->enclosing)
-      return definition->offsets[field->enclosing->ordinal] + field->enclosing->leaf_offset;
-    return definition->offsets[field->ordinal];
+    const auto* definition = alias ? visible_record(in.canonical(*alias), true) : nullptr;
+    if (!definition) return std::unexpected(IntExpressionError{name, invalid_offset_type});
+    const auto* owner = &result.records[definition->index];
+    ast::u64 offset = 0;
+    // N3096 §7.21, DR 496. Every step is a contained subobject,
+    // so the sum is bounded by the checked layout of the root.
+    for (;;) {
+      const auto field = member_in(*owner, *definition, name_at(member));
+      if (!field || field->field.bit_width)
+        return std::unexpected(IntExpressionError{member, invalid_offset_member});
+      result.layout_references.emplace_back(member, field->declaration_token);
+      const auto physical = field->enclosing ? field->enclosing->ordinal : field->ordinal;
+      offset += definition->offsets[physical];
+      if (field->enclosing) offset += field->enclosing->leaf_offset;
+      if (member + 1 == end) return offset;
+      member += 2;  // The expression parser checked each dot and identifier.
+      const auto next = in.canonical(field->field.type);
+      const auto& slot = owner->members[physical];
+      if (slot.inline_record && !field->enclosing) {
+        owner = &owner->inline_records[*slot.inline_record];
+        definition = &completed.at(types.class_of(owner->type));
+      } else {
+        definition = visible_record(next, true);
+        if (!definition) return std::unexpected(IntExpressionError{member, invalid_offset_member});
+        owner = &result.records[definition->index];
+      }
+    }
   };
   const LookupStructMember members{complete_struct, lookup_member, record_placement, layout_type, member_offset};
   file_scope.lookup_member = members;
@@ -3447,7 +3467,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "C pointer assignment requires a compatible pointer or null pointer constant";
     if (*problem == IntExpressionProblem::invalid_offset_type) return "C offsetof requires a complete record type";
     if (*problem == IntExpressionProblem::invalid_offset_member) return "expected an addressable C record member";
-    if (*problem == IntExpressionProblem::expected_direct_offset) return "expected a direct member designator in C offsetof";
+    if (*problem == IntExpressionProblem::expected_direct_offset) return "expected a member designator in C offsetof";
     if (*problem == IntExpressionProblem::expected_alignof_open_paren) return "expected '(' after C alignof";
     if (*problem == IntExpressionProblem::expected_alignof_close_paren) return "expected ')' after the C alignof type name";
     if (*problem == IntExpressionProblem::invalid_alignof_type) return "invalid C alignof type name";
