@@ -817,8 +817,10 @@ private:
     // The composite alone cannot reveal an intervening compatible
     // integer declaration. Ask for the visible group's witness.
     const bool enum_guard = enum_guard_start_ == begin;
+    const bool enum_result = enum_result_site_ && enum_result_site_->first == begin &&
+                             in_.same_type(enum_result_site_->second, fn.ret);
     const bool enum_call = !indirect && begin == designator.token && calls_->enum_call &&
-                           (enum_guard || discarded_root_ == begin) &&
+                           (enum_guard || enum_result || discarded_root_ == begin) &&
                            in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
     if (enum_call) {
       const auto result = (*calls_->enum_call)(name, in_.canonical(fn.ret));
@@ -1639,7 +1641,9 @@ private:
       // subscript below, rather than the scalar placement table.
       if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none)
         return reject(unsupported_indexed_member);
-      const auto element = types.rec(type).inner;
+      const auto element = types.innermost_array_element(type);
+      if (types.is_class(element) && types.is_array(types.rec(type).inner))
+        return reject(unsupported_indexed_member);
       if (!types.is_class(element)) {
         // N3096 §§6.5.2.1, 6.5.16. The same integer family as a
         // scalar subscript. Preserve const for the lvalue check below.
@@ -1900,6 +1904,12 @@ private:
       // N3096 §§6.5.2.1, 6.5.16.1–2. Pass the subscript lvalue to
       // ScalarAssign so a compound operation evaluates its index once.
       if (indexed_member && !record) {
+        // Each intermediate row has already decayed with its own stride.
+        // Only the final scalar designates the assignment destination.
+        if (left->array_type) {
+          if (kind() == Tk::l_square) continue;
+          return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+        }
         if (discarded_root_ == begin && (kind() == Tk::equal || kind() == Tk::plusequal)) return left;
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
@@ -2116,7 +2126,7 @@ private:
         }
         casts.push_back({pos_, next + 1, destination});
         pos_ = next + 1;
-      } else if (kind() == Tk::star || kind() == Tk::amp || step(kind()) ||
+      } else if (kind() == Tk::star || kind() == Tk::amp || kind() == Tk::kw___extension__ || step(kind()) ||
                  sema::arithmetic_prefix_operator(kind())) {
         ++pos_;
       } else {
@@ -2203,6 +2213,11 @@ private:
       // unevaluated context. A cast around sizeof still applies to the result.
       const bool unevaluated = saved || at > first_sizeof;
       if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
+      // Match the C++ parser's transparent grouping of the GNU marker.
+      if (!cast && region_.tokens[at].kind == Tk::kw___extension__) {
+        operand = grouped(*operand, at, 1, ast::GroupingForm::parenthesized);
+        continue;
+      }
       if (!cast && step(region_.tokens[at].kind)) {
         operand = update(*operand, at, at, true, unevaluated);
         if (!operand) return operand;
@@ -2674,12 +2689,20 @@ private:
       // the destination type, regardless of how the lvalue was formed.
       const bool integer_store = enum_store || admitted_integer_value(in_, type);
       const auto outer_enumerator = std::exchange(allow_enumerator_, allow_enumerator_ || integer_store);
+      // N3096 §§6.5.2.2, 6.5.16.1. Only the direct call supplying a
+      // whole nominal store inherits its destination. Nested calls and
+      // unrelated argument expressions still check their own prototypes.
+      const auto outer_result = enum_result_site_;
+      if (enum_store && local && kind() == Tk::identifier && pos_ + 1 < end_ &&
+          region_.tokens[pos_ + 1].kind == Tk::l_paren)
+        enum_result_site_.emplace(start, type);
       const auto outer_row = row_assignment_site_;
       if (simple && local && discarded_root_ == stores.back().start && ast::is_pointer(in_, type) &&
           admitted_integer_object(in_, ast::pointee_of(in_, type)))
         row_assignment_site_ = start;
       value = expression(depth);
       row_assignment_site_ = outer_row;
+      enum_result_site_ = outer_result;
       allow_enumerator_ = outer_enumerator;
       if (!value && member && ast::is_pointer(in_, type) &&
           (value.error().problem == nonzero_null_pointer_cast || value.error().problem == unsupported_body_int_cast_type))
@@ -3039,6 +3062,7 @@ private:
   std::optional<u32> negated_name_;
   std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_, row_argument_;
   std::optional<u32> enum_guard_start_, guard_enumerator_;
+  std::optional<std::pair<u32, ast::QualType>> enum_result_site_;
   std::optional<u32> discarded_root_;
   std::optional<u32> first_store_slot_;
   std::optional<VoidContext> void_context_;

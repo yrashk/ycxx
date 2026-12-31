@@ -31,6 +31,12 @@ set_tests_properties(daemon.c23_pp_comma_warnings PROPERTIES LABELS "daemon;comp
 add_test(NAME daemon.c23_macro_spacing
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_macro_spacing.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_macro_spacing PROPERTIES LABELS "daemon;compat")
+# PARITY: by design: #4707 checks the native Linux glibc assert.h diagnostic.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME daemon.c23_hosted_assert
+    COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_hosted_assert.py $<TARGET_FILE:ycxxc>)
+  set_tests_properties(daemon.c23_hosted_assert PROPERTIES LABELS "daemon;compat")
+endif()
 add_test(NAME daemon.embed_dir
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/embed_dir.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.embed_dir PROPERTIES LABELS "daemon;compat")

@@ -193,6 +193,8 @@ struct StaticLocalContext {
   // First block declarations have linkage but allocate no local storage.
   using DeclareExtern = std::function_ref<std::optional<ast::DeclRef>(ast::NameId, ast::QualType, ast::u32 token)>;
   std::optional<DeclareExtern> declare_extern = std::nullopt;
+  struct Definition { ast::u32 begin, name; };
+  std::optional<Definition> definition = std::nullopt;
 };
 
 // Parameter name offsets in the prototype must refer to identifiers in this region.

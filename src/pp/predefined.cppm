@@ -443,6 +443,9 @@ std::string predefined_text_for(const ast::Target& t, bool freestanding, u8 pic,
     lock_free("POINTER", t.pointer_size);
   }
   if (c23) {
+    // GCC 16 and Clang 23 expose the ISO dialect to system headers
+    // independently of pedantic diagnostics and hostedness (#4708).
+    def("__STRICT_ANSI__", 1);
     // Mandatory C23 macros (N3220 §6.10.10.2).
     def("__STDC__", 1);
     def("__STDC_VERSION__", "202311L");

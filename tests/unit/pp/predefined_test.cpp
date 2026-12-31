@@ -36,6 +36,10 @@ void language_and_target_macros(const ast::Target& target, Compatibility compati
     check(defines(c, "__STDC_HOSTED__", freestanding ? "0" : "1") &&
               defines(cxx, "__STDC_HOSTED__", freestanding ? "0" : "1"),
           "hostedness is chosen independently of the language");
+    // #4708. N3096 §§6.10 and 7.1.3. This reserved implementation macro
+    // selects the ISO C path in headers for every C23 compatibility profile.
+    check(defines(c, "__STRICT_ANSI__", "1"), "hosted and freestanding C23 define the ISO dialect marker");
+    check(!has_macro_prefix(cxx, "__STRICT_ANSI__"), "the C23 marker leaves C++ header selection unchanged");
     for (std::string_view name : {"ATOMICS", "COMPLEX", "THREADS", "VLA"})
       check(defines(c, std::format("__STDC_NO_{}__", name), "1"), name);
     for (std::string_view name : {"__cplusplus ", "__cpp_", "__STDCPP_", "__GXX_RTTI ", "_GNU_SOURCE ",
