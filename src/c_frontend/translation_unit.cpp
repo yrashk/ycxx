@@ -1269,7 +1269,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // stop the walk, including self-referential links.
     StructureCopyLimits limits;
     limits.flexible = flexible;
-    // N3096 §§6.5.2.2, 6.7.2.1, 6.9.1. A structure parameter
+    // N3096 §§6.5.2.2, 6.7.2.1, 6.9.1. Overlapping union arms
+    // use the same ABI classifier as C++. A structure parameter
     // keeps its array subobject. Only an array parameter would decay.
     // Bound this subset to four integer fields or one fixed array of
     // up to eight ints. The shared ABI classifier chooses the transport.
@@ -1278,11 +1279,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Named bit-fields travel in their containing record. The ABI
       // classifier uses their occupied bits, not a promoted argument.
       if (field == integer || (bit_field && field == ast::builtin(in, ast::Builtin::unsigned_int))) return true;
-      if (members.size() != 1 || !types.is_array(field) || ast::cv_of(field) != ast::Cv::none) return false;
+      if (is_union || members.size() != 1 || !types.is_array(field) || ast::cv_of(field) != ast::Cv::none) return false;
       const auto array = types.rec(field);
       return array.bound > 0 && array.bound <= 8 && in.canonical(array.inner) == integer;
     };
-    limits.integer_parameter_shape = native_layout && tagged && !is_union && !flexible && padding.empty() && members.size() <= 4;
+    limits.integer_parameter_shape = native_layout && tagged && !flexible && padding.empty() && members.size() <= 4;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
       if (!parameter_field(field, member.bit_width != 0)) limits.integer_parameter_shape = false;
@@ -1390,8 +1391,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return nullptr;
     return &found->second;
   };
-  const auto complete_struct = [&](ast::QualType record) {
-    const auto* definition = visible_record(record);
+  const auto complete_record = [&](ast::QualType record, bool allow_union) {
+    const auto* definition = visible_record(record, allow_union);
     return definition ? &definition->copy_limits : nullptr;
   };
   const auto member_in = [&](const FileScopeRecord& owner, const CompleteRecord& definition, ast::NameId name)
@@ -1409,10 +1410,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return StructMember{leaf, ordinal, leaf.name_token, enum_integer(in.canonical(leaf.type)),
                         StructMember::Enclosing{member, index->second.ordinal, layout.offsets[ordinal]}};
   };
-  const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool nested)
+  const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool allow_union)
       -> std::expected<StructMember, IntExpressionProblem> {
     using enum IntExpressionProblem;
-    const auto* visible = visible_record(record, nested);
+    const auto* visible = visible_record(record, allow_union);
     if (!visible) return std::unexpected(unsupported_member_assignment_base);
     return member_in(result.records[visible->index], *visible, name);
   };
@@ -1495,7 +1496,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
     }
   };
-  const LookupStructMember members{complete_struct, lookup_member, record_placement, layout_type, member_offset};
+  const LookupStructMember members{complete_record, lookup_member, record_placement, layout_type, member_offset};
   file_scope.lookup_member = members;
   // Only these targets have a distinct ABI record. On Darwin the
   // character pointer must not admit unrelated pointer typedefs.
@@ -1902,7 +1903,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto function = in.types.get<ast::TFunction>(canonical);
     // Check before a later tag definition can supply a layout.
     const auto admits_record = [&](ast::QualType type) {
-      return admitted_record_parameter(in, function, type, complete_struct(type));
+      return admitted_record_parameter(in, function, type, complete_record(type, true));
     };
     const bool definition = kind(pos) == l_brace;
     if (always_inline && !definition)
@@ -2594,7 +2595,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         continue;
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
-      } else if ((token == kw_struct || (is_typedef && token == kw_union) ||
+      } else if ((token == kw_struct || (token == kw_union &&
+                  (is_typedef || (kind(pos + 2) == identifier && kind(pos + 3) == l_paren))) ||
                   (!is_typedef && token == kw_enum)) && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_constexpr ||
@@ -2664,7 +2666,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (factory && tag.first != token) result.result_struct_tags.push_back({token, tag.first});
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
-        const auto tag = prototype_struct(token);
+        const auto tag = prototype_struct(token, kind(keyword));
         if (kind(pos) != star && !record_object_name(pos, true) &&
             !(kind(pos) == identifier && kind(pos + 1) == l_paren && tag))
           return failure(pos, unsupported_record_return_type);

@@ -6164,6 +6164,35 @@ void bit_field_list_edits(const ast::Target& target, ast::Compatibility mode) {
   }
 }
 
+// N3096 §§6.5.2.2–3, 6.7.2.1, 6.9.1. The union tag survives a
+// width edit. Its member extraction changes even at unchanged size.
+void union_value_edits(const ast::Target& target, ast::Compatibility mode) {
+  pl::Session warm;
+  const auto root = "#include \"bits.h\"\nunion Bits echo(union Bits v) { return v; }\n"
+                    "int read_code(union Bits v) { return v.code; }\n";
+  const auto path = pp::path_id("/c23-named-int-bit-fields/bits.h");
+  bit_field_source(warm, root, target, mode);
+  const auto edit = [&](std::string text, bool valid) {
+    pl::Session cold;
+    bit_field_source(cold, root, target, mode);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(path, text);
+      check(session->get<pl::TuSema>(tu).has_errors() == !valid &&
+            session->get<pl::Tu>({tu}).object.has_value() == valid,
+            "a by-value union needs a complete definition at the function body");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "cold and resident union transport agree");
+    return object;
+  };
+  const auto first = "union Bits { int x; unsigned int code:5; };\n";
+  const auto before = edit(first, true);
+  check(edit("union Bits { int x; unsigned int code:13; };\n", true) != before,
+        "changed width invalidates the by-value member read");
+  edit("union Bits;\n", false);
+  check(edit(first, true) == before, "restoring the union definition restores the original code");
+}
+
 // #4826. N3096 §§6.3.1.2, 6.7.2.1. A nonzero even initializer
 // converts to true before the one-bit store.
 void bool_bit_field_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -11866,6 +11895,7 @@ int main() {
       static_bit_field_edits(*target, mode);
       bit_field_list_edits(*target, mode);
       bool_bit_field_edits(*target, mode);
+      union_value_edits(*target, mode);
       published_record_reads(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);

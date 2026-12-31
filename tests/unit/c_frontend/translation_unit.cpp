@@ -3810,6 +3810,8 @@ void record_typedef_value_parameters(const ast::Target& target) {
     for (auto field : {"const int x[2]", "volatile int x[6]", "unsigned int x[2]", "int x[2]; int y"})
       reject(std::format("typedef struct H {{ {}; }} Alias; int f(Alias value) {{ return 0; }}", field),
              unsupported_record_value_parameter_definition, "Alias", "Alias");
+    reject("union H { int x[6]; }; int f(union H value) { return 0; }",
+           unsupported_record_value_parameter_definition, "H", "H");
     reject("struct H { int x[6]; }; int f(volatile struct H value) { return 0; }",
            unsupported_record_value_parameter_definition, "H", "H");
     reject("struct H { int x[2]; }; int f(struct H value, ...) { return 0; }",

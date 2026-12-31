@@ -961,7 +961,7 @@ private:
     const bool callback_result = record_value || discarded_void || admitted_callback_integer(in_, fn.ret) || void_pointer_result(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
-             admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
+             admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete_record(parameter, true));
     };
     // N3096 §6.5.2.2/1. Only the outer call supplies the structure.
     // Check layout here and nominal compatibility at the use site.
@@ -2079,7 +2079,7 @@ private:
       return failure(expected_member_assignment_operator);
     auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
-    const auto member = calls_->lookup_member->find(record, name, nested || arrow);
+    const auto member = calls_->lookup_member->find(record, name, true);
     if (!member) {
       if (member.error() != unknown_assignment_member) return failure_at(base, bad_base);
       return failure_at(member_at, use == FieldUse::store || use == FieldUse::link ? unknown_assignment_member : unknown_callback_member);
