@@ -3833,6 +3833,139 @@ void enum_call_stores() {
   }
 }
 
+// #4718. N3096 §§6.3.1.3, 6.5.2.2, 6.5.4 and 6.7.2.2.
+void explicit_enum_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/enum-actual/use.c";
+  constexpr auto header = "/enum-actual/api.h";
+  const std::string types =
+      "typedef enum { Stop = 0, Go = 2 } Action;\n"
+      "typedef enum { Error = -1, OK = 1 } Result;\n";
+  const std::string calls = "void send(Action); Result submit(Action);\n";
+  const auto first = types + calls;
+  const auto aliases = types + "typedef Action Command;\nvoid send(Command); Result submit(Command);\n" + calls;
+  const auto wrong = types + "typedef enum { Idle = 0, Run = 2 } Other;\nvoid send(Other); Result submit(Action);";
+  const std::string include = "#include \"api.h\"\n";
+  const auto root = include +
+      "void forward(int x) { send((Action)x); }\n"
+      "int checked(int x) { Result r; r = submit((Action)x); return r; }\n";
+  const auto hidden = include + "void forward(int x, int Action) { send((Action)x); }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto& shapes = s.get<pl::TuFront>(tu).shapes.enums;
+    const auto compatible = [&](ast::QualType type, ast::Builtin kind) {
+      return in.types.is<ast::TEnum>(type) && std::ranges::any_of(shapes, [&](const auto& shape) {
+        return shape.entity == in.types.get<ast::TEnum>(type).entity && shape.underlying == ast::builtin(in, kind);
+      });
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const std::string_view name = i ? "submit" : "send";
+      const auto callee = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (callee == unit.entities.end() || !tree.is<ast::Compound>(fn.body.tree) ||
+          !in.types.is<ast::TFunction>(in.canonical(callee->type))) return false;
+      const auto prototype = in.types.get<ast::TFunction>(in.canonical(callee->type));
+      const auto params = in.seqs.elements(prototype.params);
+      if (params.size() != 1 || prototype.linkage != ast::LangLinkage::c || prototype.variadic) return false;
+      const auto action = in.canonical(params.front());
+      const auto result = in.canonical(prototype.ret);
+      if (!compatible(action, ast::Builtin::unsigned_int) ||
+          (i ? !compatible(result, ast::Builtin::int_) : result != ast::builtin(in, ast::Builtin::void_))) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != (i ? 3u : 1u) || !tree.is<ast::ExprStmt>(stmts[i].id)) return false;
+      auto expr = tree.get<ast::ExprStmt>(stmts[i].id).expr;
+      auto base = fn.body_offset + stmts[i].at + expr.at;
+      if (i) {
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (!tree.is<ast::ScalarAssign>(discard.operand.id)) return false;
+        const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+        if (in.canonical(store.info.type) != result) return false;
+        expr = store.rhs;
+        base += discard.operand.at + expr.at;
+      }
+      if (!tree.is<ast::Call>(expr.id)) return false;
+      const auto call = tree.get<ast::Call>(expr.id);
+      const auto args = tree.children(call.args);
+      if (call.function != callee->id || in.canonical(call.info.type) != result || args.size() != 1 ||
+          !tree.is<ast::ImplicitConversion>(args.front().id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(args.front().id);
+      const auto written = root.find("(Action)", root.find(name));
+      const auto at = base + args.front().at;
+      if (cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != action ||
+          cast.operand.at != 3 || tree.width(args.front().id) != 4 || !tree.is<ast::ImplicitConversion>(cast.operand.id) ||
+          s.byte_offset(tu, {fn.item, at}) != written ||
+          s.byte_offset(tu, {fn.item, at + cast.operand.at}) != written + 8) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+          !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+      const auto use = static_cast<ast::u32>(root.find(name));
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), use});
+      if (!site || site->path != header || site->offset != layout.find(name)) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      if (std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 1) return false;
+      const auto id = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+      const auto inputs = graph.operands_of(id);
+      const auto outputs = graph.results_of(id);
+      if (inputs.size() != 2 || outputs.size() != 1 + i || graph.imms_of(id).empty() ||
+          graph.imms_of(id).front() != std::to_underlying(callee->id) ||
+          (i && graph.value(outputs.back()).type != ir::Ty::of(result))) return false;
+      const auto arg = graph.value(inputs.back());
+      if (arg.type != ir::Ty::of(action) || arg.param || graph.node(ir::NodeId(arg.def)).op != ir::Op::iconv)
+        return false;
+      const auto x = graph.value(graph.operands_of(ir::NodeId(arg.def)).front());
+      if (x.param || x.type != ir::Ty::of(integer) || graph.node(ir::NodeId(x.def)).op != ir::Op::load) return false;
+      if (i && std::ranges::count_if(graph.nodes_of(ir::BlockId{0}), [&](auto node) {
+        return graph.node(node).op == ir::Op::store && graph.operands_of(node).back() == outputs.back();
+      }) != 1) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, bool reject = false) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (reject)
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.find("(Action)") + 1, text);
+          else
+            check(object(*s) && inspect(*s, layout), layout);
+        }
+        check(object(warm) == object(cold), "explicit enum argument edits agree cold and resident");
+      };
+      verify(root, first);
+      const auto before = object(warm);
+      verify(root, aliases);
+      verify(root, wrong, true);
+      verify(hidden, first, true);
+      verify(root, first);
+      check(before && object(warm) == before, "repair restores both nominal argument conversions");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), first);
+      cpp.set_source(tu, "/enum-actual/use.cpp", root, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ accepts explicit casts to the matching enum parameter");
+    }
+  }
+}
+
 // #4555. N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.3, 6.7.2.2 and 6.8.4.2.
 void enum_field_promotions() {
   namespace ast = ycxx::ast;
@@ -16063,6 +16196,7 @@ int main(int argc, char** argv) {
     automatic_enum_stores();
     uninitialized_enum_declarations();
     enum_call_stores();
+    explicit_enum_arguments();
     enum_field_promotions();
     short_member_reads();
     short_member_stores();

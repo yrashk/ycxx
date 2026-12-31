@@ -245,7 +245,7 @@ struct RecordStoreContext {
 };
 
 struct EnumCallResult {
-  bool signed_tagless;
+  std::optional<ast::QualType> tagless_integer;
   std::optional<ast::u32> distinct;
 };
 using LookupEnumCall = std::function_ref<EnumCallResult(ast::NameId, ast::QualType)>;

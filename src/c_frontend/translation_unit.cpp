@@ -811,8 +811,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto group = functions.lookup(name);
     const auto found = enum_integers.find(types.enum_of(type));
     return EnumCallResult{
-        group && found != enum_integers.end() && found->second.tagless &&
-            found->second.compatible == ast::builtin(in, ast::Builtin::int_) && ast::cv_of(type) == ast::Cv::none,
+        group && found != enum_integers.end() && found->second.tagless && ast::cv_of(type) == ast::Cv::none
+            ? std::optional{found->second.compatible} : std::nullopt,
         group && group->first_distinct ? std::optional{group->first_distinct->at.offset} : std::nullopt};
   };
   const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||

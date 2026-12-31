@@ -827,7 +827,7 @@ private:
       if (result.distinct)
         return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                           std::nullopt, std::nullopt, result.distinct);
-      if (!result.signed_tagless) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
+      if (result.tagless_integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
     // this store can return a record pointer. Argument calls have
@@ -881,6 +881,7 @@ private:
                           whole_field_argument(true);
         const auto parameter_type = in_.canonical(param);
         const bool record = in_.types.is<ast::TClass>(parameter_type);
+        const bool enumeration = in_.types.is<ast::TEnum>(parameter_type);
         // structure_value checks the designator for a by-value structure.
         // N3096 §§6.5.2.2, 6.5.3.4. A size or product is a full
         // assignment-expression. Use the direct call parser and its
@@ -899,6 +900,14 @@ private:
         if (record) {
           // Check indirect signatures above to retain the callback declaration note.
           if (!indirect && !supported_record(parameter_type)) return fail(designator.token, unsupported_prototype);
+        } else if (enumeration) {
+          if (indirect || !calls_->enum_call) return fail(designator.token, unsupported_prototype);
+          const auto formal = (*calls_->enum_call)(name, parameter_type);
+          if (formal.distinct)
+            return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
+                              std::nullopt, std::nullopt, formal.distinct);
+          if (!formal.tagless_integer) return fail(designator.token, unsupported_prototype);
+          if (kind() != Tk::l_paren) return fail(at, unsupported_argument);
         } else if (!pointer_param && !admitted_integer_value(in_, param)) {
           return fail(designator.token, unsupported_prototype);
         }
@@ -934,11 +943,12 @@ private:
         const auto outer_row = row_argument_;
         row_argument_.reset();
         if (!indirect && pointer_param && !null_only) row_argument_ = at;
-        const auto outer_enumerator = std::exchange(allow_enumerator_, admitted_integer_value(in_, param));
+        const auto outer_enumerator = std::exchange(allow_enumerator_, enumeration || admitted_integer_value(in_, param));
         // N3096 §§6.3.2.1/4, 6.5.2.2/2. A bare function argument
         // undergoes the same decay and type check as a callback store.
         const bool function_name = !indirect && named_argument && callback_pointer(param);
         const auto arg = record ? structure_value(ast::without_cv(parameter_type), arg_depth, CopyUse::argument)
+                       : enumeration ? unary(arg_depth, SlotAddress::none, parameter_type)
                        : function_name ? callback_designator(param)
                        : pointer_field ? field_path(arg_depth, FieldUse::pointer_argument)
                        : link ? field_path(arg_depth, FieldUse::link_value)
@@ -1002,6 +1012,9 @@ private:
             default: return fail(error.token, unsupported_argument);
           }
         }
+        if (enumeration && (!in_.same_type(arg->type, parameter_type) ||
+                            (kind() != Tk::comma && kind() != Tk::r_paren)))
+          return fail(at, unsupported_argument);
         if (indirect && param == int_type && ast::without_cv(arg->type) != int_type) return fail(at, unsupported_argument);
         const auto argument = pointer_value(*arg);
         // N3096 §6.5.2.2/2,6. Convert as for assignment to each declared
@@ -2068,7 +2081,8 @@ private:
     return sizeof_value(operand, begin, type_at, bounds);
   }
 
-  Expression unary(u32& depth, SlotAddress slot_address = SlotAddress::none) {
+  Expression unary(u32& depth, SlotAddress slot_address = SlotAddress::none,
+                   std::optional<ast::QualType> enum_parameter = std::nullopt) {
     const u32 begin = pos_;
     // C cast-expressions and unary prefix operators associate to the
     // right (N3096 §§6.5.3, 6.5.4). A parenthesis without a type specifier
@@ -2097,7 +2111,10 @@ private:
         u32 next = pos_ + 1;
         using enum IntExpressionProblem;
         type_specifiers(specs, next);
-        if (next == pos_ + 1) break;
+        if (next == pos_ + 1) {
+          if (enum_parameter && pos_ == begin) return failure_at(next, unsupported_body_int_cast_type);
+          break;
+        }
         const auto type = specs.resolve(in_);
         if (!type) return failure_at(type.error().token, unsupported_body_int_cast_type);
         if (!*type) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
@@ -2107,7 +2124,13 @@ private:
         const auto base = ast::builtin_of(in_, destination);
         // Only a whole equality operand may introduce a typed callback
         // null. A qualified alias or a general cast remains unsupported.
-        if (callback_pointer(destination) && record_operand_site_ == pos_ + 1) {
+        // N3096 §§6.5.2.2, 6.5.4. Only the outermost explicit
+        // cast can supply the nominal parameter. Reuse the ordinary
+        // unary operand, conversion and source span below.
+        if (enum_parameter && pos_ == begin) {
+          if (!in_.same_type(ast::without_cv(destination), *enum_parameter))
+            return failure_at(pos_ + 1, unsupported_body_int_cast_type);
+        } else if (callback_pointer(destination) && record_operand_site_ == pos_ + 1) {
           if (ast::cv_of(destination) != ast::Cv::none || next != pos_ + 2 || end_ - next < 2 ||
               region_.tokens[next].kind != Tk::r_paren || region_.tokens[next + 1].kind != Tk::int_lit)
             return failure_at(pos_ + 1, unsupported_callback_null_cast);
