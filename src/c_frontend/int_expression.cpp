@@ -1452,6 +1452,33 @@ private:
       case Tk::kw_auto: case Tk::kw_constexpr: case Tk::kw_extern: case Tk::kw_register:
       case Tk::kw_static: case Tk::kw_thread_local: case Tk::kw_typedef:
         return failure_at(type_at, unsupported_compound_literal_storage);
+      case Tk::kw_struct: {
+        if (brace != type_at + 3 || region_.tokens[type_at + 1].kind != Tk::identifier)
+          return failure_at(type_at, unsupported_compound_literal_type);
+        pos_ = brace + 1;
+        if (kind() != Tk::r_brace) return failure(unsupported_compound_literal_initializer);
+        ++pos_;
+        // Only pass the address or continue with a member. Never feed
+        // a bare aggregate lvalue to the scalar conversion path.
+        const bool address = begin && record_operand_site_ == begin - 1 &&
+                             region_.tokens[begin - 1].kind == Tk::amp;
+        if (!address && kind() != Tk::period) return failure_at(begin, unsupported_compound_literal_context);
+        const auto value = pending_literals_->record(type_at + 1, brace);
+        if (!value) return value;
+        depth += 2;
+        if (depth > max_depth) return failure_at(begin, nested_too_deeply);
+        const auto type = value->type;
+        const auto slot = u32(calls_->locals.size() + pending_literals_->slots.size());
+        pending_literals_->slots.push_back(type);
+        ++effects_;
+        const auto place = int_local_designator(builder_, type, slot);
+        // Internal aggregate initialization yields the storage lvalue,
+        // independently of the C assignment operator's result category.
+        const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0};
+        const auto store = ast::Assign{info, ast::AssignOp::trivial_class_copy,
+                                       {place.node, 0}, {value->node, brace - begin}, type};
+        return IntExpression{builder_.add(store, pos_ - begin), type, info.category};
+      }
       case Tk::kw_int: break;
       default: return failure_at(type_at, unsupported_compound_literal_type);
     }
@@ -1483,7 +1510,8 @@ private:
     depth += 2;
     if (depth > max_depth) return failure_at(begin, nested_too_deeply);
     ++effects_;
-    const auto slot = u32(calls_->locals.size()) + (*pending_literals_)++;
+    const auto slot = u32(calls_->locals.size() + pending_literals_->slots.size());
+    pending_literals_->slots.push_back(type);
     const auto place = int_local_designator(builder_, type, slot);
     const ast::ExprInfo result{type, ast::ValueCategory::prvalue, 0};
     const auto store = builder_.add(ast::ScalarAssign{result, {place.node, 0}, {value, init - begin},
@@ -2198,6 +2226,8 @@ private:
     const bool member_read = indexed_member == FieldUse::indexed_read;
     auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
+    if (left && kind() == Tk::period && ast::kind_of(left->node) == ast::Nodes::index_of<ast::Assign>())
+      return field_suffix(left, begin, depth, FieldUse::scalar);
     // N3096 §§6.3.2.1, 6.5.2.1. A buffer field already has
     // pointer type. The subscript reads it once via pointer_binary.
     if (member_read && left && !integer_pointer_field(left->type)) {
@@ -3639,7 +3669,7 @@ private:
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
-  u32* pending_literals_ = calls_ ? calls_->pending_literals : nullptr;
+  LiteralStorage* pending_literals_ = calls_ ? calls_->pending_literals : nullptr;
   bool condition_projection_ = false;
   bool allow_enumerator_ = calls_ && !calls_->enumerator_arguments_only;
   bool has_constant_comma_ = false;

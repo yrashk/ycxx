@@ -8944,6 +8944,213 @@ void fixed_enum_shapes(const ast::Target& target, ast::Compatibility mode) {
         "restoring the compatible repeats recovers layout, identity and the original symbol-free object");
 }
 
+// #4797. N3096 §§6.2.4, 6.5.2.5, 6.7.10. Storage belongs to the
+// outer block. Each evaluation supplies a fresh value for its own slot.
+void automatic_record_literals(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/record-literal/read.c";
+  constexpr auto header = "/record-literal/pair.h";
+  const std::string root =
+      "#include \"pair.h\"\n"
+      "int compare(struct Pair *, struct Pair *);\n"
+      "int read(void) { return (struct Pair){}.second; }\n"
+      "int pass(void) { return compare(&(struct Pair){}, &(struct Pair){}); }\n";
+  const std::string first = "struct Pair { int first; int second; };\n";
+  const std::string moved = "\nstruct Pair { int pad; int first; int second; };\n";
+  const std::string missing = "struct Pair { int first; int other; };\n";
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& records = session.get<pl::UnitShapes>(tu).classes;
+    const auto count = text == moved ? 3u : 2u;
+    if (unit.front_failed || unit.functions.size() != 2 || records.size() != 1 ||
+        records.front().fields.size() != count) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto type = in.intern_type(ast::TClass{records.front().entity});
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(root.find("second"))});
+    if (!site || site->path != header || site->offset != text.find("second")) return false;
+    const auto literal = [&](ast::NodeId id, unsigned slot) {
+      if (!tree.is<ast::Assign>(id)) return false;
+      const auto init = tree.get<ast::Assign>(id);
+      if (init.op != ast::AssignOp::trivial_class_copy || init.info.type != type ||
+          init.info.category != ast::ValueCategory::lvalue || !tree.is<ast::LocalRef>(init.lhs.id) ||
+          tree.get<ast::LocalRef>(init.lhs.id).local != slot || !tree.is<ast::InitList>(init.rhs.id)) return false;
+      const auto list = tree.get<ast::InitList>(init.rhs.id);
+      const auto elems = tree.children(list.elems);
+      if (list.info.type != type || list.info.category != ast::ValueCategory::prvalue || elems.size() != count)
+        return false;
+      for (const auto elem : elems)
+        if (!tree.is<ast::ValueInit>(elem.id) || tree.get<ast::ValueInit>(elem.id).info.type != integer) return false;
+      return true;
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != i + 1 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      for (unsigned j = 0; j < slots.size(); ++j) {
+        const auto& slot = slots[j];
+        if (slot.type != type || slot.entity != ast::EntityId::none || !in.names.spelling(slot.name).empty() ||
+            !(slot.flags & ast::local_flag::indeterminate) || !tree.is<ast::LocalVar>(slot.decl)) return false;
+        const auto decl = tree.get<ast::LocalVar>(slot.decl);
+        if (decl.local != j || decl.init.id != ast::NodeId::none) return false;
+        if (!std::ranges::any_of(body, [&](auto stmt) {
+              if (stmt.at != 0 || !tree.is<ast::DeclStmt>(stmt.id)) return false;
+              const auto vars = tree.children(tree.get<ast::DeclStmt>(stmt.id).decls);
+              return std::ranges::any_of(vars, [&](auto var) { return var.id == slot.decl; });
+            })) return false;
+      }
+      const auto expr = tree.get<ast::Return>(body.back().id).value.id;
+      if (!i) {
+        if (!tree.is<ast::ImplicitConversion>(expr)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(expr);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+            !tree.is<ast::Member>(read.operand.id)) return false;
+        const auto field = tree.get<ast::Member>(read.operand.id);
+        if (field.arrow || field.field != count - 1 || field.info.category != ast::ValueCategory::lvalue ||
+            !literal(field.object.id, 0)) return false;
+      } else {
+        if (!tree.is<ast::UnsequencedCall>(expr)) return false;
+        const auto args = tree.children(tree.get<ast::UnsequencedCall>(expr).args);
+        if (args.size() != 2) return false;
+        for (unsigned j = 0; j < args.size(); ++j) {
+          if (!tree.is<ast::Unary>(args[j].id)) return false;
+          const auto address = tree.get<ast::Unary>(args[j].id);
+          if (address.op != ast::UnaryOp::address_of || address.info.type != ast::pointer_to(in, type) ||
+              !literal(address.operand.id, j)) return false;
+        }
+      }
+      const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lowered.body || !ir::verify(*lowered.body)) return false;
+      const auto& g = *lowered.body;
+      if (!i) continue;
+      // Ignore any temporaries used to form the aggregate. Both distinct
+      // argument addresses must stay live across the same call.
+      const auto nodes = g.nodes_of(ir::BlockId{0});
+      const auto call = std::ranges::find_if(nodes, [&](auto n) { return g.node(n).op == ir::Op::call; });
+      if (call == nodes.end()) return false;
+      std::vector<ir::ValueId> objects;
+      for (auto n : nodes) {
+        if (g.node(n).op != ir::Op::alloc) continue;
+        const auto addr = g.results_of(n).back();
+        if (!std::ranges::contains(g.operands_of(*call), addr)) continue;
+        const auto imm = g.imms_of(n);
+        if (imm.size() < 2 || imm[0] != std::to_underlying(type) ||
+            imm[1] != std::to_underlying(ir::Storage::automatic)) return false;
+        objects.push_back(addr);
+        std::vector<ir::Op> lifetime;
+        for (auto use : nodes) {
+          const auto op = g.node(use).op;
+          if ((op == ir::Op::obj__begin || op == ir::Op::call || op == ir::Op::obj__end || op == ir::Op::dealloc) &&
+              std::ranges::contains(g.operands_of(use), addr)) lifetime.push_back(op);
+        }
+        if (lifetime != std::vector{ir::Op::obj__begin, ir::Op::call, ir::Op::obj__end, ir::Op::dealloc}) return false;
+      }
+      if (objects.size() != 2 || objects.front() == objects.back()) return false;
+    }
+    return true;
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "read.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "read.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == missing) {
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find("second") &&
+              !session->get<pl::Tu>({tu}).object, "removing a field diagnoses its use on the literal");
+      } else {
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "typed literal slots outlive the initializer and remain distinct through a pointer call");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident compound literal objects match cold output");
+    return object;
+  };
+  const auto before = edit(first);
+  const auto after = edit(moved);
+  check(before && after && before != after, "growing the record changes the storage visible to the callee");
+  edit(missing);
+  check(edit(first) == before, "repair restores the member binding, initializer and original object");
+  const auto reject = [&](const std::string& body, std::string_view token) {
+    warm.set_source(tu, file, first + body, "read.o", {}, config);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == first.size() + body.find(token) &&
+          !warm.get<pl::Tu>({tu}).object, body);
+  };
+  reject("int f(void) { return (const struct Pair){}.first; }", "const");
+  reject("int f(void) { return (static struct Pair){}.first; }", "static");
+  reject("int f(int n) { if (n) return (struct Pair){}.first; return 0; }", "(struct");
+
+  // Eligibility is a property of the whole object even when the
+  // selected member itself is an ordinary int.
+  const auto unsupported = [&](const std::string& declarations, const std::string& operand) {
+    const auto prefix = declarations + "int f(void) { return ";
+    warm.set_source(tu, file, prefix + operand + "; }", "read.o", {}, config);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset >= prefix.size() &&
+          front.messages.front().offset < prefix.size() + operand.size() && !warm.get<pl::Tu>({tu}).object, operand);
+  };
+  unsupported("struct Pair { int first; volatile int second; };", "(struct Pair){}.first");
+  unsupported("struct Pair { int first; char data[]; };", "(struct Pair){}.first");
+  unsupported(first + "int take(struct Pair p);", "take((struct Pair){})");
+
+  // The named parameter precedes all four expanded occurrences. Neither
+  // kind of literal can allocate slots in a separate numbering scheme.
+  const auto mixed = first +
+      "int check_slots(int *, struct Pair *, int *, struct Pair *);\n"
+      "int f(int n) { return check_slots(&(int){n}, &(struct Pair){}, &(int){7}, &(struct Pair){}); }\n";
+  warm.set_source(tu, file, mixed, "read.o", {}, config);
+  const auto interleaved = [&] {
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    const auto& records = warm.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 1 || records.size() != 1) return false;
+    auto& in = warm.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 5 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+    const auto expr = tree.get<ast::Return>(body.back().id).value.id;
+    if (!tree.is<ast::UnsequencedCall>(expr)) return false;
+    const auto args = tree.children(tree.get<ast::UnsequencedCall>(expr).args);
+    if (args.size() != 4) return false;
+    const auto record = in.intern_type(ast::TClass{records.front().entity});
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    for (unsigned j = 0; j < args.size(); ++j) {
+      const auto type = j % 2 ? record : integer;
+      const auto& slot = slots[j + 1];
+      if (slot.type != type || !tree.is<ast::LocalVar>(slot.decl) ||
+          tree.get<ast::LocalVar>(slot.decl).local != j + 1 || !tree.is<ast::Unary>(args[j].id)) return false;
+      const auto addr = tree.get<ast::Unary>(args[j].id);
+      if (addr.op != ast::UnaryOp::address_of || addr.info.type != ast::pointer_to(in, type)) return false;
+      auto place = addr.operand.id;
+      if (j % 2) {
+        if (!tree.is<ast::Assign>(place)) return false;
+        place = tree.get<ast::Assign>(place).lhs.id;
+      } else {
+        if (!tree.is<ast::OrderedBinary>(place)) return false;
+        place = tree.get<ast::OrderedBinary>(place).rhs.id;
+      }
+      if (!tree.is<ast::LocalRef>(place) || tree.get<ast::LocalRef>(place).local != j + 1) return false;
+    }
+    const auto& lower = warm.get<pl::FunctionIr>({tu, fn.entity});
+    return lower.body && ir::verify(*lower.body).has_value();
+  };
+  check(warm.get<pl::Tu>({tu}).object && interleaved(),
+        "int and record literals share one sequence of distinct typed slots after parameters");
+}
+
 // #4796. N3096 §§6.5.2.1, 6.6 and 7.21. The stride includes
 // trailing padding between records, even when the leaf is a char.
 void indexed_record_offsets(const ast::Target& target, ast::Compatibility mode) {
@@ -9874,6 +10081,7 @@ int main() {
       anonymous_record_members(*target, mode);
       nested_record_offsets(*target, mode);
       indexed_record_offsets(*target, mode);
+      automatic_record_literals(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);

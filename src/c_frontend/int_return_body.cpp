@@ -1525,7 +1525,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return slot < written_record_pointers.size() &&
            written_record_pointers[slot].unconditional_at > last_named_label;
   };
-  const auto build_return = [&](u32 at, u32 semicolon_at, bool allow_assigned_reads, u32* literals)
+  const auto build_return = [&](u32 at, u32 semicolon_at, bool allow_assigned_reads, LiteralStorage* literals)
       -> std::expected<ast::NodeId, IntReturnBodyError> {
     if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
@@ -1611,7 +1611,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   enum class OperationSite { statement, for_clause, comma_operand };
   const auto operation_operand = [&](u32 at, u32 rhs_end, OperationSite site,
-                                     std::optional<RecordStoreContext> store, u32* literals)
+                                     std::optional<RecordStoreContext> store, LiteralStorage* literals)
       -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
     const bool prefix = step_token(kind(at));
@@ -1693,7 +1693,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
   const auto operation = [&](u32 at, u32 end_at, OperationSite site,
-                             std::optional<RecordStoreContext> store = std::nullopt, u32* literals = nullptr)
+                             std::optional<RecordStoreContext> store = std::nullopt, LiteralStorage* literals = nullptr)
       -> ParsedNode {
     auto parsed = operation_operand(at, end_at, site, store, literals);
     if (!parsed) return parsed;
@@ -1713,7 +1713,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return parsed;
   };
   const auto operation_statement = [&](u32 at, u32 semicolon, OperationSite site,
-                                       std::optional<RecordStoreContext> store = std::nullopt, u32* literals = nullptr)
+                                       std::optional<RecordStoreContext> store = std::nullopt, LiteralStorage* literals = nullptr)
       -> ParsedNode {
     auto value = operation(at, semicolon, site, store, literals);
     if (!value) return value;
@@ -1799,15 +1799,32 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // unnamed local per activation. Its lifetime starts before any label
   // or branch. The initializer remains in the written expression.
   std::vector<ast::Child> literal_storage;
-  const auto publish_literals = [&](u32 count, u32 at, ParsedNode result) -> ParsedNode {
+  const auto literal_record = [&](u32 tag, u32 brace) -> std::expected<IntExpression, IntExpressionError> {
+    using enum IntExpressionProblem;
+    const auto record = local_types ? local_types->named(tag, std::nullopt) : std::nullopt;
+    if (!record || !record->align) return std::unexpected(IntExpressionError{tag, incomplete_compound_literal_type});
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    if (record->flexible || !std::ranges::all_of(record->members, [&](const auto& field) {
+          return !field.bit_width && in.canonical(field.type) == integer;
+        }))
+      return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
+    // Charge both the automatic slot and aggregate copy scratch. Reuse
+    // the local declaration initializer's expansion and storage checks.
+    auto pos = brace - begin;
+    if (!charge_records(*record, 2)) return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
+    const auto init = record_initializer(in.names.intern(""), *record, pos);
+    if (!init) return std::unexpected(IntExpressionError{brace, unsupported_compound_literal_initializer});
+    return IntExpression{init->node, record->type};
+  };
+  const auto publish_literals = [&](const LiteralStorage& pending, u32 at, ParsedNode result) -> ParsedNode {
+    const auto count = pending.slots.size();
     if (!result || !count) return result;
     // Earlier labels and gotos also carry these block-entry lifetimes.
     const auto cost = (labels.size() + jumps.size()) * count;
     if (cost > remaining_snapshots) return failure(label_budget_exceeded, at);
     remaining_snapshots -= u32(cost);
-    const auto type = ast::builtin(in, ast::Builtin::int_);
     const auto name = in.names.intern("");
-    for (u32 i = 0; i < count; ++i) {
+    for (const auto type : pending.slots) {
       const auto slot = u32(locals.size());
       const auto declaration = builder.add(ast::LocalVar{slot, {}, ast::EntityId::none}, 0);
       locals.push_back({name, type, ast::EntityId::none, declaration, ast::local_flag::indeterminate});
@@ -1849,7 +1866,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // switch contexts independently of the depth comparison.
     // A label preserves its enclosing block. Unbraced control
     // substatements have their own scope and receive no allocator.
-    u32 pending = 0;
+    LiteralStorage pending{literal_record};
     auto* literals = block && !block->nested && !enclosing ? &pending : nullptr;
     const bool straight = !enclosing && nesting == path.size();
     if (!label && expression_start(token)) {

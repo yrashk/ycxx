@@ -3364,13 +3364,13 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_compound_literal_context:
         return "C compound literal currently needs an evaluated operand in the outer function block";
       case unsupported_compound_literal_type:
-        return "C compound literal currently requires unqualified int";
+        return "unsupported C compound literal type (expected unqualified int or a supported structure)";
       case incomplete_compound_literal_type:
         return "C compound literal requires a complete object type or an array of unknown size";
       case unsupported_compound_literal_storage:
         return "C compound literal storage-class specifiers are not supported yet";
       case unsupported_compound_literal_initializer:
-        return "unsupported C int compound literal initializer";
+        return "unsupported C compound literal initializer";
       case excess_compound_literal_initializer:
         return "excess initializer in C scalar compound literal";
       case expected_compound_literal_close_brace:
