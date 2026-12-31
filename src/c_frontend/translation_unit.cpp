@@ -2305,7 +2305,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } else {
           const auto tag = prototype_struct(token, kind(token - 1));
           if (!tag) return std::nullopt;
-          result.local_struct_tags.emplace_back(token, tag->declaration_token);
+          if (token != tag->declaration_token)
+            result.local_struct_tags.emplace_back(token, tag->declaration_token);
           type = tag->type;
         }
         const auto* definition = visible_record(type, true);
@@ -2333,19 +2334,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto spelling = name_at(token);
         const auto key = kind(keyword);
         const auto prior = file_tags.find(spelling);
-        if (prior != file_tags.end() && prior->second.first >= first) {
+        const bool implicit = kind(token + 1) == star;
+        if (prior != file_tags.end() && (implicit || prior->second.first >= first)) {
           if (prior->second.key != key) {
             record_error = failure(token, conflicting_tag_kind, ast::Loc{source_item, prior->second.first}).error();
             return false;
           }
-          result.local_struct_tags.emplace_back(token, prior->second.first);
+          // A pointer declarator records its use in local_struct.
+          if (!implicit) result.local_struct_tags.emplace_back(token, prior->second.first);
           return true;
         }
         saved_tags.push_back({token, spelling, prior == file_tags.end() ? std::nullopt : std::optional{prior->second}});
         const auto entity = record_entity(spelling, true, key == kw_union, ast::mix(scope, definitions++));
         named_records.emplace(entity, key);
         const auto active = file_tags.insert_or_assign(spelling, FileTag{entity, token, key}).first;
-        if (kind(keyword + 2) == semi) publish_forward(keyword, active->second);
+        if (kind(keyword + 2) != l_brace) publish_forward(keyword, active->second);
         return true;
       };
       const auto restore_tags = [&](u32 first) {

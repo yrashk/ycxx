@@ -1975,6 +1975,10 @@ void record_pointer_locals() {
   duplicate("struct Lane { int id; };\nint run(void) {\n    struct Lane one, *middle, one; return 0; }",
             ":3:31", 3, 17);
 
+  source(resident, file, "int run(void) { struct Missing *p; return 0; }");
+  check(object_bytes(resident) && unused_slot(resident, "run", "p", ast::Cv::none, ast::Cv::none),
+        "a local pointer can introduce its own incomplete structure tag");
+
   // Valid C declarations deferred by this bounded slice.
   const auto deferred = [&](std::string_view local, std::string_view marker) {
     const auto text = std::format("struct Lane; int run(void) {{ {}; return 0; }}", local);
@@ -1983,7 +1987,6 @@ void record_pointer_locals() {
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == text.rfind(marker) &&
           !resident.get<pl::Tu>({tu}).object, text);
   };
-  deferred("struct Missing *p", "Missing");
   deferred("struct Lane **p", "*p");
   source(resident, file, "struct Lane; int run(void) { struct Lane *p = nullptr; return p == 0; }");
   check(object_bytes(resident).has_value(), "a null-initialized pointer to an opaque tag can be read");
