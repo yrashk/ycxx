@@ -8692,7 +8692,7 @@ void void_member_buffer_selection() {
     const auto& g = *generated.body;
     const auto branch = g.terminator(ir::BlockId{0});
     if (g.node(branch).op != ir::Op::cond_br || g.succs_of(branch).size() != 2 ||
-        std::ranges::count(g.nodes, ir::Op::ptr_member, &ir::Node::op) != 2 ||
+        std::ranges::count(g.nodes, ir::Op::ptr_member, &ir::Node::op) != 3 ||
         std::ranges::count(g.nodes, ir::Op::ptr_add, &ir::Node::op) != 1) return false;
     for (unsigned i = 0; i < 2; ++i) {
       std::optional<ir::ValueId> address, value;
@@ -8701,8 +8701,17 @@ void void_member_buffer_selection() {
         const auto op = g.node(node).op;
         const auto args = g.operands_of(node);
         if (op == ir::Op::ptr_member) {
-          if (g.imms_of(node).back() != ir::encode({ir::Step::field, i ? 1 - ordinal : ordinal})) return false;
-          address = g.results_of(node).front();
+          // Array decay selects element zero of the bytes field
+          // without loading any element or evaluating the other arm.
+          if (address) {
+            if (!i || value || args.front() != *address ||
+                g.imms_of(node).back() != ir::encode({ir::Step::elem, 0})) return false;
+            value = g.results_of(node).front();
+            if (g.value(*value).type != ir::Ty::of(pointer)) return false;
+          } else {
+            if (g.imms_of(node).back() != ir::encode({ir::Step::field, i ? 1 - ordinal : ordinal})) return false;
+            address = g.results_of(node).front();
+          }
         }
         if (op == ir::Op::load && address && args[1] == *address) {
           if (i || value) return false;
@@ -8716,7 +8725,7 @@ void void_member_buffer_selection() {
           ++steps;
         }
       }
-      if (!address || steps != 1 - i) return false;
+      if (!address || !value || steps != 1 - i) return false;
     }
     return true;
   });

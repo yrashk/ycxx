@@ -130,11 +130,12 @@ bool record_double_pointer(const ast::Interners& in, ast::QualType type) {
 
 // N3096 §§6.3.2.3, 6.5.2.2. An allocator returns an ordinary
 // void pointer. Keep pointee qualification distinct from pointer cv.
-static bool plain_void_pointer(const ast::Interners& in, ast::QualType type) {
+static bool void_pointer_result(const ast::Interners& in, ast::QualType type,
+                                ast::Cv allowed_pointee = ast::Cv::none) {
   type = in.canonical(type);
   if (!ast::is_pointer(in, type) || ast::cv_of(type) != ast::Cv::none) return false;
   const auto pointee = in.canonical(ast::pointee_of(in, type));
-  return ast::is_void(in, pointee) && ast::cv_of(pointee) == ast::Cv::none;
+  return ast::is_void(in, pointee) && sema::Sema::cv_within(ast::cv_of(pointee), allowed_pointee);
 }
 
 // N3096 §§6.5.2.2, 6.8.6.4. The call and return conversions use the
@@ -144,7 +145,8 @@ bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
   // The return conversion is independent of the record pointer
   // parameter, including a ptrdiff_t result from two pointer members.
   return ast::cv_of(result) == ast::Cv::none &&
-         (ast::is_void(in, result) || admitted_integer_value(in, result) || plain_void_pointer(in, result) ||
+         (ast::is_void(in, result) || admitted_integer_value(in, result) ||
+          void_pointer_result(in, result, ast::Cv::const_) ||
           (ast::is_pointer(in, result) && admitted_integer_object(in, ast::pointee_of(in, result))));
 }
 
@@ -867,7 +869,7 @@ private:
     const bool record_result = !indirect && record_result_site_ == begin && begin == designator.token &&
                                record_pointer(in_, fn.ret);
     const bool forwards_records = record_result || enum_call || admits_record_forwarding(in_, fn.ret);
-    const bool callback_result = discarded_void || admitted_callback_integer(in_, fn.ret) || plain_void_pointer(in_, fn.ret);
+    const bool callback_result = discarded_void || admitted_callback_integer(in_, fn.ret) || void_pointer_result(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
              admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
@@ -2654,7 +2656,7 @@ private:
     if (!value->direct_call() || effects_ != before + 1 || pos_ != end_)
       return failure_at(start, record_store_value);
     if (record_pointer(in_, value->type)) return pointer_store_value(*value, destination, start);
-    if (!plain_void_pointer(in_, value->type)) return failure_at(start, record_store_value);
+    if (!void_pointer_result(in_, value->type)) return failure_at(start, record_store_value);
     return IntExpression{convert_pointer(*value, destination, operand - start), destination};
   }
 
