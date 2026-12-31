@@ -351,8 +351,9 @@ public:
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
         record_pointer(in_, *calls_->destination)) {
       auto callee = pos_;
-      if ((kind() != Tk::l_paren || record_cast_type(callee)) && end_ - callee >= 2 &&
-          region_.tokens[callee].kind == Tk::identifier && region_.tokens[callee + 1].kind == Tk::l_paren)
+      if ((kind() != Tk::l_paren || record_cast_type(callee)) && callee < end_ &&
+          region_.tokens[callee].kind == Tk::identifier &&
+          (callee + 1 == end_ ? callee != pos_ : region_.tokens[callee + 1].kind == Tk::l_paren))
         return converted_record_store(ast::without_cv(*calls_->destination), depth, false);
     }
     // N3096 §§6.7.10/12, 6.5.16.1. Read a link as for a member
@@ -2840,6 +2841,19 @@ private:
       return IntExpression{node, destination};
     }
     if (kind() != Tk::identifier) return failure(record_store_value);
+    // N3096 §§6.3.2.3, 6.5.4. Recover a typed pointer from a
+    // callback context. The cast converts a pointer, never the object.
+    if (start != operand && operand + 1 == end_ && calls_->find_slot) {
+      const auto name = in_.names.intern(region_.name(region_.tokens[operand]));
+      const auto slot = (*calls_->find_slot)(name);
+      if (!slot || *slot >= calls_->locals.size()) return failure(record_store_value);
+      const auto& local = calls_->locals[*slot];
+      if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type) ||
+          !context_pointer(local.type)) return failure(record_store_value);
+      ++pos_;
+      const auto source = pointer_value(int_local_designator(builder_, local.type, *slot));
+      return IntExpression{convert_pointer(source, destination, operand - start), destination};
+    }
     const auto before = effects_;
     if (start == operand) record_result_site_ = operand;
     auto value = postfix(depth);

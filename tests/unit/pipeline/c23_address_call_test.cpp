@@ -13341,6 +13341,98 @@ void assigned_record_cleanup() {
   check(s.get<pl::Tu>({tu}).object.has_value(), "cleanup preserves an assigned pointer's const pointee");
 }
 
+// #4785. N3096 §§6.3.2.3, 6.5.4 and 6.7.10. The cast reads
+// the parameter exactly once and initializes a separate pointer slot.
+void void_parameter_record_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "typedef struct State { int key; int pad; } S;\n";
+  const std::string moved = "\ntypedef struct State { int pad; int key; } S;\n";
+  const auto root = std::string(field_include) +
+      "int read_alias(void *raw) { S *p = (S *)raw; return p->key; }\n"
+      "int read_tag(void *raw) { struct State *p = (struct State *)raw; return p->key; }\n"
+      "int view(const void *raw) { const S *p = (const S *)raw; return p->key; }\n";
+  field_edits(root, first, moved, {{"typedef struct State { int other; } S;\n", "key"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& shapes = s.get<pl::TuFront>(tu).shapes.classes;
+    if (unit.front_failed || unit.functions.size() != 3 || shapes.size() != 1) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto state = in.intern_type(ast::TClass{shapes.front().entity});
+    auto use = root.find("raw;");
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto cv = i == 2 ? ast::Cv::const_ : ast::Cv::none;
+      const auto raw = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, cv));
+      const auto pointer = ast::pointer_to(in, ast::with_cv(state, cv));
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || in.canonical(slots[0].type) != raw || in.canonical(slots[1].type) != pointer ||
+          (slots[1].flags & ast::local_flag::indeterminate) || !tree.is<ast::LocalVar>(slots[1].decl) ||
+          !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 2 || !tree.is<ast::DeclStmt>(body[0].id)) return false;
+      const auto decls = tree.children(tree.get<ast::DeclStmt>(body[0].id).decls);
+      const auto init = tree.get<ast::LocalVar>(slots[1].decl).init;
+      if (decls.size() != 1 || decls[0].id != slots[1].decl || !tree.is<ast::ImplicitConversion>(init.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(init.id);
+      if (cast.conversion != ast::ConversionKind::pointer || in.canonical(cast.info.type) != pointer ||
+          cast.operand.at != (i ? 5u : 4u) || !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+      const auto at = fn.body_offset + body[0].at + decls[0].at + init.at;
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != raw ||
+          !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0 ||
+          s.byte_offset(tu, {fn.item, at}) != root.rfind('(', use) ||
+          s.byte_offset(tu, {fn.item, at + cast.operand.at}) != use) return false;
+      const auto pos = root.find("key", use);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      if (!site || site->path != field_header || site->offset != layout.find("key")) return false;
+      use = root.find("raw;", use + 1);
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::ptr_cast) != 1 || count(ir::Op::load) != 3 || count(ir::Op::ptr_member) != 1 ||
+          count(ir::Op::call) || count(ir::Op::copy)) return false;
+      std::optional<ir::ValueId> converted, slot;
+      for (auto node : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(node).op;
+        const auto args = g.operands_of(node);
+        if (op == ir::Op::ptr_cast) {
+          if (g.value(args.front()).type != ir::Ty::of(raw) ||
+              g.node(ir::NodeId(g.value(args.front()).def)).op != ir::Op::load) return false;
+          converted = g.results_of(node).front();
+          if (g.value(*converted).type != ir::Ty::of(pointer)) return false;
+        }
+        if (op == ir::Op::store && args.back() == converted) slot = args[1];
+        if (op == ir::Op::ptr_member) {
+          const auto load = ir::NodeId(g.value(args.front()).def);
+          if (!slot || g.node(load).op != ir::Op::load || g.operands_of(load)[1] != *slot ||
+              g.imms_of(node).back() != ir::encode({ir::Step::field, layout == first ? 0u : 1u})) return false;
+        }
+      }
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& body, std::string_view token) {
+    const auto text = first + body;
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject("int f(void *raw) { { int raw = 0; S *p = (S *)raw; } return 0; }", "raw;");
+  reject("int f(void *raw) { { S *raw = (S *)raw; } return 0; }", "raw;");
+  reject("int f(void *raw, int S) { struct State *p = (S *)raw; return 0; }", ")raw;");
+  reject("struct Other { int key; }; int f(void *raw) { struct Other *p = (S *)raw; return 0; }", "S *");
+  // N3096 §§6.5.4, 6.7.3. The explicit cast itself is permitted.
+  // Do not modify a const object through the converted pointer.
+  const auto cast = first + "int f(const void *raw) { S *p = (S *)raw; return 0; }";
+  source(s, field_file, cast);
+  check(s.get<pl::Tu>({tu}).object.has_value(), cast);
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21758,6 +21850,7 @@ int main(int argc, char** argv) {
     assigned_enum_comparisons();
     short_circuit_enum_assignments();
     assigned_record_cleanup();
+    void_parameter_record_initializers();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
