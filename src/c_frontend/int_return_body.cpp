@@ -1502,7 +1502,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
            token == string_lit || token == kw_true || token == kw_false || token == kw_nullptr ||
            sema::arithmetic_prefix_operator(token);
   };
-  const auto operation_operand = [&](u32 at, u32 rhs_end, bool first, std::optional<RecordStoreContext> store)
+  enum class OperationSite { statement, for_clause, comma_operand };
+  const auto operation_operand = [&](u32 at, u32 rhs_end, OperationSite site, std::optional<RecordStoreContext> store)
       -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
     const bool prefix = step_token(kind(at));
@@ -1516,10 +1517,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // not change lookup in a statement or a for clause.
     auto calls = call_context(true);
     // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
-    // the nominal enum result. Only ordinary statements supply store,
-    // never a for clause. The call checks its closing boundary.
+    // the nominal enum result. Check this independently of the
+    // flow facts used for uninitialized record pointer stores.
     const bool assignment_start = kind(at) == identifier && kind(at + 1) == equal;
-    if (first && (call_start || assignment_start) && store && enum_call)
+    if (site == OperationSite::statement && (call_start || assignment_start) && enum_call)
       calls.enum_call.emplace(*enum_call);
     if (store) {
       calls.record_store.emplace(*store);
@@ -1531,7 +1532,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto next = operand->next - begin;
       const auto& value = operand->expression;
       // Keep the true type on standalone calls for ABI lowering.
-      if (value.direct_call() && first && next == rhs_end)
+      if (value.direct_call() && site != OperationSite::comma_operand && next == rhs_end)
         return std::pair{value.node, next};
       return std::pair{discard_expression(in, builder, value), next};
     }
@@ -1581,9 +1582,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §6.5.17, N3220 §6.5.18. Each comma sequences two discarded
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
-  const auto operation = [&](u32 at, u32 end_at, std::optional<RecordStoreContext> store = std::nullopt)
+  const auto operation = [&](u32 at, u32 end_at, OperationSite site, std::optional<RecordStoreContext> store = std::nullopt)
       -> ParsedNode {
-    auto parsed = operation_operand(at, end_at, true, store);
+    auto parsed = operation_operand(at, end_at, site, store);
     if (!parsed) return parsed;
     const ast::ExprInfo info{ast::builtin(in, ast::Builtin::void_), ast::ValueCategory::prvalue, 0};
     for (u32 count = 1; parsed->second < end_at; ++count) {
@@ -1591,7 +1592,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (count == 128) return failure(too_many_comma_operands, parsed->second);
       const auto right = parsed->second + 1;
       if (right == end_at || kind(right) == comma) return failure(missing_comma_operand, right);
-      auto next = operation_operand(right, end_at, false, std::nullopt);
+      auto next = operation_operand(right, end_at, OperationSite::comma_operand, std::nullopt);
       if (!next) return next;
       const auto chain = builder.add(ast::OrderedBinary{info, ast::OrderedOp::comma,
                                                        {parsed->first, 0}, {next->first, right - at}},
@@ -1600,9 +1601,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return parsed;
   };
-  const auto operation_statement = [&](u32 at, u32 semicolon, std::optional<RecordStoreContext> store = std::nullopt)
+  const auto operation_statement = [&](u32 at, u32 semicolon, OperationSite site,
+                                       std::optional<RecordStoreContext> store = std::nullopt)
       -> ParsedNode {
-    auto value = operation(at, semicolon, store);
+    auto value = operation(at, semicolon, site, store);
     if (!value) return value;
     const auto statement = builder.add(ast::ExprStmt{{value->first, 0}}, semicolon + 1 - at);
     return success(std::pair{statement, semicolon + 1});
@@ -1721,7 +1723,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!enclosing || (!enclosing->selection && has_goto == false))
           store->assigned.emplace(assigned_slot);
       }
-      return operation_statement(at, *semicolon, store);
+      return operation_statement(at, *semicolon, OperationSite::statement, store);
     }
     if (token == kw_return) {
       const auto semicolon = return_end(at);
@@ -1854,7 +1856,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto end_at = clause_end(init_at);
         if (kind(end_at) != semi) return failure(expected_for_header_semicolon, end_at);
         if (init_at == end_at) return success(std::pair{builder.add(ast::ExprStmt{}, 1), end_at + 1});
-        return operation_statement(init_at, end_at);
+        return operation_statement(init_at, end_at, OperationSite::for_clause);
       }();
       if (!initializer) return std::unexpected(initializer.error());
       const u32 test_at = initializer->second;
@@ -1870,7 +1872,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const u32 close = clause_end(step_at);
       if (kind(close) != r_paren) return failure(expected_for_close_paren, close);
       if (step_at != close) {
-        const auto value = operation(step_at, close);
+        const auto value = operation(step_at, close, OperationSite::for_clause);
         if (!value) return std::unexpected(value.error());
         increment = {value->first, step_at - at};
       }

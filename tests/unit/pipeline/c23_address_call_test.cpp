@@ -3705,6 +3705,11 @@ void enum_call_stores() {
   const auto frozen = include + "int probe(int n) { const Status s = Done; s = simple(n); return s; }";
   const auto trailing = include + "int probe(int n) { Status s; s = simple(n) + 1; return s; }";
   const auto nested = include + "int probe(int n) { Status s = Done; { Status s; s = simple(n); } return s; }";
+  // #4730. N3096 §§6.2.7, 6.5.2.2, 6.5.16.1 and 6.8.3. The enclosing
+  // result changes only the return conversion, never the stored call type.
+  const auto size = include + "unsigned long probe(int n) { Status s; s = simple(n); return s != Done; }";
+  const auto narrow = include + "unsigned char probe(int n) { Status s; s = simple(n); return s; }";
+  const auto pointer = include + "int *probe(int n) { Status s; s = simple(n); return nullptr; }";
   const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
   const auto inspect = [&](pl::Session& s, const std::string& text, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);
@@ -3777,7 +3782,14 @@ void enum_call_stores() {
         ++reads;
       }
     }
-    return reads == 1;
+    if (text == size || text == narrow || text == pointer) {
+      const auto type = text == pointer ? ast::pointer_to(in, integer)
+          : ast::builtin(in, text == size ? ast::Builtin::unsigned_long : ast::Builtin::unsigned_char);
+      const auto ret = graph.terminator(ir::BlockId{0});
+      if (graph.node(ret).op != ir::Op::ret || graph.value(graph.operands_of(ret).back()).type != ir::Ty::of(type))
+        return false;
+    }
+    return address && reads == (text == pointer ? 0u : 1u);
   };
   for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
     for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
@@ -3816,6 +3828,16 @@ void enum_call_stores() {
       verify(edited, alternate);
       check(before && before != object(warm), "the store receives the result from the edited provider");
       verify(nested, decl);
+      verify(size, decl);
+      const auto original_size = object(warm);
+      verify(narrow, aliases);
+      verify(pointer, decl);
+      verify(size, mixed, "simple");
+      verify(size, distinct, "simple");
+      verify(size, "typedef enum { Failed = 3, Done = 7 } Status; Status simple(int);", "simple");
+      verify(include + "unsigned long probe(int n) { Status s; s = simple(n) + 1; return s; }", decl, "+ 1");
+      verify(size, decl);
+      check(original_size && original_size == object(warm), "a repaired prototype restores the size result");
       verify(root, mixed, "simple");
       verify(root, distinct, "simple");
       verify(root, "typedef enum { Failed = 3, Done = 7 } Status; Status simple(int);", "simple");
@@ -3829,8 +3851,26 @@ void enum_call_stores() {
       cpp.db().set<pp::FileContent>(pp::path_id(header), decl);
       cpp.set_source(tu, "/enum-call-store/use.cpp", root, "use.o", {}, config);
       check(object(cpp).has_value(), "C++ accepts a call returning the same enum type as the destination");
+      cpp.set_source(tu, "/enum-call-store/use.cpp", size, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ also converts the status comparison to the wider result");
     }
   }
+  pl::Session session;
+  for (const auto clause : {"for (s = simple(n); n; --n)", "for (; n; s = simple(n))"}) {
+    const auto text = decl + std::format("unsigned long probe(int n) {{ Status s; {} {{ n = 0; }} return 0; }}", clause);
+    source(session, file, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && !object(session) && !front.messages.empty() &&
+          front.messages.front().offset >= text.find("s =") &&
+          front.messages.front().offset <= text.find(")", text.find("s =")), text);
+  }
+  const auto bypass = decl + "struct Cell { int key; }; struct Cell *select_cell(unsigned int, struct Cell *); "
+      "void change(struct Cell *, int); void dispatch(int n) { Status s; s = simple(n); struct Cell items[3]; "
+      "struct Cell *q; if (n) { q = select_cell(3, items); } change(q, 3); }";
+  source(session, file, bypass);
+  const auto& front = session.get<pl::TuFront>(tu);
+  check(front.has_errors() && !object(session) && !front.messages.empty() &&
+        front.messages.front().offset == bypass.rfind("q,"), "enum call context cannot authorize a bypassable pointer read");
 }
 
 // #4718. N3096 §§6.3.1.3, 6.5.2.2, 6.5.4 and 6.7.2.2.
