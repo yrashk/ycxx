@@ -7959,6 +7959,7 @@ void discarded_enumerator_expressions() {
     const auto inner = tree.children(tree.get<ast::Compound>(stmts[1].id).stmts);
     if (inner.size() != 2) return false;
     const auto limit = layout == first ? 3u : 7u;
+    auto bound = ast::ConstId::none;
     for (const bool shadow : {false, true}) {
       const auto stmt = shadow ? inner.back() : stmts.front();
       if (!tree.is<ast::ExprStmt>(stmt.id)) return false;
@@ -7981,6 +7982,7 @@ void discarded_enumerator_expressions() {
         const auto lit = tree.get<ast::Literal>(rhs);
         if (lit.info.type != ast::builtin(in, ast::Builtin::int_) ||
             ast::int_bits(in, lit.value) != ast::Bits128{limit, 0}) return false;
+        bound = lit.value;
       }
     }
     const auto site = [&](std::size_t pos) {
@@ -7999,7 +8001,9 @@ void discarded_enumerator_expressions() {
       if (g.nodes[n].op != ir::Op::add) continue;
       const auto value = g.value(g.operands_of(ir::NodeId(n)).back());
       if (value.param || g.node(ir::NodeId(value.def)).op != ir::Op::const_) continue;
-      if (g.imms_of(ir::NodeId(value.def)).front() == limit) return true;
+      // IR carries the interned constant, not the integer bits.
+      const auto imms = g.imms_of(ir::NodeId(value.def));
+      if (imms.size() == 1 && static_cast<ast::ConstId>(imms.front()) == bound) return true;
     }
     return false;
   });
