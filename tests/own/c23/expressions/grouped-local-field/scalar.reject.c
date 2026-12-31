@@ -3,6 +3,6 @@ void bad(void) {
     int badge;
     (&badge)->serial = 7;
 }
-//! error[ycxx]@4:15
+//! error[ycxx]@4:5
 //! error[gcc]@4:13
 //! error[clang]@4:13
