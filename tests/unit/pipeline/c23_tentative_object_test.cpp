@@ -8944,6 +8944,139 @@ void fixed_enum_shapes(const ast::Target& target, ast::Compatibility mode) {
         "restoring the compatible repeats recovers layout, identity and the original symbol-free object");
 }
 
+// #4794. N3096 §§6.7.2.1, 6.5.2.3, 7.21. The promoted names
+// denote their original subobjects, not additional fields of Host.
+void anonymous_record_members(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  constexpr auto file = "/anonymous/use.c";
+  constexpr auto header = "/anonymous/host.h";
+  const std::string initial = "struct Host { int lead; struct { int x; int y; }; union { int u; int v; }; };\n";
+  const std::string moved = "struct Host { int lead; int pad; struct { int y; int x; }; union { int v; int u; }; };\n";
+  const std::string root =
+      "#include \"host.h\"\n"
+      "int write_x(struct Host *p) { p->x = 31; return p->x; }\n"
+      "int write_u(struct Host *p) { p->u = 47; return p->u; }\n"
+      "int peek(const struct Host *p) { return p->v; }\n"
+      "unsigned long first(void) { return __builtin_offsetof(struct Host, x); }\n"
+      "unsigned long second(void) { return __builtin_offsetof(struct Host, u); }\n"
+      "unsigned long third(void) { return __builtin_offsetof(struct Host, v); }\n";
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& shapes = session.get<pl::UnitShapes>(tu).classes;
+    const bool edited = text == moved;
+    const auto base = edited ? 2u : 1u;
+    const auto layout = edited ? Probe::Value{{8, 4, 0, 4}, {4, 4, 0, 0}, {20, 4, 0, 4, 8, 16}}
+                               : Probe::Value{{8, 4, 0, 4}, {4, 4, 0, 0}, {16, 4, 0, 4, 12}};
+    if (unit.front_failed || unit.functions.size() != 6 || shapes.size() != 3 || shapes[0].union_ ||
+        !shapes[1].union_ || shapes[2].union_ || shapes[2].fields.size() != base + 2 ||
+        shapes[0].entity == shapes[1].entity || session.get<Probe>(tu) != layout) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto size_type = ast::builtin(in, target.size_type);
+    const std::array names{"x", "u", "v"};
+    for (unsigned i = 0; i < names.size(); ++i) {
+      const auto child = i == 0 ? 0u : 1u;
+      const auto ordinal = (i == 2) != edited ? 1u : 0u;
+      const auto type = in.intern_type(ast::TClass{shapes[child].entity});
+      if (shapes[2].fields[base + child] != type || shapes[child].fields != std::vector{integer, integer}) return false;
+      const auto cv = i == 2 ? ast::Cv::const_ : ast::Cv::none;
+      const auto field = [&](ast::NodeId id) {
+        if (!tree.is<ast::Member>(id)) return false;
+        const auto leaf = tree.get<ast::Member>(id);
+        if (leaf.arrow || leaf.field != ordinal || leaf.info.category != ast::ValueCategory::lvalue ||
+            leaf.info.type != in.qualified(integer, cv) || leaf.member == ast::EntityId::none ||
+            !tree.is<ast::Member>(leaf.object.id)) return false;
+        const auto physical = tree.get<ast::Member>(leaf.object.id);
+        return physical.arrow && physical.field == base + child && physical.info.type == in.qualified(type, cv) &&
+               physical.info.category == ast::ValueCategory::lvalue;
+      };
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != (i == 2 ? 1u : 2u) || !tree.is<ast::Return>(stmts.back().id)) return false;
+      if (i != 2) {
+        if (!tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id) ||
+            !field(tree.get<ast::ScalarAssign>(discard.operand.id).lhs.id)) return false;
+      }
+      const auto result = tree.get<ast::Return>(stmts.back().id).value;
+      if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(result.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+          !field(read.operand.id)) return false;
+      const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lowered.body || !ir::verify(*lowered.body) ||
+          std::ranges::contains(lowered.body->nodes, ir::Op::copy, &ir::Node::op)) return false;
+
+      const auto& query = unit.functions[i + 3];
+      if (!tree.is<ast::Compound>(query.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(query.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto offset = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::Literal>(offset.id)) return false;
+      const auto literal = tree.get<ast::Literal>(offset.id);
+      const auto bytes = layout.back()[base + child + 2] + layout[child][ordinal + 2];
+      if (literal.info.type != size_type || literal.value != ast::int_value(in, target, size_type, bytes)) return false;
+      const auto resolves = [&](std::size_t at) {
+        const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(at)});
+        return site && site->path == header && site->offset == text.find(std::format("{};", names[i]));
+      };
+      const auto access = std::format("p->{}", names[i]);
+      if (!resolves(root.find(access) + 3) || !resolves(root.rfind(access) + 3) ||
+          !resolves(root.find(std::format(", {});", names[i])) + 2)) return false;
+    }
+    return true;
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "use.o", {}, config);
+  const auto edit = [&](const std::string& text, bool collision = false) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "use.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (collision) {
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().source &&
+              front.messages.front().source->first.column == text.rfind("x;") + 1 &&
+              front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+              front.messages.front().notes.front().source->first.column == text.find("x;") + 1 &&
+              !session->get<pl::Tu>({tu}).object, "the later declaration cites the first colliding name");
+      } else {
+        check(!front.has_errors() && inspect(*session, text) && session->get<pl::Tu>({tu}).object,
+              "promoted fields preserve physical paths, qualifiers, source bindings and offsets");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "anonymous member edits agree with cold compilation");
+    return object;
+  };
+  const auto before = edit(initial);
+  const auto after = edit(moved);
+  check(before && after && before != after, "moving the leaf and physical parent changes native offsets");
+  edit("struct Host { int x; struct { int x; }; };\n", true);
+  edit("struct Host { union { int x; }; int x; };\n", true);
+  edit("struct Host { struct { int x; }; union { int x; }; };\n", true);
+  check(edit(initial) == before, "repair restores the original anonymous members and object");
+  warm.set_source(tu, file, "#include \"host.h\"\nint bad(const struct Host *p) { p->x = 1; return 0; }",
+                  "use.o", {}, config);
+  check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
+        "a promoted field of a const host remains unmodifiable");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "union.cpp", "struct Host { int lead; union { int u; int v; }; };"
+                 "int set(Host *p) { p->u = 47; return p->u; }", "union.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ retains its anonymous union access path");
+}
+
 // #4074.
 void tagged_inline_record_members(const ast::Target& target, ast::Compatibility mode) {
   using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
@@ -9051,7 +9184,10 @@ void tagged_inline_record_members(const ast::Target& target, ast::Compatibility 
           !warm.get<pl::Tu>({unit}).object,
           "unsupported inline members diagnose without publishing a layout");
   };
-  rejects("struct Bundle { struct { int code; }; };\n");
+  enum_source(warm, unit, "struct Bundle { struct { int code; }; };\n", target, mode);
+  check(!warm.get<pl::TuFront>(unit).has_errors() &&
+        warm.get<Probe>(unit) == Probe::Value{{4, 4, 0}, {4, 4, 0}},
+        "an anonymous member still has a physical child type and enclosing field");
   rejects("struct Bundle { struct { struct { int code; } deep; } first; };\n");
   rejects("union Bundle { struct { int code; } first; };\n");
 
@@ -9507,6 +9643,7 @@ int main() {
       record_extent_edits(*target, mode, false, 3);
       inline_record_members(*target, mode);
       tagged_inline_record_members(*target, mode);
+      anonymous_record_members(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);

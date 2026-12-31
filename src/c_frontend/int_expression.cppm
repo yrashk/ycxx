@@ -223,9 +223,15 @@ using NoteFunctionUse = std::function_ref<void(ast::NameId, ast::u32, ast::Linka
 using ReportWarning = std::function_ref<void(ast::u32, lex::Warning, std::string_view)>;
 
 struct StructMember {
+  struct Enclosing {
+    sema::FieldRec field;
+    ast::u32 ordinal;
+    ast::u64 leaf_offset;
+  };
   sema::FieldRec field;
   ast::u32 ordinal, declaration_token;
   std::optional<ast::QualType> enum_integer = std::nullopt;
+  std::optional<Enclosing> enclosing{};
 };
 struct StructureCopyLimits {
   std::optional<ast::u32> const_member;

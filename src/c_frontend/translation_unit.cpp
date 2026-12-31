@@ -717,13 +717,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   // N3096 §§6.2.3, 6.7.2.1, 6.7.2.3. Tags are independent of
   // ordinary names. A tagless definition is anchored by its sole typedef.
+  struct MemberBinding { u32 ordinal, token; };
   struct CompleteRecord {
     std::size_t index;  // Within the owning record list, used for tagged redeclarations.
     ast::Placed placement;
     u32 depth;
     bool union_;
     StructureCopyLimits copy_limits;
-    std::unordered_map<ast::NameId, u32> ordinals;
+    // A promoted name selects the physical enclosing field. Its
+    // leaf ordinal belongs to that child's own completed definition.
+    std::unordered_map<ast::NameId, MemberBinding> ordinals;
     std::vector<ast::u64> offsets;
   };
   struct FileTag {
@@ -869,7 +872,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::vector<sema::UnnamedBitFieldRec> padding;
     std::optional<u32> first_padding;
     u32 depth = 1;
-    std::unordered_map<ast::NameId, u32> names;
+    std::unordered_map<ast::NameId, MemberBinding> names;
     while (kind(pos) != r_brace) {
       // N3096 §6.7.2.1. The underlying member supplies its type site,
       // including for an inline record introduced after a macro.
@@ -1062,6 +1065,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (restrict_qualifier(kind(pos)) && ast::is_function(in, member_type))
           return failure(pos, restricted_function_pointer);
         const bool unnamed = kind(pos) == colon;
+        const bool anonymous = tagged && inline_record && kind(pos) == semi;
         // The name inside (*name) belongs to the record. The prototype
         // has its own parameter scope (N3096 §§6.2.1, 6.2.3, 6.7.2.1).
         u32 token = pos;
@@ -1073,6 +1077,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!bound) return std::unexpected(bound.error());
           if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
           field_type = *bound;
+        } else if (anonymous) {
+          token = pos - 1;  // The closing brace, not a fabricated identifier.
         } else if (!unnamed) {
           if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
           ++pos;
@@ -1148,9 +1154,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const bool more = kind(pos) == comma;
         if (kind(pos) != semi && !(more && ordinary_list && !pointer_array))
           return failure(pos, unsupported_member_declarator);
-        const auto name = name_at(token);
-        const auto [prior, fresh] = names.emplace(name, u32(members.size()));
-        if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
+        // N3096 §6.7.2.1/15. Inject the names in declaration order,
+        // leaving every physical field and its layout ordinal intact.
+        const auto empty = in.names.intern("");
+        const auto name = anonymous ? empty : name_at(token);
+        const auto bind = [&](ast::NameId id, u32 at) -> std::expected<void, TranslationUnitError> {
+          const auto [prior, fresh] = names.emplace(id, MemberBinding{u32(members.size()), at});
+          if (!fresh) return failure(at, duplicate_member, ast::Loc{source_item, prior->second.token});
+          return {};
+        };
+        if (anonymous) {
+          for (const auto& leaf : children[*inline_record].members)
+            if (auto added = bind(leaf.name, leaf.name_token); !added) return added;
+        } else if (auto added = bind(name, token); !added) return added;
         members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width},
                            token, after_comma ? std::nullopt : introduced_tag, inline_record});
         placements.push_back(field);
@@ -1168,12 +1184,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Leave the field qualifiers, declarator and semicolon to the caller.
       name_token = pos;
       while (kind(name_token) == kw_const || kind(name_token) == kw_volatile) ++name_token;
-      if (kind(name_token) != identifier) return failure(name_token, unsupported_member_declarator);
+      if (!block && kind(pos) == semi) {
+        // Distinct anonymous siblings have no declarator spelling.
+        parent = ast::mix(*parent, u32(records.size()));
+        name_token = pos - 1;
+      } else if (kind(name_token) != identifier) return failure(name_token, unsupported_member_declarator);
     } else {
       if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
       ++pos;
     }
-    const auto entity = binding ? binding->entity : record_entity(name_at(name_token), false, is_union, parent);
+    const auto entity = binding ? binding->entity : record_entity(
+        kind(name_token) == r_brace ? in.names.intern("") : name_at(name_token), false, is_union, parent);
     const auto type = types.class_type(entity);
     bool repeated = false;
     if (const auto prior = completed.find(entity); tagged && prior != completed.end()) {
@@ -1188,10 +1209,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto matches = [&](const RecordMember& a, const RecordMember& b) {
         if (!same_field(a, b)) return false;
         if (!a.inline_record && !b.inline_record) return true;
-        // N3096 §6.7.2.3/9. Stable identity across edits does not make
-        // two tagless declarations in one TU compatible. Clang accepts
-        // matching child definitions, so compare their fields as well.
-        if (compatibility != ast::Compatibility::clang || !a.inline_record || !b.inline_record) return false;
+        // N3096 §§6.2.7/1, 6.7.2.3 example 1. Matching anonymous
+        // members may repeat. Only Clang also accepts named fields
+        // whose tagless types are otherwise distinct (#4074).
+        if (!a.inline_record || !b.inline_record) return false;
+        if (a.name != in.names.intern("") && compatibility != ast::Compatibility::clang) return false;
         const auto& left = first.inline_records[*a.inline_record];
         const auto& right = children[*b.inline_record];
         return left.unnamed_bit_fields == right.unnamed_bit_fields &&
@@ -1353,8 +1375,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto& definition = *visible;
     const auto index = definition.ordinals.find(name);
     if (index == definition.ordinals.end()) return std::unexpected(unknown_assignment_member);
-    const auto& member = result.records[definition.index].members[index->second];
-    return StructMember{member, index->second, member.name_token, enum_integer(in.canonical(member.type))};
+    const auto& owner = result.records[definition.index];
+    const auto& member = owner.members[index->second.ordinal];
+    if (member.name == name)
+      return StructMember{member, index->second.ordinal, member.name_token, enum_integer(in.canonical(member.type))};
+    const auto& child = owner.inline_records[*member.inline_record];
+    const auto& layout = completed.at(types.class_of(child.type));
+    const auto ordinal = layout.ordinals.at(name).ordinal;
+    const auto& leaf = child.members[ordinal];
+    return StructMember{leaf, ordinal, leaf.name_token, enum_integer(in.canonical(leaf.type)),
+                        StructMember::Enclosing{member, index->second.ordinal, layout.offsets[ordinal]}};
   };
   // N3096 §§6.2.1, 6.5.3.4. The nominal type survives a forward
   // declaration but only a visible definition supplies its padded size.
@@ -1397,6 +1427,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto field = lookup_member(record, name_at(member), true);
     if (!field || field->field.bit_width) return std::unexpected(invalid_offset_member);
     result.layout_references.emplace_back(member, field->declaration_token);
+    if (field->enclosing)
+      return definition->offsets[field->enclosing->ordinal] + field->enclosing->leaf_offset;
     return definition->offsets[field->ordinal];
   };
   const LookupStructMember members{complete_struct, lookup_member, record_placement, layout_type, member_offset};
@@ -2097,7 +2129,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(++next) != identifier) return failure(next, expected_initializer_member);
       const auto selected = owner.ordinals.find(name_at(next));
       if (selected == owner.ordinals.end()) return failure(next, unknown_initializer_member);
-      index = selected->second;
+      index = selected->second.ordinal;
       ++next;
       return {};
     };

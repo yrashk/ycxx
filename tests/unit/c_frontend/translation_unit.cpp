@@ -10737,6 +10737,12 @@ void record_definitions() {
   reject("typedef struct { union { int x; } *child; } Box;", "*child", unsupported_member_declarator);
   reject("typedef struct { union { int x; } child[3]; } Box;", "[", unsupported_member_declarator);
   reject("union Box { struct { int x; } child; };", "struct", unsupported_record_member);
+  // #4794. A repeated definition has fresh leaf bindings even before
+  // compatibility with the first definition has been checked.
+  reject("struct S { struct { int x; }; }; struct S { struct { int y; }; int y; };",
+         "y", duplicate_member, true);
+  reject("struct S { struct { int x; }; }; struct S { struct { int y; }; };",
+         "S", incompatible_struct_definition, true);
   // #4074. A named field of a tagless type is not an anonymous member.
   for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
     auto profile = config;

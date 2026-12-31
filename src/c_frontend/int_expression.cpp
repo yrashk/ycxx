@@ -1875,7 +1875,7 @@ private:
     const bool nested = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>();
     const auto base = nested ? pos_ : begin;
     const auto bad_base = member_base_problem(use);
-    const bool arrow = kind() == Tk::arrow;
+    bool arrow = kind() == Tk::arrow;
     if (!calls_ || !calls_->lookup_member) return failure_at(base, bad_base);
     if (arrow) {
       if (!record_pointer(in_, receiver.type)) return failure_at(base, bad_base);
@@ -1892,7 +1892,7 @@ private:
     if (use == FieldUse::store && kind() != Tk::period &&
         (!sema::assignment_operator(kind()) || (nested && !arrow && kind() != Tk::equal)))
       return failure(expected_member_assignment_operator);
-    const auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
+    auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
     const auto member = calls_->lookup_member->find(record, name, nested && !arrow);
     if (!member) {
@@ -1903,6 +1903,17 @@ private:
       return Expression(std::unexpect, member_at, problem, std::nullopt, std::nullopt, member->declaration_token);
     };
     sema::Types types(in_, target_);
+    // As in Sema::anonymous_member_object, only the first hop can
+    // dereference a pointer. Keep the written name on the leaf alone.
+    if (const auto& hop = member->enclosing) {
+      if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
+      record = in_.canonical(sema::field_access_type(types, hop->field, record));
+      const ast::ExprInfo info{record, ast::ValueCategory::lvalue, 0};
+      const auto node = sema::field_access_node(info, hop->field, hop->ordinal, arrow, false,
+                                                {arrow ? pointer_value(receiver).node : receiver.node, 0});
+      receiver = IntExpression{builder_.add(node, member_at - 1 - begin), record, info.category};
+      arrow = false;
+    }
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
     if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
       return reject(unsupported_indexed_member);
