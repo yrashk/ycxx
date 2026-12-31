@@ -48,7 +48,6 @@ enum class IntExpressionProblem {
   invalid_update_target,
   unsupported_literal_type,
   unresolved_identifier,
-  unsupported_fixed_enumerator_use,
   unsupported_identifier_operand,
   unsupported_callback_member_base,
   unknown_callback_member,
@@ -208,6 +207,9 @@ struct IntExpression {
   // type alone determines neither promotion nor addressability.
   ast::u8 bit_width = 0;
   ast::u32 bit_token = 0;
+  // The compatible integer drives arithmetic. Grouping, comma and
+  // generic selection retain the original enumeration for type matching.
+  std::optional<ast::QualType> nominal_enum = std::nullopt;
 
   bool direct_call() const {
     return ast::kind_of(node) == ast::Nodes::index_of<ast::Call>() ||
@@ -264,9 +266,19 @@ struct LookupStructMember {
       ast::u32, std::optional<ast::QualType>, std::span<const OffsetStep>)> offset;
 };
 
-// A visible int enumerator is a value, with a separate source binding.
-using LookupIntEnumerator = std::function_ref<std::expected<ast::ConstId, IntExpressionProblem>(
-    ast::NameId, ast::u32)>;
+// N3096 §6.7.2.2. Fixed enumerators have a nominal type even inside
+// their definition. The value retains its integer representation.
+struct IntEnumerator {
+  ast::ConstId value;
+  ast::QualType type;
+};
+using LookupIntEnumerator = std::function_ref<std::optional<IntEnumerator>(ast::NameId, ast::u32)>;
+struct EnumTag {
+  ast::QualType type;
+  ast::QualType underlying;
+  bool fixed;
+};
+using LookupEnumTag = std::function_ref<std::optional<EnumTag>(ast::u32)>;
 
 // The statement parser owns the per-slot history. A written store is
 // not proof that the initialization dominates a subsequent read.
@@ -312,6 +324,7 @@ struct IntCallContext {
   std::optional<ast::QualType> va_list_parameter = std::nullopt;
   std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt;
   std::optional<std::function_ref<std::optional<ast::QualType>(ast::u32)>> lookup_tag = std::nullopt;
+  std::optional<LookupEnumTag> enum_tag = std::nullopt;
   std::optional<RecordStoreContext> record_store = std::nullopt;
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;

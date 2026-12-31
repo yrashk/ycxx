@@ -1296,9 +1296,30 @@ private:
     return enum_call && enum_guard ? integer_object_value(call, int_type) : call;
   }
 
-  std::expected<ast::QualType, IntExpressionError> generic_type() {
+  struct GenericType {
+    ast::QualType integer;
+    std::optional<ast::QualType> enumeration = std::nullopt;
+
+    // N3096 §§6.2.7, 6.7.2.2. Compatibility is not transitive
+    // through the integer shared by two different enumerations.
+    bool compatible(GenericType other) const {
+      if (enumeration && other.enumeration) return enumeration == other.enumeration;
+      return integer == other.integer;
+    }
+  };
+
+  std::expected<GenericType, IntExpressionError> generic_type() {
     using enum IntExpressionProblem;
     const u32 begin = pos_;
+    if (kind() == Tk::kw_enum && calls_ && calls_->enum_tag) {
+      ++pos_;
+      if (kind() == Tk::identifier)
+        if (const auto tag = (*calls_->enum_tag)(pos_)) {
+          ++pos_;
+          return GenericType{tag->underlying, tag->type};
+        }
+      return std::unexpected(IntExpressionError{begin, unsupported_generic_type});
+    }
     BuiltinSpecifiers specs;
     type_specifiers(specs, pos_);
     const auto resolved = specs.resolve(in_);
@@ -1309,7 +1330,7 @@ private:
     if (ast::is_void(in_, type)) return std::unexpected(IntExpressionError{begin, invalid_generic_type});
     if (!admitted_integer_value(in_, type))
       return std::unexpected(IntExpressionError{begin, unsupported_generic_type});
-    return type;
+    return GenericType{type};
   }
 
   Expression generic_selection(u32& depth) {
@@ -1331,11 +1352,11 @@ private:
     // type without promotion. GCC instead matches a restricted field
     // against the standard signed or unsigned type of its exact width.
     // A three-bit field has no such association (#4816).
-    const auto matches = [&](ast::QualType association) {
+    const auto matches = [&](GenericType association) {
       if (!controller->bit_width || boolean_destination(type) || !calls_ ||
           calls_->compatibility != ast::Compatibility::gcc)
-        return association == type;
-      const auto candidate = *ast::builtin_of(in_, association);
+        return association.compatible({type, controller->nominal_enum});
+      const auto candidate = *ast::builtin_of(in_, association.integer);
       return candidate != ast::Builtin::bool_ && candidate != ast::Builtin::char_ &&
              ast::width_of(target_, candidate) == controller->bit_width &&
              ast::is_signed(target_, candidate) == ast::is_signed(target_, *ast::builtin_of(in_, type));
@@ -1346,9 +1367,12 @@ private:
       u32 at;
       u32 effects;
     };
-    std::vector<ast::QualType> types;
+    // Arbitrarily many distinct tags can share a base. Keep their
+    // identities separate from the set of represented integers.
+    std::set<ast::QualType> types, enum_bases;
     std::optional<Choice> selected;
     bool has_default = false;
+    bool matched = false;
     do {
       const u32 association_at = ++pos_;
       bool choose;
@@ -1360,10 +1384,13 @@ private:
       } else {
         const auto association = generic_type();
         if (!association) return std::unexpected(association.error());
-        // Canonical equality is compatibility for the admitted integer types.
-        if (std::ranges::contains(types, *association)) return failure_at(association_at, duplicate_generic_type);
-        types.push_back(*association);
+        const auto integer = association->integer;
+        if (!types.insert(association->enumeration.value_or(integer)).second ||
+            (association->enumeration ? types.contains(integer) : enum_bases.contains(integer)))
+          return failure_at(association_at, duplicate_generic_type);
+        if (association->enumeration) enum_bases.insert(integer);
         choose = matches(*association);
+        if (choose && std::exchange(matched, true)) return failure_at(association_at, duplicate_generic_type);
       }
       if (kind() != Tk::colon) return failure(expected_generic_colon);
       const u32 result_at = ++pos_;
@@ -1435,14 +1462,22 @@ private:
         (calls_->hidden && (*calls_->hidden)(name)))
       return std::nullopt;
     const auto value = (*calls_->lookup_enumerator)(name, pos_);
-    if (!value) return failure(value.error());
-    if (*value == ast::ConstId::none) return std::nullopt;
-    const auto type = ast::builtin(in_, ast::Builtin::int_);
-    if (!in_.values.is<ast::VInt>(*value) || in_.values.get<ast::VInt>(*value).type != type)
+    if (!value) return std::nullopt;
+    const auto type = value->type;
+    const bool fixed = in_.types.is<ast::TEnum>(type);
+    if (!in_.values.is<ast::VInt>(value->value))
+      return failure(IntExpressionProblem::unsupported_identifier_operand);
+    const auto integer = in_.values.get<ast::VInt>(value->value).type;
+    if (!fixed && (integer != type || type != ast::builtin(in_, ast::Builtin::int_)))
       return failure(IntExpressionProblem::unsupported_identifier_operand);
     ++pos_;
-    const auto node = builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, *value}, 1);
-    return Expression(std::in_place, node, type);
+    // Closed evaluation precedes publication of the enum layout. Use
+    // the original unpromoted representation in its temporary tree.
+    const auto literal = constant_ ? integer : type;
+    const auto node = builder_.add(ast::Literal{{literal, ast::ValueCategory::prvalue, 0}, value->value}, 1);
+    auto result = integer_object_value({node, literal}, integer);
+    if (fixed) result.nominal_enum = type;
+    return result;
   }
 
   // N3096 §§6.6, 7.21. A direct designator names a subobject,
@@ -2152,6 +2187,8 @@ private:
     IntExpression value{convert_int_expression(builder_, object, type), type};
     value.bit_width = object.bit_width;
     value.bit_token = object.bit_token;
+    if (in_.types.is<ast::TEnum>(ast::without_cv(object.type)))
+      value.nominal_enum = ast::without_cv(object.type);
     return value;
   }
 
@@ -3589,6 +3626,7 @@ private:
       const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
       const ast::OrderedBinary sequence{info, ast::OrderedOp::comma, {discarded, 0}, {rhs, comma + 1 - begin}};
       left = IntExpression{builder_.add(sequence, pos_ - begin), type};
+      left->nominal_enum = right->nominal_enum;
     }
     return left;
   }
@@ -3940,6 +3978,11 @@ std::expected<ast::ConstId, sema::PredicateError> checked_integer_operand(
           using enum ast::ConversionKind;
           if (node.conversion != integral && node.conversion != boolean && node.conversion != to_void)
             return ast::NodeId::none;
+        } else if constexpr (std::is_same_v<T, ast::Literal>) {
+          // This copy is evaluated without a published enum layout.
+          if (in.types.is<ast::TEnum>(node.info.type) && in.values.is<ast::VInt>(node.value))
+            node.info.type = in.values.get<ast::VInt>(node.value).type;
+          if (!admitted_integer_value(in, node.info.type)) return ast::NodeId::none;
         } else if (!admitted_integer_value(in, node.info.type)) {
           return ast::NodeId::none;
         }

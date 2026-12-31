@@ -465,7 +465,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
-                          !body_enumerators, va_list_parameter, lookup_enum_integer, lookup_tag};
+                          !body_enumerators, va_list_parameter, lookup_enum_integer, lookup_tag,
+                          local_types ? std::optional{local_types->enum_tag} : std::nullopt};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token, error.callee_token};
@@ -1419,7 +1420,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         specs.add(kind(pos), pos);
         ++pos;
       }
-      *resolved = in.qualified(*enumeration, specs.qualifiers());
+      *resolved = in.qualified(enumeration->type, specs.qualifiers());
     }
     LocalStructBinding record_binding{};
     const LocalStructBinding* tagged = nullptr;
@@ -1748,9 +1749,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!slot) {
         bool known = file_object(name) || lookup(name) || visible_typedef(begin + expression_at);
         if (!known && lookup_enumerator) {
-          const auto enumerator = (*lookup_enumerator)(name, begin + expression_at);
-          // A fixed enumerator exists but cannot be read as an integer.
-          known = !enumerator || *enumerator != ast::ConstId::none;
+          known = (*lookup_enumerator)(name, begin + expression_at).has_value();
         }
         return failure(known ? unsupported_record_pointer_return_operand : undeclared_record_pointer_return_operand,
                        expression_at);

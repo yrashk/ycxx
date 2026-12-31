@@ -21337,7 +21337,9 @@ void enumerator_conditions() {
   };
   reject("void f(int i) { if (i < Later) ++i; } enum { Later = 3 };", "Later)");
   reject("void f(int i) { { int End = 4; ++End; } while (i < End) ++i; }", "End)");
-  reject("enum Fixed : int { Bound = 4 }; void f(int i) { if (i == Bound) ++i; }", "Bound)");
+  source(s, file, "enum Fixed : int { Bound = 4 }; void f(int i) { if (i == Bound) ++i; }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "a fixed enumerator converts to its compatible integer in a void condition");
   // Case constants retain their separate restrictions.
   reject(initial + "void f(int i) { switch (i) { case Limit: break; } }", "Limit");
   source(s, file, initial + "int take(unsigned long); int f(void) { return take(Limit); }");

@@ -48,7 +48,7 @@ std::string_view generic_diagnostic(IntExpressionProblem problem) {
     case expected_generic_comma: return "expected ',' after C _Generic controlling expression";
     case unsupported_generic_controller: return "C _Generic currently requires an ordinary integer controller";
     case invalid_generic_type: return "invalid C _Generic association type";
-    case unsupported_generic_type: return "C _Generic currently supports only unqualified ordinary integer association types";
+    case unsupported_generic_type: return "C _Generic currently supports unqualified integer types and visible enum tags as associations";
     case expected_generic_colon: return "expected ':' after C _Generic association type or default";
     case duplicate_generic_type: return "duplicate compatible association type in C _Generic";
     case duplicate_generic_default: return "duplicate default association in C _Generic";
@@ -434,15 +434,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return ast::Loc{source_item, found->second.token};
   };
   const auto enumerator_lookup = [&](std::vector<std::pair<u32, u32>>* references) {
-    return [&, references](ast::NameId name, u32 use) -> std::expected<ast::ConstId, IntExpressionProblem> {
+    return [&, references](ast::NameId name, u32 use) -> std::optional<IntEnumerator> {
       const auto found = enumerator_names.find(name);
-      if (found == enumerator_names.end()) return ast::ConstId::none;
-      // A fixed enumerator is never an int operand by construction.
-      // Its conversions require the nominal expression path (#3840).
-      if (types.is_enum(found->second.type))
-        return std::unexpected(IntExpressionProblem::unsupported_fixed_enumerator_use);
+      if (found == enumerator_names.end()) return std::nullopt;
       if (references) references->emplace_back(use, found->second.token);
-      return found->second.value;
+      return IntEnumerator{found->second.value, found->second.type};
     };
   };
   const auto initializer_enumerator = enumerator_lookup(nullptr);
@@ -823,13 +819,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   // N3096 §§6.2.3, 6.7.2.3. Fields, results and local declarations
   // share tag lookup. Each context checks the compatible type separately.
-  const auto visible_enum = [&](u32 token) -> std::optional<ast::QualType> {
+  const auto visible_enum = [&](u32 token) -> std::optional<EnumTag> {
     const auto tag = file_tags.find(name_at(token));
     if (tag == file_tags.end() || tag->second.key != kw_enum) return std::nullopt;
-    const auto type = types.enum_type(tag->second.entity);
+    const auto& entry = result.enums[*tag->second.enum_index];
     result.enum_tag_uses.emplace_back(token, tag->second.first);
-    return type;
+    return EnumTag{entry.type, *entry.record.underlying, entry.record.fixed};
   };
+  file_scope.enum_tag = visible_enum;
   const auto enum_call = [&](ast::NameId name, ast::QualType type) {
     const auto group = functions.lookup(name);
     const auto found = enum_integers.find(types.enum_of(type));
@@ -949,7 +946,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // An ordinary enum must already have its compatible integer.
           const auto type = visible_enum(tag_token);
           if (!type) return failure(tag_token, incomplete_record_member);
-          member_type = in.qualified(*type, specs.qualifiers());
+          member_type = in.qualified(type->type, specs.qualifiers());
           type_site = keyword_at;
         } else if (kind(pos) == star) {
           // Implicit tag links currently support structure pointers only.
@@ -2441,8 +2438,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             if (!error.detail.empty())
               return failure(error.token, EnumeratorEvaluationError{std::move(error.detail)});
             const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
-            if (problem && *problem == IntExpressionProblem::unsupported_fixed_enumerator_use)
-              return failure(error.token, unsupported_fixed_enumerator_use);
             const bool missing = kind(error.token) == comma || kind(error.token) == r_brace;
             if (problem && (invalid_constant_operand(*problem) ||
                             *problem == IntExpressionProblem::unsupported_nested_call ||
@@ -2597,11 +2592,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto token = pos + 1;
       const auto result_type = visible_enum(token);
-      if (!result_type || !enum_integer(*result_type)) return failure(token, unsupported_enum_declarator);
+      if (!result_type || !enum_integer(result_type->type)) return failure(token, unsupported_enum_declarator);
       pos += 2;
       if (specifiers.qualifiers() != ast::Cv::none || kind(pos) == kw_const || kind(pos) == kw_volatile)
         return failure(token, unsupported_qualified_enum_result, ast::Loc{source_item, result.enum_tag_uses.back().second});
-      *type = *result_type;
+      *type = result_type->type;
     } else if (tag_specifier) {
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto keyword = pos++;
@@ -3141,7 +3136,6 @@ std::string describe(const TranslationUnitFailure& failure) {
       case duplicate_fixed_enum_definition: return "redefinition of C fixed enum tag";
       case fixed_enumerator_out_of_range: return "C enumerator value is not representable in the fixed underlying type";
       case fixed_enumerator_successor_overflow: return "implicit C enumerator exceeds the fixed underlying type";
-      case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
       case unsupported_fixed_enum_declarator: return "only standalone C fixed enum declarations are supported";
       case unsupported_enum_target: return "the C enum definition is unsupported for this target";
       case expected_enumerator: return "expected a C enumerator name";
@@ -3430,7 +3424,6 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "excess initializer in C scalar compound literal";
       case expected_compound_literal_close_brace:
         return "expected '}' after C compound literal initializer";
-      case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
       case unsupported_comparison_member_base: return "C member comparison requires a visible complete struct";
       case unsupported_comparison_member_type:
         return "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";

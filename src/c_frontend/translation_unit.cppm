@@ -111,7 +111,6 @@ enum class TranslationUnitProblem {
   unsupported_repeated_enum_definition,
   fixed_enumerator_out_of_range,
   fixed_enumerator_successor_overflow,
-  unsupported_fixed_enumerator_use,
   unsupported_fixed_enum_declarator,
   unsupported_enum_target,
   expected_enumerator,

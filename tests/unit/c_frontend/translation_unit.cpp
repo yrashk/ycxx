@@ -209,10 +209,11 @@ void body_enum_operands() {
   const auto converted = analyze(wide.region);
   check(wide.diags.empty() && converted && converted->body_enumerators.size() == 1,
         "an unsigned long parameter retains the ordinary enumerator binding");
-  reject("enum Fixed : unsigned char { Mode }; int take(int); int f(void) { return take(Mode); }",
-         "Mode", CallProblem::unsupported_argument);
-  reject("enum Fixed : unsigned char { Mode }; int f(void) { return Mode; }",
-         "Mode", c23::IntExpressionProblem::unsupported_fixed_enumerator_use);
+  const auto fixed = pp::preprocess(session,
+      "enum Fixed : unsigned char { Mode }; int take(int); int f(void) { return Mode + take(Mode); }", path);
+  const auto uses = analyze(fixed.region);
+  check(fixed.diags.empty() && uses && uses->body_enumerators.size() == 2,
+        "both arithmetic and parameter conversion retain fixed enumerator bindings");
   reject("int f(void) { return Later; } enum { Later };",
          "Later;", c23::IntExpressionProblem::unresolved_identifier);
 }
@@ -11781,8 +11782,10 @@ void file_scope_fixed_enums(const ast::Target& target) {
     reject("enum Band : int; enum Band : int { low }; enum Band : int { low };",
            Problem::duplicate_fixed_enum_definition, "Band", "Band : int {");
     reject("enum Band : int; enum Band : unsigned int { low };", Problem::incompatible_fixed_enum_base, "Band", "Band");
-    reject("enum Band : int { low, high = low };", Problem::unsupported_fixed_enumerator_use, "low");
-    reject("enum Band : int { low }; enum { high = low };", Problem::unsupported_fixed_enumerator_use, "low");
+    for (const auto code : {"enum Band : int { low, high = low };", "enum Band : int { low }; enum { high = low };"}) {
+      const auto input = pp::preprocess(session, code, definitions);
+      check(input.diags.empty() && analyze(input.region), code);
+    }
     // #4513. N3096 §§6.2.3, 6.6, 6.7.2.2 and 6.7.2.3. The tag and
     // first enumerator share a spelling but belong to different namespaces.
     constexpr std::string_view ordinary =
@@ -11838,10 +11841,8 @@ void file_scope_fixed_enums(const ast::Target& target) {
     constexpr std::string_view observer = "enum Band : int { low }; static_assert(low == 0);";
     const auto tokens = pp::preprocess(session, observer, definitions);
     const auto observed = analyze(tokens.region);
-    const auto* issue = observed ? nullptr : std::get_if<c23::StaticAssertionError>(&observed.error().failure);
-    check(tokens.diags.empty() && issue && issue->kind == c23::StaticAssertionError::Kind::unsupported &&
-          tokens.region.site(observed.error().at.offset).offset == observer.rfind("low"),
-          "a fixed enumerator cannot silently become an ordinary int in a later assertion");
+    check(tokens.diags.empty() && observed && observed->assertion_enumerators.size() == 1,
+          "a fixed enumerator retains its binding in a later assertion");
   }
 }
 
