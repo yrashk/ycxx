@@ -8587,7 +8587,9 @@ void static_table_initializers(const ast::Target& target, ast::Compatibility mod
         !in.values.is<ast::VAggregate>(variable.init)) return std::nullopt;
     const auto array = in.types.get<ast::TArray>(type);
     const auto value = in.values.get<ast::VAggregate>(variable.init);
-    const auto element_type = ast::builtin(in, kind);
+    ycxx::sema::Types types(in, target);
+    ycxx::sema::Values values(in, types);
+    const auto element_type = types.builtin(kind);
     if (value.type != type || array.elem != ast::with_cv(element_type, ast::Cv::const_) ||
         array.bound == ast::ConstId::none || ast::int_bits(in, array.bound) != ast::Bits128{words.size(), 0} ||
         in.seqs.size(value.elems) != words.size()) return std::nullopt;
@@ -8598,6 +8600,11 @@ void static_table_initializers(const ast::Target& target, ast::Compatibility mod
       if (integer.type != element_type || ast::int_bits(in, element) != ast::Bits128{words[i], 0})
         return std::nullopt;
     }
+    // #3939. Omitted elements must intern identically to explicit zeroes.
+    std::vector<ast::ConstId> elements;
+    elements.reserve(words.size());
+    for (const auto word : words) elements.push_back(values.integer(element_type, word));
+    if (variable.init != values.aggregate(type, elements)) return std::nullopt;
     return Snapshot{in.entities.fp(variable.entity), in.values.fp(variable.init), first_site, definition_site, *native.object};
   };
 

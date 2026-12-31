@@ -12741,6 +12741,8 @@ void file_scope_string_arrays() {
   const auto analyze = [&](const pp::Region& region) {
     return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
   };
+  sema::Types types(in, target);
+  sema::Values values(in, types);
   using B = ast::Builtin;
   struct Case {
     std::string_view source, bytes;
@@ -12768,7 +12770,7 @@ void file_scope_string_arrays() {
                 "\377\0b\0\0"sv, B::unsigned_char},
            Case{R"(static unsigned char route[] = "a\377";)", "a\377\0"sv, B::unsigned_char, ast::Linkage::internal},
            Case{"unsigned char route[4] = {-1, 0, 258};", "\377\0\2\0"sv, B::unsigned_char}}) {
-    const auto character = ast::builtin(in, writable.value_or(B::char_));
+    const auto character = types.builtin(writable.value_or(B::char_));
     const auto element = writable ? character : ast::with_cv(character, ast::Cv::const_);
     const auto input = pp::preprocess(session, source, file);
     const auto parsed = analyze(input.region);
@@ -12792,6 +12794,11 @@ void file_scope_string_arrays() {
     if (contents.size() != bytes.size()) continue;
     for (std::size_t i = 0; i < bytes.size(); ++i)
       check(contents[i] == ast::int_value(in, target, character, static_cast<unsigned char>(bytes[i])), source);
+    // #3939. Keep the array element qualifiers while interning unqualified scalar constants.
+    std::vector<ast::ConstId> expected;
+    expected.reserve(bytes.size());
+    for (const auto byte : bytes) expected.push_back(values.integer(character, static_cast<unsigned char>(byte)));
+    check(init == values.aggregate(type, expected), source);
   }
 
   using enum c23::TranslationUnitProblem;
