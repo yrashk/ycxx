@@ -3715,6 +3715,110 @@ void bit_field_profile_edits(const ast::Target& target) {
   }
 }
 
+// #4792. N3096 §§6.2.3, 6.5.3.4, 6.6, 6.7.2.3. Row names
+// different types in the tag and ordinary identifier namespaces.
+void record_alignment_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/alignment/read.c";
+  constexpr auto header = "/alignment/types.h";
+  const std::string root =
+      "#include \"types.h\"\n"
+      "unsigned long tagged(int Row) { return alignof(struct Row); }\n"
+      "unsigned long qualified(void) { return alignof(Frozen); }\n"
+      "unsigned long overlay(void) { return alignof(union Choice); }\n"
+      "unsigned long ordinary(void) { return alignof(Row); }\n";
+  const std::string assertions =
+      "static_assert(alignof(Frozen) == alignof(struct Row));\n"
+      "static_assert(alignof(Row) == alignof(union Choice));\n";
+  const std::string aliases = "typedef const struct Row Frozen;\ntypedef union Choice Row;\n";
+  const auto initial = "struct Row { char lead; int last; };\n"
+                       "union Choice { char data[15]; long word; };\n" + aliases + assertions;
+  const auto changed = "\nstruct Row { char lead; long last; };\n"
+                       "union Choice { char data[15]; int word; };\n" + aliases + assertions;
+  const auto incomplete = "struct Row;\nunion Choice { char data[15]; int word; };\n" + aliases;
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const bool moved = text == changed;
+    const auto layout = moved ? Probe::Value{{16, 8, 0, 8}, {16, 4, 0, 0}}
+                              : Probe::Value{{8, 4, 0, 4}, {16, 8, 0, 0}};
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 4 || session.get<Probe>(tu) != layout) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto type = ast::builtin(in, target.size_type);
+    auto at = root.find("alignof");
+    const std::array<std::string_view, 4> names{"Row", "Frozen", "Choice", "Row"};
+    const std::array<std::string_view, 4> declarations{"Row {", "Frozen;", "Choice {", "Row;"};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto result = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::Literal>(result.id)) return false;
+      const auto literal = tree.get<ast::Literal>(result.id);
+      const auto expected = ast::int_value(in, target, type, layout[i / 2][1]);
+      const auto offset = fn.body_offset + body.front().at + result.at;
+      if (literal.info.type != type || literal.value != expected ||
+          session.byte_offset(tu, {fn.item, offset}) != at ||
+          session.byte_offset(tu, {fn.item, offset + tree.width(result.id) - 1}) != root.find(')', at)) return false;
+      const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(root.find(names[i], at))});
+      if (!site || site->path != header || site->offset != text.find(declarations[i])) return false;
+      at = root.find("alignof", at + 1);
+      const auto& lower = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lower.body || !ir::verify(*lower.body)) return false;
+      const auto& graph = *lower.body;
+      const auto ret = std::ranges::find(graph.nodes, ir::Op::ret, &ir::Node::op);
+      if (ret == graph.nodes.end() || std::ranges::contains(graph.nodes, ir::Op::load, &ir::Node::op)) return false;
+      const auto value = graph.value(graph.operands_of(ir::NodeId(ret - graph.nodes.begin())).back());
+      if (value.param || value.type != ir::Ty::of(type) || graph.node(ir::NodeId(value.def)).op != ir::Op::const_ ||
+          graph.imms_of(ir::NodeId(value.def)).front() != std::to_underlying(expected)) return false;
+    }
+    return true;
+  };
+  pp::Config config;
+  config.target = &target;
+  config.compatibility = mode;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "read.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "read.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == incomplete) {
+        check(front.has_errors() && !front.messages.empty() &&
+              front.messages.front().offset == root.find("Row);") &&
+              !session->get<pl::Tu>({tu}).object, "alignof rejects the incomplete tag at its use");
+      } else {
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "alignof follows tag and typedef bindings and folds the shared alignment to size_t");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident alignment queries match cold output");
+    return object;
+  };
+  const auto before = edit(initial);
+  const auto after = edit(changed);
+  check(before && after && before != after, "a header edit changes both record alignment constants");
+  edit(incomplete);
+  check(edit(initial) == before, "restoring the definitions restores alignments and object bytes");
+
+  const std::string hidden = "#include \"types.h\"\nunsigned long bad(int Row) { return alignof(Row); }\n";
+  warm.set_source(tu, file, hidden, "read.o", {}, config);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset == hidden.rfind("Row") &&
+        !warm.get<pl::Tu>({tu}).object, "the parameter hides the union alias but leaves struct Row visible");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "read.cpp", "struct Row { char lead; int last; }; union Choice { char data[15]; long word; };"
+                 "static_assert(alignof(Row) == 4 && alignof(Choice) == 8);", "read.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ retains its ordinary class name alignment queries");
+}
+
 // #4791. N3096 §§6.7.2.1, 6.7.2.3, 6.7.10 and 7.21.
 // The final int keeps the enclosing alignment independent of whether
 // an unnamed field contributes alignment on this target.
@@ -9271,6 +9375,7 @@ int main() {
       named_union_layout(*target, mode);
       named_int_bit_fields(*target, mode);
       unnamed_int_bit_fields(*target, mode);
+      record_alignment_edits(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
       pointer_alias_lists(*target, mode);

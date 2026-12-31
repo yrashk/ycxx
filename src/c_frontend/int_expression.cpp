@@ -2333,8 +2333,8 @@ private:
     const auto element = types.innermost_array_element(type);
     std::optional<ast::Placed> layout;
     if (types.is_class(element) && calls_ && calls_->lookup_member &&
-        !grouped_pointer && sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_)) {
-      const auto record = calls_->lookup_member->placement(ast::without_cv(element));
+        !grouped_pointer && (alignment || sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_))) {
+      const auto record = calls_->lookup_member->placement(ast::without_cv(element), alignment);
       if (!record) return failure_at(operand_at, record.error());
       layout = types.fixed_placement(type, *record);
     } else {
@@ -2384,13 +2384,15 @@ private:
   // N3096 §§6.5.3.4, 6.5.4, 6.7.2.3. A cast and sizeof
   // resolve the same visible tag, independently of ordinary names.
   std::optional<ast::QualType> type_name_base(BuiltinSpecifiers& specs, u32& cursor,
-                                              std::optional<ast::QualType> base) {
+                                              std::optional<ast::QualType> base, bool alignment = false) {
     const auto token = [&] { return cursor < end_ ? region_.tokens[cursor].kind : Tk::eof; };
-    if (!base && token() == Tk::kw_struct) {
+    if (!base && (token() == Tk::kw_struct || (alignment && token() == Tk::kw_union))) {
       ++cursor;
-      if (!calls_ || !calls_->lookup_tag || token() != Tk::identifier) return std::nullopt;
-      const auto tag = (*calls_->lookup_tag)(cursor++);
+      if (!calls_ || token() != Tk::identifier) return std::nullopt;
+      const auto tag = alignment && calls_->lookup_member ? calls_->lookup_member->layout_type(cursor, std::nullopt)
+                     : calls_->lookup_tag ? (*calls_->lookup_tag)(cursor) : std::nullopt;
       if (!tag) return std::nullopt;
+      ++cursor;
       while (token() == Tk::kw_const || token() == Tk::kw_volatile) {
         specs.add(token(), cursor);
         ++cursor;
@@ -2417,10 +2419,21 @@ private:
     // were consumed by the type-name lookahead.
     if (!alignment) pos_ = type_at + (region_.tokens[type_at].kind != Tk::kw_struct);
     type_specifiers(specs, pos_);
-    if (alignment && pos_ == type_at) return failure(unsupported);
+    const bool tag = kind() == Tk::kw_struct || kind() == Tk::kw_union;
+    if (alignment && pos_ == type_at && !tag) return failure(unsupported);
+    const auto site = alignment && tag ? pos_ + 1 : type_at;
     const auto type = specs.resolve(in_);
     if (!type) return failure_at(type.error().token, invalid);
-    const auto resolved = type_name_base(specs, pos_, *type);
+    // Keep the written alias after the type name folds to a literal.
+    // Ordinary lookup above has already checked for hidden names.
+    if (specs.written_alias() && calls_ && calls_->lookup_member) {
+      for (auto at = type_at; at < pos_; ++at) {
+        if (region_.tokens[at].kind != Tk::identifier) continue;
+        calls_->lookup_member->layout_type(at, specs.written_alias());
+        break;
+      }
+    }
+    const auto resolved = type_name_base(specs, pos_, *type, alignment);
     if (!resolved) return failure(invalid);
     auto operand = in_.canonical(*resolved);
     const auto tokens = std::span(region_.tokens).first(end_);
@@ -2465,9 +2478,8 @@ private:
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
     // As for a named array object, sizeof preserves the complete
     // array type supplied by a typedef (N3096 §§6.5.3.4, 6.7.8).
-    if (alignment && in_.types.is<ast::TClass>(operand)) return failure_at(type_at, unsupported);
     if (alignment || grouped_pointer || ast::is_array(in_, operand) || in_.types.is<ast::TClass>(operand))
-      return measure_value(operand, begin, type_at, bounds, grouped_pointer);
+      return measure_value(operand, begin, site, bounds, grouped_pointer);
     auto element = operand;
     while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);
     if (ast::is_array(in_, element)) return measure_value(operand, begin, type_at, bounds);

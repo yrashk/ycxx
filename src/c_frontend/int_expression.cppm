@@ -238,7 +238,8 @@ bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& functio
 struct LookupStructMember {
   std::function_ref<const StructureCopyLimits*(ast::QualType)> complete;
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
-  std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType)> placement;
+  std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType, bool)> placement;
+  std::function_ref<std::optional<ast::QualType>(ast::u32, std::optional<ast::QualType>)> layout_type;
   std::function_ref<std::expected<ast::u64, IntExpressionProblem>(
       ast::u32, std::optional<ast::QualType>, ast::u32)> offset;
 };

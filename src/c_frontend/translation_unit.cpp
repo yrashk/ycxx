@@ -1338,37 +1338,44 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   // N3096 §§6.2.1, 6.5.3.4. The nominal type survives a forward
   // declaration but only a visible definition supplies its padded size.
-  const auto record_placement = [&](ast::QualType type) -> std::expected<ast::Placed, IntExpressionProblem> {
+  const auto record_placement = [&](ast::QualType type, bool alignment) -> std::expected<ast::Placed, IntExpressionProblem> {
     const auto* definition = visible_record(type, true);
-    if (!definition) return std::unexpected(IntExpressionProblem::incomplete_sizeof_type);
-    if (definition->union_) return std::unexpected(IntExpressionProblem::unsupported_sizeof_operand);
+    if (!definition) return std::unexpected(alignment ? IntExpressionProblem::incomplete_alignof_type
+                                                      : IntExpressionProblem::incomplete_sizeof_type);
     return definition->placement;
   };
+  // N3096 §§6.2.3, 6.5.3.4. Layout operators share the tag namespace.
+  const auto layout_tag = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto tag = file_tags.find(name_at(token));
+    if (tag == file_tags.end() || tag->second.key != kind(token - 1)) return std::nullopt;
+    result.layout_references.emplace_back(token, tag->second.first);
+    return types.class_type(tag->second.entity);
+  };
+  const auto layout_type = [&](u32 name, std::optional<ast::QualType> alias) {
+    if (!alias) return layout_tag(name);
+    const auto it = typedefs.find(name_at(name));
+    if (it != typedefs.end() && it->second.type == *alias)
+      result.layout_references.emplace_back(name, it->second.at.offset);
+    return alias;
+  };
+  file_scope.lookup_tag = layout_tag;
   // N3096 §§6.2.3, 6.7.2.1, 7.21. Use the same target layout
   // as field accesses, including padding and union overlap.
   const auto member_offset = [&](u32 type, std::optional<ast::QualType> alias, u32 member)
       -> std::expected<ast::u64, IntExpressionProblem> {
     using enum IntExpressionProblem;
     const auto name = alias ? type : type + 1;
-    std::optional<u32> declaration;
-    if (!alias) {
-      const auto tag = file_tags.find(name_at(name));
-      if (tag == file_tags.end() || tag->second.key != kind(type)) return std::unexpected(invalid_offset_type);
-      alias = types.class_type(tag->second.entity);
-      declaration = tag->second.first;
-    } else if (const auto it = typedefs.find(name_at(name)); it != typedefs.end() && it->second.type == *alias) {
-      declaration = it->second.at.offset;
-    }
+    alias = layout_type(name, alias);
+    if (!alias) return std::unexpected(invalid_offset_type);
     const auto record = in.canonical(*alias);
     const auto* definition = visible_record(record, true);
     if (!definition) return std::unexpected(invalid_offset_type);
     const auto field = lookup_member(record, name_at(member), true);
     if (!field || field->field.bit_width) return std::unexpected(invalid_offset_member);
-    if (declaration) result.layout_references.emplace_back(name, *declaration);
     result.layout_references.emplace_back(member, field->declaration_token);
     return definition->offsets[field->ordinal];
   };
-  const LookupStructMember members{complete_struct, lookup_member, record_placement, member_offset};
+  const LookupStructMember members{complete_struct, lookup_member, record_placement, layout_type, member_offset};
   file_scope.lookup_member = members;
   // Only these targets have a distinct ABI record. On Darwin the
   // character pointer must not admit unrelated pointer typedefs.
@@ -1395,15 +1402,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
-  // N3096 §§6.2.3, 6.5.3.4. File-scope sizeof sees the same
-  // structure tag as a prototype, regardless of ordinary aliases.
-  const auto layout_tag = [&](u32 token) -> std::optional<ast::QualType> {
-    const auto tag = prototype_struct(token);
-    if (!tag) return std::nullopt;
-    result.layout_references.emplace_back(token, tag->declaration_token);
-    return tag->type;
-  };
-  file_scope.lookup_tag = layout_tag;
   const auto parse_prototype = [&](u32& cursor, ast::QualType return_type, ast::NameId owner_name,
                                    bool allow_grouped_callback = false)
       -> std::expected<DirectPrototype, TranslationUnitError> {
