@@ -755,8 +755,15 @@ private:
       const auto slot = (*calls_->find_slot)(name);
       if (!slot || *slot >= calls_->locals.size()) return false;
       const auto& local = calls_->locals[*slot];
-      if (local.entity != ast::EntityId::none ||
-          (local.flags & (ast::local_flag::indeterminate | ast::local_flag::bypass_indeterminate))) return false;
+      // N3096 §§6.5.2.2, 6.7.10. Lack of a declaration initializer
+      // says nothing about a later scalar assignment. Keep the slot
+      // metadata and let ordinary operand analysis check the read.
+      // This applies to a whole scalar argument. Keep the stricter
+      // checks for subscript operands and increment expressions.
+      const bool whole = !array && at == pos_ && at + 1 < end_ &&
+                         (tokens[at + 1].kind == Tk::comma || tokens[at + 1].kind == Tk::r_paren);
+      if (local.entity != ast::EntityId::none || (local.flags & ast::local_flag::bypass_indeterminate) ||
+          (!whole && (local.flags & ast::local_flag::indeterminate))) return false;
       auto type = local.type;
       if (array) {
         if (!ast::is_array(in_, type)) return false;
@@ -796,6 +803,18 @@ private:
     return std::nullopt;
   }
 
+  // N3096 §§6.3.2.1/4, 6.5.3.2. Read a callback pointer once.
+  // The grouped function designator decays without a second load.
+  // Both callers have checked the closing parenthesis at pos_.
+  IntExpression grouped_indirection(IntExpression pointer, u32 begin) {
+    auto function = dereference(pointer, begin + 1, 1);
+    ++pos_;
+    function = grouped(function, begin, 1, ast::GroupingForm::parenthesized);
+    const auto type = ast::pointer_to(in_, function.type);
+    const auto decay = ast::builtin_conversion(function.node, ast::ConversionKind::function_to_pointer, type);
+    return IntExpression{builder_.add(decay, pos_ - begin), type};
+  }
+
   enum class SlotAddress { none, local, field };
 
   Expression call(u32& depth, DirectName designator, const IntExpression* indirect = nullptr) {
@@ -825,15 +844,8 @@ private:
         if ((local.flags & sema::local_flag::parameter) && callback_pointer(local.type)) {
           parameter = int_local_designator(builder_, local.type, *slot);
           if (designator.dereferenced) {
-            // N3096 §6.3.2.1/4. Read the pointer once. Its function
-            // designator decays without loading any function storage.
             pos_ = designator.token + 1;
-            auto function = dereference(*parameter, begin + 1, 1);
-            pos_ = designator.after;
-            function = grouped(function, begin, 1, ast::GroupingForm::parenthesized);
-            const auto type = ast::pointer_to(in_, function.type);
-            const auto decay = ast::builtin_conversion(function.node, ast::ConversionKind::function_to_pointer, type);
-            parameter = IntExpression{builder_.add(decay, pos_ - begin), type};
+            parameter = grouped_indirection(*parameter, begin);
           } else {
             const ast::ExprInfo info{local.type, ast::ValueCategory::lvalue, 0};
             parameter->node = group_designator(parameter->node, info, begin, designator.token);
@@ -977,8 +989,11 @@ private:
             const bool void_statement = discarded_void && discarded_root_ == begin;
             if (!indirect && (fn.ret == int_type || enum_call || void_statement) && record_pointer(in_, param))
               assigned_argument_ = at;
-          } else if (kind() == Tk::amp && record_pointer(in_, param))
+          } else if (kind() == Tk::amp) {
+            // N3096 §6.3.2.3. Form the object address before converting
+            // to void pointer or diagnosing an incompatible pointer type.
             record_operand_site_ = at;
+          }
         }
         // N3096 §§6.5.2.2, 6.5.3.2. A direct call can pass the
         // address of a link without reading the pointer stored there.
@@ -1408,7 +1423,8 @@ private:
             const bool member_or_address = record_operand_site_ == pos_ &&
                                            (address_name_ == pos_ || next == Tk::period);
             const bool destination = discarded_root_ == pos_ && next == Tk::equal;
-            const bool record = (member_or_address || destination) && bound_record_object(in_, local);
+            const bool record = (member_or_address || destination || measured_name_ == pos_) &&
+                                bound_record_object(in_, local);
             if (record || address || (unevaluated_ &&
                             (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type)))) {
               ++pos_;
@@ -1793,6 +1809,7 @@ private:
     // N3096 §§6.3.2.1, 6.5.8. Keep a pointer designator for
     // pointer_value and the same operand checks as a named pointer.
     if (!scalar || ast::is_pointer(in_, type) ||
+        (member->enum_integer && assignment_site_ == begin && kind() == Tk::equal) ||
         ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
     return integer_object_value(field, member->enum_integer);
   }
@@ -1876,6 +1893,19 @@ private:
         return after != Tk::equal && sema::assignment_operator(after);
       };
       const auto next = tokens[1].kind;
+      // N3096 §§6.5.2.2–3, 6.5.3.2. In (*p->handler)(args)
+      // the indirection belongs to the designator, before the call.
+      if (tokens.size() >= 7 && kind() == Tk::l_paren && next == Tk::star &&
+          tokens[2].kind == Tk::identifier && (tokens[3].kind == Tk::arrow || tokens[3].kind == Tk::period) &&
+          tokens[4].kind == Tk::identifier && tokens[5].kind == Tk::r_paren && tokens[6].kind == Tk::l_paren) {
+        pos_ += 2;
+        const auto field = field_path(depth, FieldUse::callback);
+        if (!field) return field;
+        if (!callback_pointer(field->type))
+          return failure_at(begin + 4, IntExpressionProblem::unsupported_callback_member_type);
+        const auto callee = grouped_indirection(*field, begin);
+        return call(depth, {begin + 4, pos_}, &callee);
+      }
       if (kind() == Tk::identifier && (next == Tk::arrow || next == Tk::period)) {
         // N3096 §§6.5.2.2–3. The call is a postfix expression. Read
         // the selected pointer once, including on each loop iteration.
@@ -2050,8 +2080,8 @@ private:
     const auto element = types.innermost_array_element(type);
     std::optional<ast::Placed> layout;
     if (types.is_class(element) && calls_ && calls_->lookup_member &&
-        !grouped_pointer && ast::cv_of(element) == ast::Cv::none) {
-      const auto record = calls_->lookup_member->placement(element);
+        !grouped_pointer && sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_)) {
+      const auto record = calls_->lookup_member->placement(ast::without_cv(element));
       if (!record) return failure_at(operand_at, record.error());
       layout = types.fixed_placement(type, *record);
     } else {
@@ -2306,9 +2336,20 @@ private:
                                 ? PostfixUse::prefix_update : PostfixUse::ordinary);
     };
     const bool measured = at != begin && region_.tokens[at - 1].kind == Tk::kw_sizeof;
+    // N3096 §§6.3.2.1, 6.5.3.4. Only a whole record name can be
+    // measured without a read. Nested arithmetic still requires values.
+    const auto saved_measurement = measured_name_;
+    if (measured) {
+      if (const auto name = direct_name()) {
+        const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
+        if (next != Tk::l_square && next != Tk::l_paren && next != Tk::arrow && next != Tk::period && !step(next))
+          measured_name_ = name->token;
+      }
+    }
     auto operand = measured ? with_void(VoidEnd::sizeof_operand, primary_operand)
                  : void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
     unevaluated_ = saved;
+    measured_name_ = saved_measurement;
     address_name_ = saved_name;
     negated_name_ = saved_negation;
     record_operand_site_ = saved_site;
@@ -2697,7 +2738,11 @@ private:
     std::vector<Destination> stores;
     u32 chained_fields = 0;
     u32 start = pos_;
+    // Only the leftmost designator can be the destination here.
+    // In a + p->field = x the field still undergoes an ordinary read.
+    const auto outer_site = std::exchange(assignment_site_, start);
     auto value = expression(depth);
+    assignment_site_ = outer_site;
     while (value) {
       const auto written = sema::assignment_operator(kind());
       if (!written) break;
@@ -2708,7 +2753,10 @@ private:
         return structure_copy(*value, start, depth);
       const bool offset = op != A::assign && ast::is_pointer(in_, type);
       const bool member = ast::kind_of(value->node) == ast::Nodes::index_of<ast::Member>();
-      const bool simple = discarded_root_ == start && op == A::assign &&
+      // N3096 §6.5.16. A checked enum field can supply the value
+      // after conversion to its nominal type, including in a return.
+      const bool enum_field = member && in_.types.is<ast::TEnum>(type);
+      const bool simple = (discarded_root_ == start || enum_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool field_store = member && (simple || chained_fields != 0);
       // Both lookups checked the compatible integer type. Keep the
@@ -2874,6 +2922,17 @@ private:
       const ast::ScalarAssign store{info, {target.object.node, 0}, {converted, rhs - target.start},
                                     target.op, computation};
       value = IntExpression{builder_.add(store, pos_ - target.start), type};
+      // Preserve the enum on ScalarAssign itself. When its value
+      // escapes, expose the compatible integer just as for a field
+      // read, before the usual arithmetic conversions (N3096 §6.3.1.8).
+      if (discarded_root_ != target.start && in_.types.is<ast::TEnum>(type)) {
+        if (calls_ && calls_->lookup_enum_integer)
+          if (const auto integer = (*calls_->lookup_enum_integer)(type)) {
+            value = integer_object_value(*value, integer);
+            continue;
+          }
+        return failure_at(target.start, unsupported_assignment_member_type);
+      }
     }
     return value;
   }
@@ -3170,6 +3229,8 @@ private:
   u32 effects_ = 0;
   u32 frames_ = 0;
   u32 root_ = 0;
+  std::optional<u32> assignment_site_;
+  std::optional<u32> measured_name_;
   std::optional<u32> address_name_;
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
