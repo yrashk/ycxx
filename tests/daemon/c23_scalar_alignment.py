@@ -1,4 +1,4 @@
-"""File-scope C alignment changes storage placement while the object type stays int (#3923)."""
+"""File-scope C alignment changes storage placement without changing the object type (#3923, #4863)."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -238,6 +238,56 @@ def edits(world, daemon):
             world.same_daemon(f'C scalar alignment repair in {profile}/{target}', daemon)
 
 
+def record_placement(world, daemon):
+    fixtures = FIXTURES.parent / 'record-alignment'
+    source = world.scope / 'records.c'
+    source.write_bytes((fixtures / 'placement.run.c').read_bytes())
+    cxx = world.scope / 'records.cpp'
+    cxx.write_bytes((fixtures / 'cxx-object.accept.cpp').read_bytes())
+    weak = world.scope / 'weak-record.c'
+    weak.write_bytes((fixtures / 'weaker-than-natural.reject.c').read_bytes())
+    below = 'error: C alignment is less strict than the natural alignment of the object type'
+    edit = world.scope / 'record-edit.c'
+    header = world.scope / 'record-width.h'
+    edit.write_text('#include "record-width.h"\n'
+                    'struct Sample { int code; int count; };\n'
+                    'extern struct Sample reading;\n'
+                    'alignas(Width) struct Sample reading = {107, 113};\n'
+                    'static_assert(alignof(struct Sample) == 4);\n'
+                    'static_assert(sizeof(struct Sample) == 8);\n'
+                    'static_assert(__builtin_offsetof(struct Sample, count) == 4);\n')
+
+    # The three targets store the two four-byte members in little-endian order.
+    def sample(objects, target, name, alignment, code, count):
+        return check_storage(objects, target, name, alignment, 8, code | (count << 32))
+
+    for target in TARGETS:
+        _, objects = require_placement(world, cxx, target, 'spec', standard='c++26')
+        sample(objects, target, 'aligned_sample', 32, 97, 103)
+        for profile in C_PROFILES:
+            _, objects = require_placement(world, source, target, profile)
+            sample(objects, target, 'ordinary', 4, 13, 29)
+            sample(objects, target, 'small', 8, 31, 47)
+            sample(objects, target, 'middle', 16, 53, 61)
+            sample(objects, target, 'large', 32, 73, 89)
+            require_diagnostic(world, weak, target, profile, f'3:1: {below}')
+
+            # Keep the source unchanged across the layout change, diagnostic and repair.
+            header.write_text('enum { Width = 8 };\n')
+            before, objects = require_placement(world, edit, target, profile)
+            initial = sample(objects, target, 'reading', 8, 107, 113)
+            header.write_text('enum { Width = 32 };\n')
+            after, objects = require_placement(world, edit, target, profile)
+            raised = sample(objects, target, 'reading', 32, 107, 113)
+            assert before != after and initial < raised, (target, profile)
+            header.write_text('enum { Width = 2 };\n')
+            require_diagnostic(world, edit, target, profile, f'4:1: {below}')
+            header.write_text('enum { Width = 8 };\n')
+            repaired, _ = require_placement(world, edit, target, profile)
+            assert repaired == before, (target, profile)
+            world.same_daemon(f'C record alignment in {profile}/{target}', daemon)
+
+
 if __name__ == '__main__':
     world = Env(os.path.abspath(sys.argv[1]))
     for environment in (world.base, world.cold, world.daemon):
@@ -251,6 +301,7 @@ if __name__ == '__main__':
         placement(world)
         diagnostic_boundaries(world)
         edits(world, daemon)
+        record_placement(world, daemon)
         world.same_daemon('C alignment placement, diagnostics and repair', daemon)
     finally:
         world.close()

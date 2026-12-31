@@ -2643,6 +2643,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<AlwaysInlinePrefix> always_inline;
     std::optional<FileScopeObjectAlignment> alignment;
     std::vector<FileScopeObjectAlignment> alignment_specifiers;
+    const auto add_alignment = [&]() -> std::expected<void, TranslationUnitError> {
+      const auto request = read_alignment(pos);
+      if (!request) return std::unexpected(request.error());
+      if (is_typedef) return failure(request->token, invalid_alignment_declaration);
+      alignment_specifiers.push_back(*request);
+      if (!alignment || request->bytes > alignment->bytes) alignment = *request;
+      return {};
+    };
     std::optional<u32> alias_specifier;
     BuiltinSpecifiers specifiers;
     for (;;) {
@@ -2650,10 +2658,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Storage-class and type specifiers can be interleaved (N3096 §§6.7/1, 6.7.1/2,
       // N3220 §§6.7.1/1, 6.7.2/2).
       if (token == kw_alignas) {
-        const auto request = read_alignment(pos);
-        if (!request) return std::unexpected(request.error());
-        alignment_specifiers.push_back(*request);
-        if (!alignment || request->bytes > alignment->bytes) alignment = *request;
+        if (auto ok = add_alignment(); !ok) return std::unexpected(ok.error());
         continue;
       } else if (token == kw_extern || token == kw_static || token == kw_typedef) {
         if (is_typedef || storage != ast::Storage::none) return failure(pos, repeated_storage_class);
@@ -2700,7 +2705,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++pos;
     }
     if (alignment && is_typedef) return failure(alignment->token, invalid_alignment_declaration);
-    if (alignment && (kind(pos) == kw_struct || kind(pos) == kw_union))
+    if (alignment && kind(pos) == kw_union)
       return failure(alignment->token, unsupported_aligned_object);
     if (always_inline && (is_typedef || inline_tokens.empty()))
       return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
@@ -2735,9 +2740,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto keyword = pos++;
       const auto token = pos++;
-      while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
-        specifiers.add(kind(pos), pos);
-        ++pos;
+      while (kind(pos) == kw_const || kind(pos) == kw_volatile || kind(pos) == kw_alignas) {
+        if (kind(pos) == kw_alignas) {
+          if (auto ok = add_alignment(); !ok) return std::unexpected(ok.error());
+        } else {
+          specifiers.add(kind(pos), pos);
+          ++pos;
+        }
       }
       if (is_typedef) {
         // N3096 §§6.7.3, 6.7.8. Keep const on the named structure
@@ -2996,11 +3005,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const bool is_function = kind(pos + 1) == l_paren;
       if (alignment) {
         if (is_function) return failure(alignment->token, invalid_alignment_declaration);
-        const auto builtin = ast::builtin_of(in, in.canonical(object_type));
-        if ((!declarator_end(pos + 1) && kind(pos + 1) != equal) || ast::cv_of(in.canonical(object_type)) != ast::Cv::none ||
-            !builtin || (*builtin != ast::Builtin::int_ && *builtin != ast::Builtin::char_))
+        const auto canonical = in.canonical(object_type);
+        if ((!declarator_end(pos + 1) && kind(pos + 1) != equal) || ast::cv_of(canonical) != ast::Cv::none)
           return failure(alignment->token, unsupported_aligned_object);
-        if (alignment->bytes && alignment->bytes < target[*builtin].align)
+        // N3096 §6.7.5/5. Validate against the visible type layout.
+        // The request changes storage placement only, never the tag.
+        u32 natural = 0;
+        if (record_object) {
+          const auto* definition = visible_record(canonical);
+          if (!definition || definition->copy_limits.flexible)
+            return failure(alignment->token, unsupported_aligned_object);
+          natural = definition->placement.align;
+        } else {
+          const auto builtin = ast::builtin_of(in, canonical);
+          if (!builtin || (*builtin != ast::Builtin::int_ && *builtin != ast::Builtin::char_))
+            return failure(alignment->token, unsupported_aligned_object);
+          natural = target[*builtin].align;
+        }
+        if (alignment->bytes && alignment->bytes < natural)
           return failure(alignment->token, alignment_below_natural);
       }
       // N3096 §§6.7.6.1, 6.9.2. A declaration alone needs neither a
@@ -3325,7 +3347,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_alignment_declaration:
         return "C alignment specifier cannot appear on a typedef, function or register declaration";
       case unsupported_aligned_object:
-        return "C file-scope alignment is currently supported only on plain int and char objects";
+        return "C file-scope alignment is currently supported only on plain int, char and supported structure objects";
       case alignment_below_natural: return "C alignment is less strict than the natural alignment of the object type";
       case unsupported_alignment_redeclaration: return "C object redeclarations with differing written alignment are unsupported";
       case invalid_enumerator_value: return "invalid C integer constant expression in enumerator";

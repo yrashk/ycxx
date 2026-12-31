@@ -1421,6 +1421,8 @@ scope = "leaf"
 owner = 3423
 tags = ["implementation-defined"]
 tests = [
+  "declarations/record-alignment/placement.run.c",
+  "declarations/record-alignment/weaker-than-natural.reject.c",
   "declarations/scalar-object-alignment/negative.reject.c",
   "declarations/scalar-object-alignment/non-power.reject.c",
   "declarations/scalar-object-alignment/placement.run.c",
@@ -3861,6 +3863,7 @@ tests = [
   "declarations/fixed-tentative-array/after-completion.accept.c",
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
+  "declarations/record-alignment/placement.run.c",
   "declarations/repeated_record_tags/first-clang.run.c",
   "declarations/scalar-object-alignment/incomplete-type.reject.c",
   "declarations/scalar-object-alignment/placement.run.c",
@@ -6792,6 +6795,8 @@ title = "Alignment specifier"
 scope = "leaf"
 owner = 3423
 tests = [
+  "declarations/record-alignment/placement.run.c",
+  "declarations/record-alignment/weaker-than-natural.reject.c",
   "declarations/scalar-object-alignment/incomplete-type.reject.c",
   "declarations/scalar-object-alignment/negative.reject.c",
   "declarations/scalar-object-alignment/non-power.reject.c",
@@ -8429,6 +8434,7 @@ tests = [
   "declarations/automatic-record-arrays/outward.run.c",
   "declarations/const-records/objects.run.c",
   "declarations/event-definitions/receive.run.c",
+  "declarations/record-alignment/placement.run.c",
   "declarations/typedef-record-arrays/decay-distinct.reject.c",
   "declarations/typedef-record-arrays/excess.reject.c",
   "declarations/typedef-record-arrays/rows.run.c",
@@ -9749,6 +9755,7 @@ tests = [
   "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
   "declarations/fixed-tentative-array/shared.run.c",
   "declarations/plain-char-tentative/compatible-char-tentative.accept.c",
+  "declarations/record-alignment/placement.run.c",
   "declarations/scalar-object-alignment/placement.run.c",
   "declarations/short-tables/aliases.accept.c",
   "declarations/short-tables/direct.accept.c",
