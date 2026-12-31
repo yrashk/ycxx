@@ -11233,6 +11233,97 @@ void assigned_local_member_stores() {
   }
 }
 
+// #4756–4758. Distinguish loading the pointer member from accessing
+// an element through it. Only the latter depends on the subscript.
+struct BufferAccess {
+  std::optional<ycxx::ir::ValueId> field, pointer, address, old_value, written;
+  unsigned increments = 0;
+};
+
+bool trace_buffer_access(const auto& g, unsigned ordinal, BufferAccess& access) {
+  namespace ir = ycxx::ir;
+  for (auto node : g.nodes_of(ir::BlockId{0})) {
+    const auto op = g.node(node).op;
+    const auto args = g.operands_of(node);
+    if (op == ir::Op::ptr_member) {
+      if (access.field || g.imms_of(node).back() != ir::encode({ir::Step::field, ordinal})) return false;
+      access.field = g.results_of(node).front();
+    } else if (op == ir::Op::ptr_add) {
+      if (access.address || args.front() != access.pointer) return false;
+      access.address = g.results_of(node).front();
+    } else if (op == ir::Op::load && args[1] == access.field) {
+      if (access.pointer) return false;
+      access.pointer = g.results_of(node).back();
+    } else if (op == ir::Op::load && args[1] == access.address) {
+      if (access.old_value || access.written) return false;
+      access.old_value = g.results_of(node).back();
+    } else if (op == ir::Op::store) {
+      if (args[1] == access.field) return false;
+      if (args[1] == access.address) {
+        if (access.written) return false;
+        access.written = args.back();
+      } else if (!g.value(args.back()).param && g.node(ir::NodeId(g.value(args.back()).def)).op == ir::Op::add)
+        ++access.increments;
+    }
+  }
+  return access.field && access.pointer && access.address;
+}
+
+// N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.3.2.
+void indexed_pointer_field_reads() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Buffer { const int *data; int pad; };\n";
+  const std::string moved = "struct Buffer { int pad; const int *data; };\n";
+  const auto root = std::string(field_include) +
+      "int read(const struct Buffer *p, int i) { return p->data[i++]; }\n"
+      "const int *past(const struct Buffer *p, int size) { return &p->data[size]; }\n";
+  field_edits(root, first, moved,
+      {{"struct Buffer { const int *volatile data; };\n", "data"}, {"struct Buffer { int *other; };\n", "data"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto element = ast::builtin(in, ast::Builtin::int_, ast::Cv::const_);
+    const auto type = ast::pointer_to(in, element);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto expr = tree.get<ast::Return>(body.front().id).value;
+      if (!i) {
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(expr.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Unary>(read.operand.id))
+          return false;
+        const auto cell = tree.get<ast::Unary>(read.operand.id);
+        if (cell.op != ast::UnaryOp::deref || cell.info.type != element || !tree.is<ast::Binary>(cell.operand.id))
+          return false;
+        const auto add = tree.get<ast::Binary>(cell.operand.id);
+        if (add.op != ast::BinaryOp::add || add.info.type != type || !tree.is<ast::ImplicitConversion>(add.lhs.id))
+          return false;
+        const auto load = tree.get<ast::ImplicitConversion>(add.lhs.id);
+        if (load.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(load.operand.id))
+          return false;
+      }
+      const auto use = i ? root.rfind("data") : root.find("data");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (!site || site->path != field_header || site->offset != layout.find("data")) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      BufferAccess access;
+      if (!trace_buffer_access(g, layout == first ? 0 : 1, access) || access.written ||
+          access.increments != 1 - i || g.value(*access.pointer).type != ir::Ty::of(type)) return false;
+      const auto result = g.operands_of(g.terminator(ir::BlockId{0})).back();
+      if (i ? (access.old_value || result != access.address) : result != access.old_value) return false;
+    }
+    return true;
+  });
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19615,6 +19706,7 @@ int main(int argc, char** argv) {
     fixed_member_element_updates();
     fixed_member_element_compounds();
     assigned_local_member_stores();
+    indexed_pointer_field_reads();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

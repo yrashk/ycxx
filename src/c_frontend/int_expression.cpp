@@ -1964,7 +1964,9 @@ private:
     const bool member_read = indexed_member == FieldUse::indexed_read;
     auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
-    if (member_read && left) {
+    // N3096 §§6.3.2.1, 6.5.2.1. A buffer field already has
+    // pointer type. The subscript reads it once via pointer_binary.
+    if (member_read && left && !integer_pointer_field(left->type)) {
       sema::Types types(in_, target_);
       if (!left->array_type || (!record_pointer(in_, left->type) &&
                                 !admitted_integer_object(in_, types.innermost_array_element(*left->array_type))))
