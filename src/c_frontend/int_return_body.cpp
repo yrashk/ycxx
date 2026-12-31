@@ -1166,13 +1166,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto type = in.canonical(field.type);
         if (field.bit_width || ast::cv_of(type) != ast::Cv::none || !admitted_scalar_object(in, type))
           return failure(unsupported_local_initializer, name_token);
-        if (count) zero_fields.push_back(static_scalar_zero(in, target, type));
+        zero_fields.push_back(static_scalar_zero(in, target, type));
       }
     }
     const auto complete = [&] {
       sema::Values values(in, types);
       if (!count) local.type = types.array(element, constants.size());
-      if (constants.size() < count) constants.resize(count, values.aggregate(record.type, zero_fields));
+      if (count) constants.resize(count, ast::ConstId::none);
+      if (std::ranges::find(constants, ast::ConstId::none) != constants.end())
+        std::ranges::replace(constants, ast::ConstId::none, values.aggregate(record.type, zero_fields));
       return Initializer{.type = local.type, .constant = values.aggregate(local.type, constants)};
     };
     // N3096 §§6.2.4, 6.7.10. Use the same absent initializer as
@@ -1194,15 +1196,43 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return empty_initializer(local.type, init);
     }
     std::vector<ast::Child> rows;
+    // N3096 §§6.6, 6.7.10. Selection changes the next row, never
+    // the greatest index reached. A braced replacement starts afresh.
+    u32 next = 0;
+    bool designated = false;
     while (kind(pos) != r_brace) {
-      if (count && (is_static ? constants.size() : rows.size()) == count) return failure(excess_local_array_initializer_elements, pos);
-      if (!count) {
+      if (kind(pos) == l_square) {
+        if (!designated && !simple_integer_record(record)) return failure(unsupported_local_initializer, pos);
+        designated = true;
+        auto absolute = begin + pos;
+        const auto item = statics ? statics->source_item : ast::ItemId{};
+        const auto selected = array_designator(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
+            call_context(), count, std::numeric_limits<u32>::max(), eof,
+            is_static ? dense_static_array_initializer_too_large : unsupported_local_declarator);
+        if (!selected) return std::unexpected(selected.error());
+        pos = absolute - begin;
+        next = selected->index;
+      }
+      if (count && next == count) return failure(excess_local_array_initializer_elements, pos);
+      const auto size = is_static ? constants.size() : rows.size();
+      if (!count && next >= size) {
+        if (const auto ok = charge(next + 1 - size); !ok) return std::unexpected(ok.error());
+      }
+      // Automatic clauses pay in record_initializer. Repeated static
+      // rows also consume storage for the discarded aggregate values.
+      if (is_static && next < size && constants[next] != ast::ConstId::none) {
         if (const auto ok = charge(1); !ok) return std::unexpected(ok.error());
       }
       const auto row = record_initializer(local.name, record, pos, is_static);
       if (!row) return std::unexpected(row.error());
-      if (is_static) constants.push_back(row->constant);
-      else rows.push_back({row->node, row->at - init});
+      if (is_static) {
+        if (next >= size) constants.resize(next + 1, ast::ConstId::none);
+        constants[next] = row->constant;
+      } else {
+        if (next >= size) rows.resize(next + 1, ast::Child{ast::NodeId::none, 0});
+        rows[next] = {row->node, row->at - init};
+      }
+      ++next;
       if (kind(pos) == comma) ++pos;
       else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
     }
@@ -1210,16 +1240,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       ++pos;
       return complete();
     }
-    if (!count) {
-      local.type = types.array(element, rows.size());
-    } else if (rows.size() < count) {
+    if (!count) local.type = types.array(element, rows.size());
+    else rows.resize(count, ast::Child{ast::NodeId::none, 0});
+    const auto omitted = u32(std::ranges::count(rows, ast::NodeId::none, &ast::Child::id));
+    if (omitted) {
       // The shared zero node still entails field lifetime work for
       // every omitted row. Bound that work like explicit row clauses.
-      const auto omitted = count - rows.size();
       if (record.members.size() > remaining_elements / omitted) return failure(unsupported_local_initializer, pos);
       remaining_elements -= u32(omitted * record.members.size());
       const auto zero = builder.add(ast::ValueInit{{ast::without_cv(element), ast::ValueCategory::prvalue, 0}}, 1);
-      rows.resize(count, ast::Child{zero, pos - init});
+      for (auto& row : rows) if (row.id == ast::NodeId::none) row = {zero, pos - init};
     }
     ++pos;
     const ast::ExprInfo info{local.type, ast::ValueCategory::prvalue, 0};

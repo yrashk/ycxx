@@ -9622,6 +9622,121 @@ void static_row_designators(const ast::Target& target, ast::Compatibility mode) 
   check(original && edit(first, root) == original, "repair restores the designated table and its source bindings");
 }
 
+// #4809. N3096 §§6.6, 6.7.6.2 and 6.7.10. Rewinding to row one
+// leaves the greatest selected index intact. The shorter replacement
+// clears the old second field rather than merging with the earlier row.
+void indexed_record_initializers(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/indexed-rows/use.c";
+  constexpr auto header = "/indexed-rows/list.h";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  for (bool persistent : {false, true}) {
+    const auto prefix = std::string("struct Row { int key; int tag; };\nint read(void) {\n  ") +
+                        (persistent ? "static " : "") + "struct Row rows";
+    const auto inspect = [&](pl::Session& session, unsigned high, unsigned count) {
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != (persistent ? 1u : 0u))
+        return false;
+      auto& in = session.interners();
+      const auto& tree = in.ast;
+      const auto& fn = unit.functions.front();
+      const auto locals = in.seqs.elements(fn.body.locals);
+      if (locals.size() != 1 || !in.types.is<ast::TArray>(locals.front().type)) return false;
+      const auto& slot = locals.front();
+      const auto array = in.types.get<ast::TArray>(slot.type);
+      if (array.bound == ast::ConstId::none || ast::int_bits(in, array.bound) != ast::Bits128{count, 0} ||
+          !in.types.is<ast::TClass>(array.elem)) return false;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      std::vector<std::array<unsigned, 2>> expected(count);
+      expected[1] = {3, 0};
+      expected[2] = {5, 6};
+      expected[high] = {9, 0};
+      const auto& ir = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!ir.body || !ycxx::ir::verify(*ir.body)) return false;
+      if (persistent) {
+        const auto& var = unit.variables.front();
+        if (!tree.is<ast::StaticVar>(slot.decl) || var.dynamic || var.guarded || var.type != slot.type ||
+            tree.get<ast::StaticVar>(slot.decl).value != var.init || !in.values.is<ast::VAggregate>(var.init))
+          return false;
+        const auto list = in.values.get<ast::VAggregate>(var.init);
+        const auto rows = in.seqs.elements(list.elems);
+        if (list.type != slot.type || rows.size() != count) return false;
+        for (unsigned i = 0; i < count; ++i) {
+          if (!in.values.is<ast::VAggregate>(rows[i])) return false;
+          const auto row = in.values.get<ast::VAggregate>(rows[i]);
+          const auto values = in.seqs.elements(row.elems);
+          if (row.type != array.elem || values.size() != 2) return false;
+          for (unsigned j = 0; j < 2; ++j)
+            if (values[j] != ast::int_value(in, target, integer, expected[i][j])) return false;
+        }
+        return true;
+      }
+      if (!tree.is<ast::LocalVar>(slot.decl)) return false;
+      const auto init = tree.get<ast::LocalVar>(slot.decl).init.id;
+      if (!tree.is<ast::InitList>(init)) return false;
+      const auto list = tree.get<ast::InitList>(init);
+      const auto rows = tree.children(list.elems);
+      if (list.info.type != slot.type || rows.size() != count) return false;
+      const auto zero = [&](ast::NodeId id, ast::QualType type) {
+        return tree.is<ast::ValueInit>(id) && tree.get<ast::ValueInit>(id).info.type == type;
+      };
+      for (unsigned i = 0; i < count; ++i) {
+        if (!expected[i][0]) {
+          if (!zero(rows[i].id, array.elem)) return false;
+          continue;
+        }
+        if (!tree.is<ast::InitList>(rows[i].id)) return false;
+        const auto row = tree.get<ast::InitList>(rows[i].id);
+        const auto fields = tree.children(row.elems);
+        if (row.info.type != array.elem || fields.size() != 2) return false;
+        for (unsigned j = 0; j < 2; ++j) {
+          const auto id = fields[j].id;
+          const auto value = expected[i][j];
+          if (!value) {
+            if (!zero(id, integer)) return false;
+          } else if (!tree.is<ast::Literal>(id) ||
+                     tree.get<ast::Literal>(id).value != ast::int_value(in, target, integer, value)) return false;
+        }
+      }
+      return true;
+    };
+    pl::Session warm;
+    const auto edit = [&](bool fixed, unsigned high) {
+      const auto root = prefix + (fixed ? "[5]" : "[]") +
+                        " = {\n#include \"list.h\"\n  }; return rows[2].tag; }\n";
+      const auto list = std::string(high == 4 ? "[2U + 2]" : "[6]") + " = {9}, [1] = {7, 8}, {5, 6}, [1] = {3}\n";
+      pl::Session cold;
+      for (auto* session : {&warm, &cold}) {
+        session->set_source(tu, file, root, "use.o", {}, config);
+        session->db().set<pp::FileContent>(pp::path_id(header), list);
+        check(session->get<pl::Tu>({tu}).object && inspect(*session, high, fixed ? 5 : high + 1),
+              "indexed rows preserve zero gaps, positional continuation, complete replacement and extent");
+      }
+      const auto object = warm.get<pl::Tu>({tu}).object;
+      check(object == cold.get<pl::Tu>({tu}).object, "a header index edit matches cold array normalization");
+      return object;
+    };
+    const auto initial = edit(false, 4);
+    const auto expanded = edit(false, 6);
+    check(initial && expanded && initial != expanded, "the highest index controls inferred storage after rewinding");
+    edit(true, 4);
+    const auto reject = [&](std::string_view text, std::string_view token) {
+      const auto input = prefix + std::string(text) + "; return 0; }\n";
+      warm.set_source(tu, file, input, "use.o", {}, config);
+      const auto& front = warm.get<pl::TuFront>(tu);
+      check(front.has_errors() && !front.messages.empty() && !warm.get<pl::Tu>({tu}).object &&
+            (token.empty() || front.messages.front().offset == input.find(token)), input);
+    };
+    reject("[2] = {[2U] = {1}}", "2U");
+    reject("[2] = {[1] = {1}, {7}}", "{7}");
+    reject("[] = {[-1] = {3}}", "-1");
+    reject("[] = {[1000000000] = {3}}", {});
+    check(initial && edit(false, 4) == initial, "repair restores the inferred rows and native object");
+  }
+}
+
 // #4800. N3096 §§6.2.1, 6.2.3, 6.5.2.5, 6.7.8 and 6.7.10.
 // The spelled typedef owns the source reference. The object and
 // pointer argument share the canonical type of the underlying record.
@@ -11299,6 +11414,7 @@ int main() {
       positional_record_literals(*target, mode);
       automatic_record_designators(*target, mode);
       static_row_designators(*target, mode);
+      indexed_record_initializers(*target, mode);
       record_literal_typedefs(*target, mode);
       mixed_integer_record_literals(*target, mode);
       record_literal_copies(*target, mode);
