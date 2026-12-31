@@ -2174,8 +2174,23 @@ void sizeof_typedef_names() {
             "fold sizeof(Record) to a target size_t value with its written extent");
     }
   }
-  reject("typedef struct { int n; } Record; typedef const Record Qualified;"
-         "int probe(void) { return sizeof(Qualified); }", "Qualified", unsupported_sizeof_operand);
+  // #4748. N3096 §§6.2.5, 6.5.3.4. Top-level const preserves
+  // representation and alignment for a typedef and a local object alike.
+  const auto qualified_input = pp::preprocess(session,
+      "typedef struct { int n; } Record; typedef const Record Qualified;"
+      "int probe(void) { return sizeof(Qualified); }", file);
+  const auto qualified = analyze(qualified_input.region);
+  check(qualified_input.diags.empty() && qualified && qualified->size() == 1 && qualified->front().definition,
+        "a completed const structure typedef has the unqualified layout");
+  if (qualified && qualified->size() == 1 && qualified->front().definition) {
+    const auto expr = returned_expression(in, *qualified->front().definition);
+    const auto size = ast::builtin(in, target.size_type);
+    check(in.ast.is<ast::ImplicitConversion>(expr) &&
+          in.ast.is<ast::Literal>(in.ast.get<ast::ImplicitConversion>(expr).operand.id) &&
+          in.ast.get<ast::Literal>(in.ast.get<ast::ImplicitConversion>(expr).operand.id).value ==
+              ast::int_value(in, target, size, 4),
+          "sizeof(Qualified) converts the four-byte size_t constant to int");
+  }
   reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
   reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
   reject("int probe(void) { return sizeof(Row); } typedef int Row[3];", "Row", unresolved_identifier);
