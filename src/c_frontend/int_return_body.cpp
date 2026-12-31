@@ -1089,7 +1089,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const auto field = lookup_member->find(record.type, name_at(pos), record.union_);
         if (!field || field->enclosing) return failure(unsupported_local_initializer, pos);
         if (record.union_) {
-          if (is_static || partial || record.members.size() != 1)
+          if (partial || record.members.size() != 1)
             return failure(unsupported_local_initializer, pos);
           i = 0;
           union_member = field->ordinal;
@@ -1239,7 +1239,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!partial) ++pos;
     if (is_static) {
       sema::Types types(in, target);
-      return Initializer{.type = record.type, .constant = sema::Values(in, types).aggregate(record.type, constants)};
+      return Initializer{.type = record.type, .constant = sema::Values(in, types).aggregate(record.type, constants, union_member)};
     }
     const ast::ExprInfo info{record.type, ast::ValueCategory::prvalue, 0};
     return Initializer{record.type, builder.add(ast::InitList{info, builder.list(elements), union_member}, pos - init), init};
@@ -1422,7 +1422,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!tagged && (!alias || ast::cv_of(in.canonical(*alias)) != ast::Cv::none))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     const auto record = local_types ? local_types->named(tag, alias) : std::nullopt;
-    if (alias && !record) return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
+    if (alias && (!record || record->union_))
+      return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     if (!record || !record->align) return std::unexpected(IntExpressionError{tag, incomplete_compound_literal_type});
     // Reuse the by-value layout check for fixed int arrays too. The
     // declaration initializer already emits their typed ValueInit.
@@ -1658,8 +1659,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.2.5, 6.7.10. The positional view exposes exactly
       // the first member. Storage still uses the complete union layout.
       if (tagged && tagged->union_) {
-        if (!is_static && type == base && !tagged->align) return failure(incomplete_local_union, pos);
-        if (!record_list || is_static) return failure(unsupported_local_declarator, pos);
+        if (type == base && !tagged->align) return failure(incomplete_local_union, pos);
+        if (!record_list) return failure(unsupported_local_declarator, pos);
         if (tagged->members.size() != 1 ||
             (kind(pos + 3) != period && (tagged->members.front().bit_width || !simple_integer_record(*tagged))))
           return failure(unsupported_local_initializer, pos + 2);
@@ -1683,7 +1684,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
               const auto type = in.canonical(field.type);
               return !field.bit_width && !ast::is_pointer(in, type) && supported_static_record_field(type);
             };
-            if (!std::ranges::all_of(tagged->members, ordinary_field) || !charge_static_records(*tagged, 1))
+            // N3096 §§6.2.4, 6.7.10. A designated union checks the
+            // selected field in record_initializer, independently of
+            // the first field. Charge the complete image in either case.
+            if ((!tagged->union_ && !std::ranges::all_of(tagged->members, ordinary_field)) ||
+                !charge_static_records(*tagged, 1))
               return failure(unsupported_local_initializer, pos);
           } else if (!charge_records(*tagged, 1)) {
             return failure(local_struct_storage_limit, pos);

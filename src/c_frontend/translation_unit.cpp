@@ -2257,7 +2257,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ast::QualType type;
         if (alias) {
           const auto binding = typedefs.find(name_at(token));
-          if (binding == typedefs.end() || binding->second.type != *alias || !struct_referent(*alias, true))
+          if (binding == typedefs.end() || binding->second.type != *alias ||
+              (!struct_referent(*alias, true) && named_record_kind(*alias) != kw_union))
             return std::nullopt;
           result.local_record_typedefs.push_back({token, binding->second.at.offset});
           type = in.canonical(*alias);
@@ -2269,7 +2270,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         const auto* definition = visible_record(type, true);
         if (!definition) return LocalStructBinding{.type = type, .size = 0, .align = 0,
-                                                   .union_ = !alias && kind(token - 1) == kw_union};
+                                                   .union_ = named_record_kind(type) == kw_union};
         return positional_record(type, *definition);
       };
       // N3096 §§6.2.1, 6.7.2.3. Each definition is distinct, even
@@ -3722,7 +3723,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*problem) {
       case unknown_local_enum_tag: return "C local declaration requires a prior visible enum tag";
       case unknown_local_union_tag: return "C local declaration requires a prior visible union tag";
-      case incomplete_local_union: return "C automatic union object requires a complete type";
+      case incomplete_local_union: return "C block-scope union object requires a complete type";
       case excess_union_initializer: return "excess initializer for C union";
       case unknown_local_struct_tag: return "C local declaration requires a prior visible struct tag";
       case incomplete_local_struct: return "C automatic struct object requires a complete type";
