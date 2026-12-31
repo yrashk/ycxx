@@ -10434,6 +10434,83 @@ void returned_enum_field_assignments() {
         front.messages.front().offset == frozen.rfind("="), frozen);
 }
 
+// #4748. N3096 §§6.3.2.1 and 6.5.3.4. The size includes internal
+// and trailing padding, even when the object has never been initialized.
+void automatic_record_sizeof() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "unsigned long grouped(void) { struct Job local; return sizeof(local); }\n"
+      "unsigned long plain(void) { struct Job local; return sizeof local; }\n"
+      "unsigned long frozen(void) { const struct Job local = {}; return sizeof(local); }\n"
+      "unsigned long shadow(int n) { struct Job local; if (n) { struct Tiny local; return sizeof local; } "
+      "return sizeof(local); }\n";
+  const std::string small = "struct Job { char code; int count; char tail; };\n";
+  const std::string large = "\nstruct Job { char code; unsigned long count; char tail; };\n";
+  const std::string tiny = "struct Tiny { int value; };\n";
+  field_edits(root, small + tiny, large + tiny, {{"struct Job;\n" + tiny, "local;"}, {tiny, "Job"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 4) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto bytes = layout.starts_with(small) ? 12u : 24u;
+    const auto size_type = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto measured = [&](ast::NodeId ret, unsigned expected, bool grouped) {
+      if (!tree.is<ast::Return>(ret)) return false;
+      const auto expr = tree.get<ast::Return>(ret).value;
+      if (!tree.is<ast::Literal>(expr.id) || tree.width(expr.id) != (grouped ? 4u : 2u)) return false;
+      const auto size = tree.get<ast::Literal>(expr.id);
+      return size.info.type == size_type && ast::int_bits(in, size.value) == ast::Bits128{expected, 0};
+    };
+    std::size_t start = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != (i == 3 ? 3u : 1u) || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto& local = slots[i == 3 ? 1 : 0];
+      const auto type = in.canonical(local.type);
+      if (!in.types.is<ast::TClass>(type) || ast::cv_of(type) != (i == 2 ? ast::Cv::const_ : ast::Cv::none) ||
+          bool(local.flags & ast::local_flag::indeterminate) != (i != 2)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !measured(body.back().id, bytes, i != 1)) return false;
+      const auto use = root.find("Job", start);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (!site || site->path != field_header || site->offset != layout.find("Job")) return false;
+      start = root.find("sizeof", use);
+      if (i == 3) {
+        if (body.size() != 3 || !tree.is<ast::If>(body[1].id) || in.canonical(slots[2].type) == type) return false;
+        const auto arm = tree.get<ast::If>(body[1].id).then_;
+        if (!tree.is<ast::Compound>(arm.id)) return false;
+        const auto block = tree.children(tree.get<ast::Compound>(arm.id).stmts);
+        if (block.size() != 2 || !measured(block.back().id, 4, false)) return false;
+        start = root.find("sizeof", start + 1);
+      }
+      const auto expr = tree.get<ast::Return>(body.back().id).value;
+      const auto at = fn.body_offset + body.back().at + expr.at;
+      if (s.byte_offset(tu, {fn.item, at}) != start ||
+          s.byte_offset(tu, {fn.item, at + tree.width(expr.id) - 1}) != root.find(i == 1 ? "local;" : ");", start))
+        return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::load) != (i == 3 ? 1 : 0) || count(ir::Op::ptr_member)) return false;
+      if (i < 2 && (count(ir::Op::store) || count(ir::Op::copy))) return false;
+      if (i != 3) {
+        const auto ret = g.terminator(ir::BlockId{0});
+        if (g.node(ret).op != ir::Op::ret) return false;
+        const auto value = g.value(g.operands_of(ret).back());
+        if (value.param || value.type != ir::Ty::of(size_type)) return false;
+        const auto def = ir::NodeId(value.def);
+        if (g.node(def).op != ir::Op::const_ ||
+            ast::int_bits(in, static_cast<ast::ConstId>(g.imms_of(def).front())) != ast::Bits128{bytes, 0}) return false;
+      }
+    }
+    return true;
+  });
+}
+
 // #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
 // to the current pointer slots, direct result references and return path.
 void tagless_pointer_results() {
@@ -18993,6 +19070,7 @@ int main(int argc, char** argv) {
     automatic_record_context_arguments();
     grouped_callback_fields();
     returned_enum_field_assignments();
+    automatic_record_sizeof();
     tagless_pointer_results();
     record_result_locals();
     null_pointer_member_stores();

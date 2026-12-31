@@ -1416,7 +1416,8 @@ private:
             const bool member_or_address = record_operand_site_ == pos_ &&
                                            (address_name_ == pos_ || next == Tk::period);
             const bool destination = discarded_root_ == pos_ && next == Tk::equal;
-            const bool record = (member_or_address || destination) && bound_record_object(in_, local);
+            const bool record = (member_or_address || destination || measured_name_ == pos_) &&
+                                bound_record_object(in_, local);
             if (record || address || (unevaluated_ &&
                             (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type)))) {
               ++pos_;
@@ -2071,8 +2072,8 @@ private:
     const auto element = types.innermost_array_element(type);
     std::optional<ast::Placed> layout;
     if (types.is_class(element) && calls_ && calls_->lookup_member &&
-        !grouped_pointer && ast::cv_of(element) == ast::Cv::none) {
-      const auto record = calls_->lookup_member->placement(element);
+        !grouped_pointer && sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_)) {
+      const auto record = calls_->lookup_member->placement(ast::without_cv(element));
       if (!record) return failure_at(operand_at, record.error());
       layout = types.fixed_placement(type, *record);
     } else {
@@ -2327,9 +2328,15 @@ private:
                                 ? PostfixUse::prefix_update : PostfixUse::ordinary);
     };
     const bool measured = at != begin && region_.tokens[at - 1].kind == Tk::kw_sizeof;
+    // N3096 §§6.3.2.1, 6.5.3.4. Only a whole record name can be
+    // measured without a read. Nested arithmetic still requires values.
+    const auto saved_measurement = measured_name_;
+    if (measured)
+      if (const auto name = direct_name()) measured_name_ = name->token;
     auto operand = measured ? with_void(VoidEnd::sizeof_operand, primary_operand)
                  : void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
     unevaluated_ = saved;
+    measured_name_ = saved_measurement;
     address_name_ = saved_name;
     negated_name_ = saved_negation;
     record_operand_site_ = saved_site;
@@ -3205,6 +3212,7 @@ private:
   u32 effects_ = 0;
   u32 frames_ = 0;
   u32 root_ = 0;
+  std::optional<u32> measured_name_;
   std::optional<u32> address_name_;
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
