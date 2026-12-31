@@ -1593,9 +1593,12 @@ private:
         // Only an unevaluated sizeof operand can use an object's type.
         if (constant_ && !unevaluated_) return failure(unresolved_identifier);
         if (constant_ && !resolve_ && (!calls_ || !calls_->lookup_object)) return failure(unsupported_identifier_operand);
-        // N3096 §§6.5.3.3, 6.5.9, 6.5.13–14. A complete predicate
-        // operand reads the same callback slot as an indirect call.
-        if (!constant_ && (comparison_site_ == pos_ || negated_name_ == pos_)) {
+        // N3096 §§6.5.3.3, 6.5.9, 6.5.13–14, 6.5.16.1. A predicate
+        // reads the callback slot. An assignment keeps the qualified
+        // designator until the common modifiable-lvalue check.
+        const bool store = discarded_root_ == pos_ && pos_ + 1 < end_ &&
+                           region_.tokens[pos_ + 1].kind == Tk::equal;
+        if (!constant_ && (store || comparison_site_ == pos_ || negated_name_ == pos_)) {
           if (const auto parameter = callback_slot(name)) {
             ++pos_;
             return *parameter;
@@ -3304,7 +3307,7 @@ private:
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
       const bool enum_store = simple && (member || local) && in_.types.is<ast::TEnum>(type);
-      const bool callback_store = field_store && callback_pointer(type);
+      const bool callback_store = (field_store || (simple && local)) && callback_pointer(type);
       const bool link_store = simple && record_pointer(in_, type) &&
                               (member || local || record_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
@@ -3324,7 +3327,7 @@ private:
       if (callback_store) {
         // N3096 §§6.3.2.3, 6.5.16.1. Check the whole operand before
         // converting it to the precise destination function pointer.
-        // Object-pointer conversions do not apply to this field.
+        // Object-pointer conversions do not apply to a function pointer.
         if (kind() == Tk::kw_nullptr || kind() == Tk::int_lit || kind() == Tk::l_paren) {
           value = expression(depth);
           if (!value) return value;
