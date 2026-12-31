@@ -428,6 +428,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // on a local. No runtime resolver is supplied for evaluated reads.
     // N3096 §§6.2.1, 6.6, 6.7.10. The same ordinary bindings hide
     // enumerators in a block constant expression as in a runtime read.
+    scope.lookup_member = lookup_member;
     scope.hidden.emplace(hidden);
     if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);
     scope.locals = locals;
@@ -1241,7 +1242,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return failure(unsupported_local_declarator, pos);
       if (!alias && is_static && kind(pos + 1) == l_brace && local_types) {
         auto cursor = begin + pos;
-        const auto found = local_types->define(cursor);
+        const auto found = local_types->define(cursor, visible_typedef);
         if (!found) return failure(unsupported_local_declarator, pos);
         record_binding = *found;
         pos = cursor - begin;
@@ -1299,6 +1300,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             (ast::cv_of(base) != ast::Cv::none && !(initialized && ast::cv_of(base) == ast::Cv::const_)))
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
+        if (tagged->flexible && initialized) return failure(unsupported_local_declarator, pos);
         if (!record_array && !charge_records(*tagged, 1))
           return failure(local_struct_storage_limit, pos);
       }
@@ -1494,14 +1496,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
 
   const auto expression_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
-    // A compound literal is a valid C operand (N3096 §6.5.2.5).
-    // Until supported, diagnose its opening brace instead of treating
-    // its closing brace as the end of the surrounding statement block.
+    // Keep initializer braces inside the operand. The expression
+    // parser owns diagnostics for the literal and its initializer.
+    u32 braces = 0;
     while (kind(at) != semi) {
-      if (kind(at) == l_brace)
-        return std::unexpected(IntReturnBodyError{begin + at, unsupported_statement,
-                                                 "braced operand in C expression is not supported"});
-      if (kind(at) == r_brace || kind(at) == eof) return failure(expected_semicolon, at);
+      if (kind(at) == eof) return failure(expected_semicolon, at);
+      if (kind(at) == l_brace) ++braces;
+      if (kind(at) == r_brace) {
+        if (!braces) return failure(expected_semicolon, at);
+        --braces;
+      }
       ++at;
     }
     return at;
@@ -1521,7 +1525,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return slot < written_record_pointers.size() &&
            written_record_pointers[slot].unconditional_at > last_named_label;
   };
-  const auto build_return = [&](u32 at, u32 semicolon_at, bool allow_assigned_reads) -> std::expected<ast::NodeId, IntReturnBodyError> {
+  const auto build_return = [&](u32 at, u32 semicolon_at, bool allow_assigned_reads, u32* literals)
+      -> std::expected<ast::NodeId, IntReturnBodyError> {
     if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
     // N3096 §§6.3.2.3, 6.8.6.4. Let the ordinary pointer conversion
@@ -1567,6 +1572,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.3.1.3, 6.8.6.4. Enumerator lookup yields the integer
     // operand. Convert to the nominal result as for an enum field store.
     auto calls = call_context(true);
+    calls.pending_literals = literals;
     if (allow_assigned_reads) calls.assigned_slot.emplace(assigned_slot);
     // A returned direct call checks enum formals against the same
     // visible prototype group as a discarded call (N3096 §6.5.2.2).
@@ -1599,12 +1605,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto step_token = [](lex::Tk token) { return token == plusplus || token == minusminus; };
   const auto expression_start = [&](lex::Tk token) {
     return token == identifier || step_token(token) || token == l_paren || token == star || token == amp ||
-           token == kw__Generic || token == kw___extension__ || token == kw_sizeof || token == int_lit || token == char_lit ||
+           token == kw__Generic || token == kw___extension__ || token == kw_sizeof || token == kw_alignof || token == int_lit || token == char_lit ||
            token == string_lit || token == kw_true || token == kw_false || token == kw_nullptr ||
            sema::arithmetic_prefix_operator(token);
   };
   enum class OperationSite { statement, for_clause, comma_operand };
-  const auto operation_operand = [&](u32 at, u32 rhs_end, OperationSite site, std::optional<RecordStoreContext> store)
+  const auto operation_operand = [&](u32 at, u32 rhs_end, OperationSite site,
+                                     std::optional<RecordStoreContext> store, u32* literals)
       -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
     const bool prefix = step_token(kind(at));
@@ -1617,6 +1624,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.1, 6.5.1, 6.8.3. Discarding the value does
     // not change lookup in a statement or a for clause.
     auto calls = call_context(true);
+    calls.pending_literals = literals;
     // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
     // the nominal enum result. Check this independently of the
     // flow facts used for uninitialized record pointer stores.
@@ -1684,9 +1692,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §6.5.17, N3220 §6.5.18. Each comma sequences two discarded
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
-  const auto operation = [&](u32 at, u32 end_at, OperationSite site, std::optional<RecordStoreContext> store = std::nullopt)
+  const auto operation = [&](u32 at, u32 end_at, OperationSite site,
+                             std::optional<RecordStoreContext> store = std::nullopt, u32* literals = nullptr)
       -> ParsedNode {
-    auto parsed = operation_operand(at, end_at, site, store);
+    auto parsed = operation_operand(at, end_at, site, store, literals);
     if (!parsed) return parsed;
     const ast::ExprInfo info{ast::builtin(in, ast::Builtin::void_), ast::ValueCategory::prvalue, 0};
     for (u32 count = 1; parsed->second < end_at; ++count) {
@@ -1694,7 +1703,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (count == 128) return failure(too_many_comma_operands, parsed->second);
       const auto right = parsed->second + 1;
       if (right == end_at || kind(right) == comma) return failure(missing_comma_operand, right);
-      auto next = operation_operand(right, end_at, OperationSite::comma_operand, std::nullopt);
+      auto next = operation_operand(right, end_at, OperationSite::comma_operand, std::nullopt, literals);
       if (!next) return next;
       const auto chain = builder.add(ast::OrderedBinary{info, ast::OrderedOp::comma,
                                                        {parsed->first, 0}, {next->first, right - at}},
@@ -1704,9 +1713,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return parsed;
   };
   const auto operation_statement = [&](u32 at, u32 semicolon, OperationSite site,
-                                       std::optional<RecordStoreContext> store = std::nullopt)
+                                       std::optional<RecordStoreContext> store = std::nullopt, u32* literals = nullptr)
       -> ParsedNode {
-    auto value = operation(at, semicolon, site, store);
+    auto value = operation(at, semicolon, site, store, literals);
     if (!value) return value;
     const auto statement = builder.add(ast::ExprStmt{{value->first, 0}}, semicolon + 1 - at);
     return success(std::pair{statement, semicolon + 1});
@@ -1786,6 +1795,27 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   std::vector<LabelPoint> labels, jumps;
   // Bound linear lookup and the cleanup snapshots kept by native lowering.
   u32 remaining_snapshots = 65536;
+  // N3096 §§6.2.4, 6.5.2.5. Each expanded occurrence owns one
+  // unnamed local per activation. Its lifetime starts before any label
+  // or branch. The initializer remains in the written expression.
+  std::vector<ast::Child> literal_storage;
+  const auto publish_literals = [&](u32 count, u32 at, ParsedNode result) -> ParsedNode {
+    if (!result || !count) return result;
+    // Earlier labels and gotos also carry these block-entry lifetimes.
+    const auto cost = (labels.size() + jumps.size()) * count;
+    if (cost > remaining_snapshots) return failure(label_budget_exceeded, at);
+    remaining_snapshots -= u32(cost);
+    const auto type = ast::builtin(in, ast::Builtin::int_);
+    const auto name = in.names.intern("");
+    for (u32 i = 0; i < count; ++i) {
+      const auto slot = u32(locals.size());
+      const auto declaration = builder.add(ast::LocalVar{slot, {}, ast::EntityId::none}, 0);
+      locals.push_back({name, type, ast::EntityId::none, declaration, ast::local_flag::indeterminate});
+      const auto storage = builder.add(ast::DeclStmt{builder.list({{declaration, 0}})}, 0);
+      literal_storage.push_back({storage, 0});
+    }
+    return result;
+  };
   const auto statement = [&](this auto&& parse, u32 at, u32 nesting, Control* enclosing, Scope* block = nullptr) -> ParsedNode {
     const auto token = kind(at);
     if (token == semi) return std::pair{builder.add(ast::ExprStmt{}, 1), at + 1};
@@ -1817,6 +1847,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // Branches and labels increase nesting without a matching frame.
     // A for initializer also owns a scope, so exclude loop and
     // switch contexts independently of the depth comparison.
+    // A label preserves its enclosing block. Unbraced control
+    // substatements have their own scope and receive no allocator.
+    u32 pending = 0;
+    auto* literals = block && !block->nested && !enclosing ? &pending : nullptr;
     const bool straight = !enclosing && nesting == path.size();
     if (!label && expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
@@ -1833,14 +1867,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (allow_assigned_reads(enclosing))
           store->assigned.emplace(assigned_slot);
       }
-      return operation_statement(at, *semicolon, OperationSite::statement, store);
+      auto result = operation_statement(at, *semicolon, OperationSite::statement, store, literals);
+      return publish_literals(pending, at, std::move(result));
     }
     if (token == kw_return) {
       const auto semicolon = return_end(at);
       if (!semicolon) return std::unexpected(semicolon.error());
-      const auto result = build_return(at, *semicolon, allow_assigned_reads(enclosing));
+      const auto result = build_return(at, *semicolon, allow_assigned_reads(enclosing), literals);
       if (!result) return std::unexpected(result.error());
-      return success(std::pair{*result, *semicolon + 1});
+      return publish_literals(pending, at, std::pair{*result, *semicolon + 1});
     }
     if (token != l_brace && token != kw_if && token != kw_while && token != kw_for && token != kw_do &&
         token != kw_switch && token != kw_case && token != kw_default && !label)
@@ -1925,6 +1960,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           tail = builder.get<ast::Label>(tail).stmt.id;
         if (tail == ast::NodeId::none || ast::kind_of(tail) != ast::Nodes::index_of<ast::Return>())
           return failure(unsupported_statement, next);
+      }
+      if (outer && !literal_storage.empty()) {
+        // Every exit, including a return before the first written literal,
+        // ends every block-entry lifetime. Budget fallthrough as well as
+        // explicit returns before letting lowering expand the cleanups.
+        const auto exits = 1 + std::ranges::count(tokens, kw_return, &lex::Tok::kind);
+        if (literal_storage.size() > remaining_snapshots / std::size_t(exits))
+          return failure(body_too_large, next);
+        children.insert(children.begin(), literal_storage.begin(), literal_storage.end());
       }
       // Bindings end at the closing brace. The shared Compound ends each
       // automatic object's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).

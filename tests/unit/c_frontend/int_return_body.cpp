@@ -136,6 +136,41 @@ int main() {
     }
   }
 
+  // #3763, N3096 §§6.2.4, 6.5.2.5. Storage is unconditional, evaluation is not.
+  const auto branches = pp::preprocess(
+      "int f(void) { int n; n = 0; return n ? (int){37 / n} : (int){}; }", "compound-branch.c");
+  const auto branch_body = analyze(branches.region);
+  check(branches.diags.empty() && branch_body, "two conditional operands reserve distinct slots in the outer block");
+  if (branch_body) {
+    const auto lowered = generate(*branch_body, body_begin(branches.region));
+    check(lowered && ir::verify(lowered->body).has_value(), "the guarded initializer lowers to verified L1");
+    if (lowered) {
+      const auto& body = lowered->body;
+      const auto entry = body.terminator(ir::BlockId{0});
+      const auto edges = body.succs_of(entry);
+      const auto count = [&](ir::BlockId block, ir::Op op) {
+        return std::ranges::count(body.nodes_of(block), op, [&](ir::NodeId n) { return body.node(n).op; });
+      };
+      check(body.node(entry).op == ir::Op::cond_br && edges.size() == 2 &&
+            count(ir::BlockId{0}, ir::Op::alloc) == 3 && count(ir::BlockId{0}, ir::Op::store) == 1 &&
+            count(edges[0].target, ir::Op::store) == 1 && count(edges[1].target, ir::Op::store) == 1,
+            "reserve both slots at entry and initialize only in the selected branch");
+    }
+  }
+
+  // #3763. An early exit still ends every block-entry lifetime.
+  for (int count : {250, 260}) {
+    std::string text = "int f(void) { int n = 0;";
+    for (int i = 0; i < 255; ++i) text += "if (n) return 1;";
+    for (int i = 0; i < count; ++i) text += "n += (int){1};";
+    text += "return n; }";
+    const auto input = pp::preprocess(text, "literal-exits.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && (count == 250 ? body.has_value() :
+          !body && has_problem(body.error(), IntReturnBodyProblem::body_too_large) &&
+          body.error().token == body_end(input.region) - 1), "bound exit cleanup expansion for hidden objects");
+  }
+
   const auto pp_arithmetic = pp::preprocess("int answer(void) { return (2+3)*4; }", "arithmetic.c");
   const auto arithmetic = analyze(pp_arithmetic.region);
   check(arithmetic.has_value(), "analyze a grouped integer return using the shared body emitter");
@@ -2309,6 +2344,13 @@ int main() {
   expect_failure("int f(void) { return 1 }", IntReturnBodyProblem::expected_semicolon, 3);
   expect_failure("int f(void) { return 1;", IntReturnBodyProblem::expected_close_brace, 4);
   expect_failure("int f(void) { return 1; } int g(void);", IntReturnBodyProblem::unexpected_token_after_body, 5);
+  expect_failure("int f(void) { return (void){37}; }", c23::IntExpressionProblem::incomplete_compound_literal_type, 3);
+  expect_failure("int f(void) { return (static int){37}; }", c23::IntExpressionProblem::unsupported_compound_literal_storage, 3);
+  expect_failure("int f(void) { return (int){37, 5}; }", c23::IntExpressionProblem::excess_compound_literal_initializer, 8);
+  expect_failure("int f(void) { return (int){37; }", c23::IntExpressionProblem::expected_compound_literal_close_brace, 7);
+  expect_failure("int f(void) { if (1) return (int){37}; return 11; }",
+                 c23::IntExpressionProblem::unsupported_compound_literal_context, 6);
+  expect_failure("int f(void) { return sizeof (int){37}; }", c23::IntExpressionProblem::unsupported_compound_literal_context, 3);
   expect_failure("int f(void) { if 1) return 7; return 11; }", IntReturnBodyProblem::expected_if_open_paren, 2);
   expect_failure("int f(void) { if (1 return 7; return 11; }", IntReturnBodyProblem::expected_if_close_paren, 4);
   expect_failure("int f(void) { if () return 7; return 11; }", c23::IntExpressionProblem::expected_expression, 3);

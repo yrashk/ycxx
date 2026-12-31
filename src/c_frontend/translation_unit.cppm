@@ -92,8 +92,10 @@ enum class TranslationUnitProblem {
   unsupported_bit_field_type,
   unsupported_bit_field_width,
   invalid_bit_field_width,
+  invalid_padding_width,
   unsupported_member_array_bound,
   unsupported_flexible_member,
+  flexible_record_element,
   unsupported_member_array_rank,
   expected_member_array_close,
   duplicate_member,
@@ -271,6 +273,7 @@ struct FileScopeRecord {
   ast::u32 alias_token;  // Used only for a fresh alias.
   bool union_ = false;  // Layout discriminator for definitions with members.
   std::vector<FileScopeRecord> inline_records{};
+  std::vector<sema::UnnamedBitFieldRec> unnamed_bit_fields{};
 };
 
 struct FileScopeEnumeratorSource {
@@ -303,6 +306,7 @@ struct FileScopeDeclarations {
   std::vector<std::pair<ast::NameId, ParameterArray>> prototype_arrays;
   std::vector<PrototypeStructTagUse> parameter_struct_tags;
   std::vector<PrototypeTypedefUse> record_parameter_typedefs;
+  std::vector<PrototypeTypedefUse> callback_parameter_typedefs;
   std::vector<PrototypeTypedefUse> local_record_typedefs;
   std::vector<PrototypeTypedefUse> function_member_typedefs;
   std::vector<FileScopeIntObject> objects;
@@ -314,6 +318,7 @@ struct FileScopeDeclarations {
   std::vector<std::pair<ast::u32, ast::u32>> body_enumerators;
   std::vector<std::pair<ast::u32, ast::u32>> member_record_types;
   std::vector<std::pair<ast::u32, ast::u32>> enum_tag_uses;
+  std::vector<std::pair<ast::u32, ast::u32>> layout_references;
   std::vector<std::pair<ast::u32, ast::u32>> local_struct_tags;
 };
 

@@ -185,18 +185,32 @@ int main() {
 
   // Exercise C keyword promotion and the LP64/ILP32 layout boundary.
   pp::DiskHost host;
-  for (const auto* abi : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin, &ast::wasm32_wasip1}) {
+  // #3630. N3096 §§6.4.1, 6.5.3.4. Make a scalar's alignment
+  // distinguishable from its size, even on targets where they coincide.
+  const auto distinct = [&] {
+    auto abi = target;
+    abi.layout[std::to_underlying(ast::Builtin::long_double)].align = 8;
+    return abi;
+  }();
+  for (const auto* abi : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin,
+                          &ast::wasm32_wasip1, &distinct}) {
     pp::Config config;
     config.target = abi;
     config.standard = lex::SourceStandard::c23;
     pp::Session session(host, config);
     const auto word = abi == &ast::wasm32_wasip1 ? 4u : 8u;
+    const auto extended = abi == &ast::aarch64_darwin || abi == &distinct ? 8u : 16u;
     struct SizeCase {
       std::string_view expression;
       ast::u32 bytes;
       ast::u32 width;
     };
     for (const auto& [expression, bytes, width] : std::array{
+             SizeCase{"alignof(volatile long double const)", extended, 7},
+             SizeCase{"_Alignof(const _Bool)", 1, 5}, SizeCase{"alignof(float)", 4, 4},
+             SizeCase{"_Alignof(volatile double)", 8, 5}, SizeCase{"alignof(unsigned short int)", 2, 6},
+             SizeCase{"alignof(long)", word, 4}, SizeCase{"_Alignof(void *)", word, 5},
+             SizeCase{"alignof(int[3])", 4, 7}, SizeCase{"_Alignof(short[2][5])", 2, 10},
              SizeCase{"sizeof true", 1, 2}, SizeCase{"sizeof false", 1, 2},
              SizeCase{"sizeof(char)", 1, 4}, SizeCase{"sizeof(unsigned short)", 2, 5},
              SizeCase{"sizeof(const _Bool)", 1, 5}, SizeCase{"sizeof(long)", word, 4},
@@ -212,6 +226,8 @@ int main() {
                                                       ast::u32(input.region.tokens.size() - 2));
       check(input.diags.empty() && result, expression);
       if (!result) continue;
+      if (expression.starts_with("alignof") || expression.starts_with("_Alignof"))
+        check(input.region.tokens[begin].kind == lex::Tk::kw_alignof, expression);
       if (expression.contains("_Bool"))
         check(input.region.tokens[begin + 3].kind == lex::Tk::kw_bool, "promote the C _Bool spelling");
       const auto type = ast::builtin(in, abi->size_type);
@@ -679,6 +695,37 @@ int main() {
   auto generic_input = [&](std::string_view source) {
     return pp::preprocess(c_session, std::format("return {};", source), "generic-expression.c");
   };
+
+  // #3630. The unary operator ends before the next arithmetic operand.
+  {
+    const auto input = generic_input("2 * alignof(short) + 1U");
+    ast::Builder builder(in);
+    const auto result = parse(builder, input.region);
+    check(input.diags.empty() && result, "parse a C alignment in arithmetic");
+    if (result) {
+      if (const auto sum = binary(builder.commit(result->node), ast::BinaryOp::add, 8, target.size_type)) {
+        check(sum->rhs.at == 7, "addition follows the complete alignment and product");
+        if (const auto product = binary(sum->lhs.id, ast::BinaryOp::mul, 6, target.size_type)) {
+          literal(product->rhs.id, 2, target.size_type);
+          check(product->rhs.at == 2 && in.ast.width(product->rhs.id) == 4,
+                "alignment retains its own span within a product");
+        }
+      }
+    }
+  }
+  const auto reject_alignment = [&](std::string_view source, IntExpressionProblem problem, ast::u32 offset) {
+    const auto input = generic_input(source);
+    ast::Builder builder(in);
+    const auto result = parse(builder, input.region);
+    check(input.diags.empty() && !result && result.error().problem == problem &&
+          result.error().token == begin + offset, source);
+  };
+  reject_alignment("alignof const int", IntExpressionProblem::expected_alignof_open_paren, 1);
+  reject_alignment("alignof(int", IntExpressionProblem::expected_alignof_close_paren, 3);
+  reject_alignment("alignof()", IntExpressionProblem::invalid_alignof_type, 2);
+  reject_alignment("alignof(unsigned float)", IntExpressionProblem::invalid_alignof_type, 3);
+  reject_alignment("_Alignof(const void)", IntExpressionProblem::incomplete_alignof_type, 2);
+  reject_alignment("_Alignof(value)", IntExpressionProblem::unsupported_alignof_operand, 2);
 
   // N3096 §6.5.1.1/2–4, N3220 §6.5.2.1/2–4. The selected arm is the only
   // committed child; the other result literals and the controller stay drafts.

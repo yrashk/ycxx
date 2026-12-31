@@ -179,6 +179,9 @@ std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
 bool invalid_constant_operand(IntExpressionProblem problem) {
   using enum IntExpressionProblem;
   switch (problem) {
+    case invalid_offset_type:
+    case invalid_offset_member:
+    case unsupported_offset_index:
     case expected_generic_open_paren:
     case expected_generic_comma:
     case invalid_generic_type:
@@ -200,6 +203,10 @@ bool invalid_constant_operand(IntExpressionProblem problem) {
     case invalid_void_conditional:
     case invalid_pointer_conditional:
     case invalid_update_target:
+    case expected_alignof_open_paren:
+    case expected_alignof_close_paren:
+    case invalid_alignof_type:
+    case incomplete_alignof_type:
     case incomplete_sizeof_type: return true;
     default: return false;
   }
@@ -462,7 +469,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!object) return std::nullopt;
     return ast::DeclRef{{in.canonical(object->type), ast::ValueCategory::lvalue, 0}, object->entity};
   };
-  const IntCallContext file_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
+  IntCallContext file_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
                                    .compatibility = compatibility, .warn = warn};
   // N3096 §§6.2.1/7, 6.5.3.4, 6.6, 6.7.10/12. Scalars and array
   // elements see the completed declarator, including its type in sizeof.
@@ -645,7 +652,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   enum class ArraySite { object, alias, member };
   const auto fixed_array = [&](ast::QualType element, u32& next, ArraySite site, bool rows = false, u32 rank = 0,
-                               ast::Placed* field = nullptr)
+                               ast::Placed* field = nullptr, std::optional<LookupTypedef> block = std::nullopt)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
     // binding. Check the original signed value before forming the
@@ -680,6 +687,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §§6.6/7–8, 6.7.2.1/11, 6.7.6.2/1–4. A visible
       // enumerator supplies a constant, even when a field shares its name.
       auto scope = file_scope;
+      if (block) scope.lookup_typedef = block;
       if (member) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
       auto bound = evaluate_scalar(std::nullopt, start, next, scope);
       if (!bound) {
@@ -710,13 +718,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   // N3096 §§6.2.3, 6.7.2.1, 6.7.2.3. Tags are independent of
   // ordinary names. A tagless definition is anchored by its sole typedef.
+  struct MemberBinding { u32 ordinal, token; };
   struct CompleteRecord {
     std::size_t index;  // Within the owning record list, used for tagged redeclarations.
     ast::Placed placement;
     u32 depth;
     bool union_;
     StructureCopyLimits copy_limits;
-    std::unordered_map<ast::NameId, u32> ordinals;
+    // A promoted name selects the physical enclosing field. Its
+    // leaf ordinal belongs to that child's own completed definition.
+    std::unordered_map<ast::NameId, MemberBinding> ordinals;
+    std::vector<ast::u64> offsets;
   };
   struct FileTag {
     ast::EntityId entity;
@@ -842,7 +854,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
-                                     const auto& function_type, bool block = false)
+                                     const auto& function_type, std::optional<LookupTypedef> block = std::nullopt)
       -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
@@ -857,8 +869,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::vector<FileScopeRecord> children;
     std::optional<ast::Fp128> child_scope;
     std::vector<ast::Placed> placements;
+    bool flexible = false;
+    std::vector<sema::UnnamedBitFieldRec> padding;
+    std::optional<u32> first_padding;
     u32 depth = 1;
-    std::unordered_map<ast::NameId, u32> names;
+    std::unordered_map<ast::NameId, MemberBinding> names;
     while (kind(pos) != r_brace) {
       // N3096 §6.7.2.1. The underlying member supplies its type site,
       // including for an inline record introduced after a macro.
@@ -890,9 +905,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (const auto prior = conflicting_tag(pos)) return failure(pos + 1, conflicting_tag_kind, prior);
       if ((kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace) {
         // N3096 §§6.7.2.1/2–3,15, 6.7.2.3/9. A named field owns a
-        // distinct tagless type. Look ahead once for the enclosing alias
-        // so its identity survives changes to layout or sibling order.
-        if (!has_alias || tagged || parent) return failure(pos, unsupported_record_member);
+        // distinct tagless type. Anchor its scope at the enclosing tag
+        // or, for a tagless typedef, look ahead once for the alias.
+        if (parent || (tagged ? is_union : !has_alias)) return failure(pos, unsupported_record_member);
+        if (tagged && !child_scope) child_scope = record_key(name_at(keyword + 1), true, false, owner);
         if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
         if (!child_scope) {
           u32 after = pos;
@@ -1011,6 +1027,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // Bound the longest by-value path, even for one-byte records.
         constexpr u32 max_record_depth = 64;
         const auto& complete = prior->second;
+        // N3096 §6.7.2.1/3. A union may contain a flexible structure,
+        // but inherits its ban on structure and array containment.
+        if (complete.copy_limits.flexible) {
+          if (!is_union) return failure(type_site, flexible_record_element);
+          flexible = true;
+        }
         if (complete.depth >= max_record_depth) return failure(type_site, record_nesting_too_deep);
         depth = std::max(depth, complete.depth + 1);
         placement = complete.placement;
@@ -1043,7 +1065,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(declarator, unsupported_member_declarator);
         if (restrict_qualifier(kind(pos)) && ast::is_function(in, member_type))
           return failure(pos, restricted_function_pointer);
-        if (kind(pos) == colon) return failure(pos, unsupported_unnamed_bit_field);
+        const bool unnamed = kind(pos) == colon;
+        const bool anonymous = tagged && inline_record && kind(pos) == semi;
         // The name inside (*name) belongs to the record. The prototype
         // has its own parameter scope (N3096 §§6.2.1, 6.2.3, 6.7.2.1).
         u32 token = pos;
@@ -1055,11 +1078,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!bound) return std::unexpected(bound.error());
           if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
           field_type = *bound;
-        } else {
+        } else if (anonymous) {
+          token = pos - 1;  // The closing brace, not a fabricated identifier.
+        } else if (!unnamed) {
           if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
           ++pos;
         }
-        const auto name = name_at(token);
         const auto layout = placement ? placement : types.fixed_scalar_placement(field_type);
         if (!layout) return failure(token, unsupported_record_member);
         auto field = *layout;
@@ -1077,39 +1101,73 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // greater than its base width. Only literal widths are admitted.
           if (kind(pos) != int_lit) return failure(pos, unsupported_bit_field_width);
           const auto& literal = region.literal(tokens[pos]);
-          if (literal.bad || literal.overflow) return failure(pos, invalid_bit_field_width);
+          const auto invalid_width = unnamed ? invalid_padding_width : invalid_bit_field_width;
+          if (literal.bad || literal.overflow) return failure(pos, invalid_width);
           if (literal.ud_suffix != lex::no_name ||
               sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10).empty())
             return failure(pos, unsupported_bit_field_width);
-          if (!literal.value || literal.value > ast::width_of(target, *builtin))
-            return failure(pos, invalid_bit_field_width);
+          if ((!literal.value && !unnamed) || literal.value > ast::width_of(target, *builtin))
+            return failure(pos, invalid_width);
           ++pos;
           if (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace)
             return failure(pos, unsupported_bit_field_width);
-          field.bit_width = ast::u8(literal.value);
-
           // N3096 §6.7.2/7. Only plain int follows the implementation
           // choice. AMD64 psABI Bit-Field Ranges specifies unsigned.
           // The pinned peers and AArch64 use signed plain int.
           if (*builtin == ast::Builtin::int_ && !explicit_signed && compatibility == ast::Compatibility::spec &&
               target.architecture == ast::Architecture::x86_64)
             field_type = ast::builtin(in, ast::Builtin::unsigned_int, ast::cv_of(field_type));
+          // N3096 §§6.7.2.1/12, 6.7.10. Unnamed fields affect
+          // placement but never consume a member or initializer ordinal.
+          if (unnamed) {
+            if (!first_padding) first_padding = colon_at;
+            const auto width = ast::u8(literal.value);
+            padding.push_back({u32(members.size()), field_type, width});
+            placements.push_back(ast::unnamed_bit_field_placed(field, target, compatibility, width, 0));
+            if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
+            ++pos;
+            break;
+          }
+          field.bit_width = ast::u8(literal.value);
         } else if (kind(pos) == l_square) {
           if (!allows_array || (after_comma && pointer_array)) return failure(pos, unsupported_member_declarator);
           // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
           // members. Check both bounds in source order and construct
           // the inner row first, just as for a file-scope array.
           const bool rows = !is_union && in.types.is<ast::TBuiltin>(in.canonical(field_type));
-          const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field);
-          if (!array) return std::unexpected(array.error());
-          field_type = *array;
-          if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+          if (kind(pos + 1) == r_square) {
+            // N3096 §6.7.2.1/3,20. Keep the bound absent. Placement
+            // reserves no elements but preserves the element alignment.
+            // The offset can precede the end of the padded structure.
+            if (is_union || members.empty() || kind(pos + 2) != semi || kind(pos + 3) != r_brace)
+              return failure(pos, unsupported_flexible_member);
+            flexible = true;
+            field_type = types.array_unknown(field_type);
+            field = ast::array_placed(field, 0, ast::ptrdiff_max_bytes(target));
+            pos += 2;
+          } else {
+            const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field, block);
+            if (!array) return std::unexpected(array.error());
+            field_type = *array;
+            if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+          }
         }
         const bool more = kind(pos) == comma;
         if (kind(pos) != semi && !(more && ordinary_list && !pointer_array))
           return failure(pos, unsupported_member_declarator);
-        const auto [prior, fresh] = names.emplace(name, u32(members.size()));
-        if (!fresh) return failure(token, duplicate_member, ast::Loc{source_item, members[prior->second].name_token});
+        // N3096 §6.7.2.1/15. Inject the names in declaration order,
+        // leaving every physical field and its layout ordinal intact.
+        const auto empty = in.names.intern("");
+        const auto name = anonymous ? empty : name_at(token);
+        const auto bind = [&](ast::NameId id, u32 at) -> std::expected<void, TranslationUnitError> {
+          const auto [prior, fresh] = names.emplace(id, MemberBinding{u32(members.size()), at});
+          if (!fresh) return failure(at, duplicate_member, ast::Loc{source_item, prior->second.token});
+          return {};
+        };
+        if (anonymous) {
+          for (const auto& leaf : children[*inline_record].members)
+            if (auto added = bind(leaf.name, leaf.name_token); !added) return added;
+        } else if (auto added = bind(name, token); !added) return added;
         members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width},
                            token, after_comma ? std::nullopt : introduced_tag, inline_record});
         placements.push_back(field);
@@ -1117,6 +1175,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!more) break;
       }
     }
+    if (members.empty() && first_padding) return failure(*first_padding, unsupported_unnamed_bit_field);
     if (members.empty()) return failure(pos, unsupported_record_member);
     ++pos;
     if (has_alias && kind(pos) != identifier) return failure(pos, expected_typedef_name);
@@ -1126,12 +1185,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // Leave the field qualifiers, declarator and semicolon to the caller.
       name_token = pos;
       while (kind(name_token) == kw_const || kind(name_token) == kw_volatile) ++name_token;
-      if (kind(name_token) != identifier) return failure(name_token, unsupported_member_declarator);
+      if (!block && kind(pos) == semi) {
+        // Distinct anonymous siblings have no declarator spelling.
+        parent = ast::mix(*parent, u32(records.size()));
+        name_token = pos - 1;
+      } else if (kind(name_token) != identifier) return failure(name_token, unsupported_member_declarator);
     } else {
       if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
       ++pos;
     }
-    const auto entity = binding ? binding->entity : record_entity(name_at(name_token), false, is_union, parent);
+    const auto entity = binding ? binding->entity : record_entity(
+        kind(name_token) == r_brace ? in.names.intern("") : name_at(name_token), false, is_union, parent);
     const auto type = types.class_type(entity);
     bool repeated = false;
     if (const auto prior = completed.find(entity); tagged && prior != completed.end()) {
@@ -1140,10 +1204,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // §§6.2.7/1, 6.7.2.3/1,4). Compare canonical types even when
       // one member spells a tag directly and the other uses a synonym.
       const auto& first = records[prior->second.index];
-      const auto matches = [&](const RecordMember& a, const RecordMember& b) {
+      const auto same_field = [&](const RecordMember& a, const RecordMember& b) {
         return a.name == b.name && a.bit_width == b.bit_width && in.same_type(a.type, b.type);
       };
-      if (!std::ranges::equal(first.members, members, matches))
+      const auto matches = [&](const RecordMember& a, const RecordMember& b) {
+        if (!same_field(a, b)) return false;
+        if (!a.inline_record && !b.inline_record) return true;
+        // N3096 §§6.2.7/1, 6.7.2.3 example 1. Matching anonymous
+        // members may repeat. Only Clang also accepts named fields
+        // whose tagless types are otherwise distinct (#4074).
+        if (!a.inline_record || !b.inline_record) return false;
+        if (a.name != in.names.intern("") && compatibility != ast::Compatibility::clang) return false;
+        const auto& left = first.inline_records[*a.inline_record];
+        const auto& right = children[*b.inline_record];
+        return left.unnamed_bit_fields == right.unnamed_bit_fields &&
+               std::ranges::equal(left.members, right.members, same_field);
+      };
+      if (first.unnamed_bit_fields != padding || !std::ranges::equal(first.members, members, matches))
         return failure(name_token, is_union ? incompatible_union_definition : incompatible_struct_definition,
                        ast::Loc{source_item, first.name_token});
     }
@@ -1167,6 +1244,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Arrays and by-value records propagate qualifications. Pointers
     // stop the walk, including self-referential links.
     StructureCopyLimits limits;
+    limits.flexible = flexible;
     // N3096 §§6.5.2.2, 6.7.2.1, 6.9.1. A structure parameter
     // keeps its array subobject. Only an array parameter would decay.
     // Bound this subset to four integer fields or one fixed array of
@@ -1178,7 +1256,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto array = types.rec(field);
       return array.bound > 0 && array.bound <= 8 && in.canonical(array.inner) == integer;
     };
-    limits.integer_parameter_shape = native_layout && tagged && !is_union && !members.empty() && members.size() <= 4;
+    limits.integer_parameter_shape = native_layout && tagged && !is_union && !flexible && padding.empty() && members.size() <= 4;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
       if (member.bit_width || !parameter_field(field)) limits.integer_parameter_shape = false;
@@ -1202,9 +1280,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!binding) declaration = keyword;
     else if (binding->first == name_token) declaration = name_token;
     records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
-                       std::move(children)});
+                       std::move(children), std::move(padding)});
     completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union,
-                                              limits, std::move(names)});
+                                              limits, std::move(names), std::move(layout.offsets)});
     return {};
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
@@ -1290,26 +1368,109 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto* definition = visible_record(record);
     return definition ? &definition->copy_limits : nullptr;
   };
+  const auto member_in = [&](const FileScopeRecord& owner, const CompleteRecord& definition, ast::NameId name)
+      -> std::expected<StructMember, IntExpressionProblem> {
+    using enum IntExpressionProblem;
+    const auto index = definition.ordinals.find(name);
+    if (index == definition.ordinals.end()) return std::unexpected(unknown_assignment_member);
+    const auto& member = owner.members[index->second.ordinal];
+    if (member.name == name)
+      return StructMember{member, index->second.ordinal, member.name_token, enum_integer(in.canonical(member.type))};
+    const auto& child = owner.inline_records[*member.inline_record];
+    const auto& layout = completed.at(types.class_of(child.type));
+    const auto ordinal = layout.ordinals.at(name).ordinal;
+    const auto& leaf = child.members[ordinal];
+    return StructMember{leaf, ordinal, leaf.name_token, enum_integer(in.canonical(leaf.type)),
+                        StructMember::Enclosing{member, index->second.ordinal, layout.offsets[ordinal]}};
+  };
   const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool nested)
       -> std::expected<StructMember, IntExpressionProblem> {
     using enum IntExpressionProblem;
     const auto* visible = visible_record(record, nested);
     if (!visible) return std::unexpected(unsupported_member_assignment_base);
-    const auto& definition = *visible;
-    const auto index = definition.ordinals.find(name);
-    if (index == definition.ordinals.end()) return std::unexpected(unknown_assignment_member);
-    const auto& member = result.records[definition.index].members[index->second];
-    return StructMember{member, index->second, member.name_token, enum_integer(in.canonical(member.type))};
+    return member_in(result.records[visible->index], *visible, name);
   };
   // N3096 §§6.2.1, 6.5.3.4. The nominal type survives a forward
   // declaration but only a visible definition supplies its padded size.
-  const auto record_placement = [&](ast::QualType type) -> std::expected<ast::Placed, IntExpressionProblem> {
+  const auto record_placement = [&](ast::QualType type, bool alignment, bool array)
+      -> std::expected<ast::Placed, IntExpressionProblem> {
     const auto* definition = visible_record(type, true);
-    if (!definition) return std::unexpected(IntExpressionProblem::incomplete_sizeof_type);
-    if (definition->union_) return std::unexpected(IntExpressionProblem::unsupported_sizeof_operand);
+    if (!definition) return std::unexpected(alignment ? IntExpressionProblem::incomplete_alignof_type
+                                                      : IntExpressionProblem::incomplete_sizeof_type);
+    if (array && definition->copy_limits.flexible)
+      return std::unexpected(alignment ? IntExpressionProblem::unsupported_alignof_operand
+                                       : IntExpressionProblem::unsupported_sizeof_operand);
     return definition->placement;
   };
-  const LookupStructMember members{complete_struct, lookup_member, record_placement};
+  // N3096 §§6.2.3, 6.5.3.4. Layout operators share the tag namespace.
+  const auto layout_tag = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto tag = file_tags.find(name_at(token));
+    if (tag == file_tags.end() || tag->second.key != kind(token - 1)) return std::nullopt;
+    result.layout_references.emplace_back(token, tag->second.first);
+    return types.class_type(tag->second.entity);
+  };
+  const auto layout_type = [&](u32 name, std::optional<ast::QualType> alias) {
+    if (!alias) return layout_tag(name);
+    const auto it = typedefs.find(name_at(name));
+    if (it != typedefs.end() && it->second.type == *alias)
+      result.layout_references.emplace_back(name, it->second.at.offset);
+    return alias;
+  };
+  file_scope.lookup_tag = layout_tag;
+  // N3096 §§6.2.3, 6.7.2.1, 7.21. Use the same target layout
+  // as field accesses, including padding and union overlap.
+  const auto member_offset = [&](u32 type, std::optional<ast::QualType> alias, std::span<const OffsetStep> path)
+      -> std::expected<ast::u64, IntExpressionError> {
+    using enum IntExpressionProblem;
+    const auto name = alias ? type : type + 1;
+    alias = layout_type(name, alias);
+    const auto* definition = alias ? visible_record(in.canonical(*alias), true) : nullptr;
+    if (!definition) return std::unexpected(IntExpressionError{name, invalid_offset_type});
+    const auto* owner = &result.records[definition->index];
+    ast::u64 offset = 0;
+    // N3096 §7.21, DR 496. Every step is a contained subobject,
+    // so the sum is bounded by the checked layout of the root.
+    for (;;) {
+      const auto member = path.front().at;
+      path = path.subspan(1);
+      const auto field = member_in(*owner, *definition, name_at(member));
+      if (!field || field->field.bit_width)
+        return std::unexpected(IntExpressionError{member, invalid_offset_member});
+      result.layout_references.emplace_back(member, field->declaration_token);
+      const auto physical = field->enclosing ? field->enclosing->ordinal : field->ordinal;
+      offset += definition->offsets[physical];
+      if (field->enclosing) offset += field->enclosing->leaf_offset;
+      auto next = in.canonical(field->field.type);
+      while (!path.empty() && path.front().index != ast::ConstId::none) {
+        const auto step = path.front();
+        path = path.subspan(1);
+        const auto bad = std::unexpected(IntExpressionError{step.at, unsupported_offset_index});
+        if (!types.is_array(next)) return bad;
+        const auto& array = types.rec(next);
+        const auto index = in.values.get<ast::VInt>(step.index).bits;
+        if (index.hi || index.lo >= array.bound) return bad;
+        next = in.canonical(array.inner);
+        const auto element = types.innermost_array_element(next);
+        const auto* record = visible_record(element, true);
+        const auto stride = record ? types.fixed_placement(next, record->placement)
+                                   : types.fixed_scalar_placement(next);
+        if (!stride) return bad;
+        offset += index.lo * stride->size;
+      }
+      if (path.empty()) return offset;
+      const auto& slot = owner->members[physical];
+      if (slot.inline_record && !field->enclosing) {
+        owner = &owner->inline_records[*slot.inline_record];
+        definition = &completed.at(types.class_of(owner->type));
+      } else {
+        definition = visible_record(next, true);
+        if (!definition) return std::unexpected(IntExpressionError{path.front().at, invalid_offset_member});
+        owner = &result.records[definition->index];
+      }
+    }
+  };
+  const LookupStructMember members{complete_struct, lookup_member, record_placement, layout_type, member_offset};
+  file_scope.lookup_member = members;
   // Only these targets have a distinct ABI record. On Darwin the
   // character pointer must not admit unrelated pointer typedefs.
   const auto prototype_va_list =
@@ -1323,7 +1484,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto found = typedefs.find(name_at(token));
       if (found != typedefs.end() && found->second.va_list_alias) return found->second.type;
     }
-    return lookup_typedef(token);
+    // N3096 §§6.2.1, 6.7.8. The prototype reader has excluded names
+    // hidden by earlier parameters. Keep the written alias before adjustment.
+    const auto type = lookup_typedef(token);
+    if (type && ast::is_pointer(in, *type) && ast::is_function(in, ast::pointee_of(in, *type)))
+      result.callback_parameter_typedefs.push_back({token, typedefs.at(name_at(token)).at.offset});
+    return type;
   };
   const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
     const auto tag = file_tags.find(name_at(token));
@@ -1807,11 +1973,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto positional_record = [&](ast::QualType type, const CompleteRecord& definition) {
         const auto& fields = result.records[definition.index].members;
         return LocalStructBinding{type, definition.placement.size, definition.placement.align,
-                                  sema::positional_fields(std::span<const RecordMember>(fields), definition.union_)};
+                                  sema::positional_fields(std::span<const RecordMember>(fields), definition.union_),
+                                  definition.copy_limits.flexible};
       };
       const auto nested_record = [&](ast::QualType type) -> std::optional<LocalStructBinding> {
         const auto* definition = visible_record(type, true);
-        if (!definition || definition->copy_limits.volatile_member) return std::nullopt;
+        if (!definition || definition->copy_limits.flexible || definition->copy_limits.volatile_member) return std::nullopt;
         return positional_record(type, *definition);
       };
       const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias)
@@ -1840,10 +2007,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto scope = ast::mix(ast::mix(ast::seed("ycxx.c23.block_record"), owner), in.names.fp(name));
       u32 definitions = 0;
       std::optional<TranslationUnitError> record_error;
-      const auto define = [&](u32& cursor) -> std::optional<LocalStructBinding> {
+      const auto define = [&](u32& cursor, LookupTypedef visible) -> std::optional<LocalStructBinding> {
         const auto keyword = cursor;
         if (const auto parsed = record_definition(cursor, keyword, result.records, ast::mix(scope, definitions++),
-                                                  bind_function_type, true); !parsed) {
+                                                  bind_function_type, visible); !parsed) {
           record_error = parsed.error();
           return std::nullopt;
         }
@@ -1949,7 +2116,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto record_initializer = [&](ast::QualType type, u32& next)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     const auto found = completed.find(types.class_of(type));
-    if (found == completed.end() || found->second.union_ || kind(next) != l_brace)
+    if (found == completed.end() || found->second.union_ || found->second.copy_limits.flexible || kind(next) != l_brace)
       return failure(next, unsupported_object_initializer);
     const auto& record = found->second;
     const auto& members = result.records[record.index].members;
@@ -2000,7 +2167,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(++next) != identifier) return failure(next, expected_initializer_member);
       const auto selected = owner.ordinals.find(name_at(next));
       if (selected == owner.ordinals.end()) return failure(next, unknown_initializer_member);
-      index = selected->second;
+      index = selected->second.ordinal;
       ++next;
       return {};
     };
@@ -2316,7 +2483,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (kind(pos) == kw_static_assert) {
       auto scope = file_scope;
-      scope.lookup_member = members;
       scope.lookup_enumerator = LookupIntEnumerator{assertion_enumerator};
       const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
                                                       scope);
@@ -2408,7 +2574,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ++pos;
       }
       if (is_typedef) {
-        const bool bare = kind(pos) == identifier && specifiers.qualifiers() == ast::Cv::none;
+        // N3096 §§6.7.3, 6.7.8. Keep const on the named structure
+        // itself, below any pointer derived later from the synonym.
+        const bool bare = kind(pos) == identifier &&
+            (specifiers.qualifiers() == ast::Cv::none ||
+             (kind(keyword) == kw_struct && specifiers.qualifiers() == ast::Cv::const_));
         if (!bare && (kind(keyword) == kw_union || kind(pos) != star))
           return failure(pos, unsupported_typedef_declarator);
         const auto& tag = bind_tag(token);
@@ -2892,7 +3062,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case function_member_type: return "C record member cannot have function type";
       case incomplete_record_member: return "C record member has incomplete type";
       case record_nesting_too_deep: return "C structure nesting by value exceeds 64 levels";
-      case unsupported_unnamed_bit_field: return "unnamed C bit-fields are not supported";
+      case unsupported_unnamed_bit_field: return "C structure with only unnamed bit-fields is not supported";
+      case invalid_padding_width: return "unnamed C bit-field width exceeds its declared type width";
       case unsupported_union_bit_field: return "C union bit-fields are not supported";
       case unsupported_bit_field_target: return "C bit-field layout is unavailable on this target";
       case unsupported_bit_field_type:
@@ -2900,7 +3071,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_bit_field_width: return "C bit-field width currently requires one ordinary integer literal";
       case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
       case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
-      case unsupported_flexible_member: return "flexible C array members are not yet supported";
+      case unsupported_flexible_member: return "expected a final flexible array after a named C structure member";
+      case flexible_record_element: return "C structure member cannot contain a flexible array through a record";
       case unsupported_member_array_rank: return "unsupported C member array rank for this element type";
       case expected_member_array_close: return "expected ']' after C array member bound";
       case unsupported_member_declarator: return "expected one named C record member followed by ';'";
@@ -3189,6 +3361,20 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
     switch (*problem) {
       using enum IntExpressionProblem;
+      case unsupported_compound_literal_context:
+        return "C compound literal currently needs an evaluated operand in the outer function block";
+      case unsupported_compound_literal_type:
+        return "C compound literal currently requires unqualified int";
+      case incomplete_compound_literal_type:
+        return "C compound literal requires a complete object type or an array of unknown size";
+      case unsupported_compound_literal_storage:
+        return "C compound literal storage-class specifiers are not supported yet";
+      case unsupported_compound_literal_initializer:
+        return "unsupported C int compound literal initializer";
+      case excess_compound_literal_initializer:
+        return "excess initializer in C scalar compound literal";
+      case expected_compound_literal_close_brace:
+        return "expected '}' after C compound literal initializer";
       case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
       case unsupported_comparison_member_base: return "C member comparison requires a visible complete struct";
       case unsupported_comparison_member_type:
@@ -3212,6 +3398,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_volatile_structure_initializer: return "volatile C structure copy initialization is not supported";
       case incompatible_structure_source: return "C structure assignment requires compatible structure types";
       case unsupported_volatile_structure_copy: return "volatile C structure assignment is not supported";
+      case unsupported_flexible_structure_copy: return "copying a C structure with a flexible array is not supported";
       case incomplete_subscript_element: return "C subscript requires a complete object element type";
       case unsupported_scalar_member_base: return "C scalar member read requires a visible complete struct";
       case unsupported_context_member_type: return "C argument requires a supported nonvolatile pointer field";
@@ -3296,6 +3483,16 @@ std::string describe(const TranslationUnitFailure& failure) {
       return "C record pointer first assignment requires a compatible pointer call";
     if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
       return "C pointer assignment requires a compatible pointer or null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_offset_type) return "C offsetof requires a complete record type";
+    if (*problem == IntExpressionProblem::unsupported_offset_index)
+      return "C offsetof currently requires an in-bounds constant index into a fixed array";
+    if (*problem == IntExpressionProblem::invalid_offset_member) return "expected an addressable C record member";
+    if (*problem == IntExpressionProblem::expected_direct_offset) return "expected a member designator in C offsetof";
+    if (*problem == IntExpressionProblem::expected_alignof_open_paren) return "expected '(' after C alignof";
+    if (*problem == IntExpressionProblem::expected_alignof_close_paren) return "expected ')' after the C alignof type name";
+    if (*problem == IntExpressionProblem::invalid_alignof_type) return "invalid C alignof type name";
+    if (*problem == IntExpressionProblem::incomplete_alignof_type) return "C alignof requires a complete type";
+    if (*problem == IntExpressionProblem::unsupported_alignof_operand) return "expected a supported C alignof type name";
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
     if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)

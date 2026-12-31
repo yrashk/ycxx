@@ -1,0 +1,11 @@
+int read_end(const struct Sample *p);
+int read_level(const struct Sample *p);
+int read_code(const struct Sample *p);
+void set_end(struct Sample *p, int value);
+void set_level(struct Sample *p, int value);
+void set_code(struct Sample *p, int value);
+int end_offset(void);
+int level_offset(void);
+int code_offset(void);
+int alias_offset(void);
+unsigned long sample_size(void);

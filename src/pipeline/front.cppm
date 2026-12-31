@@ -137,6 +137,8 @@ struct SemaResult {
   std::vector<PrototypeAttributeSite> prototype_attributes;
   std::vector<SourceDeclarationReference> function_member_typedefs;
   std::vector<SourceDeclarationReference> record_parameter_typedefs;
+  std::vector<SourceDeclarationReference> callback_parameter_typedefs;
+  std::vector<SourceDeclarationReference> callback_parameters;
   std::vector<SourceDeclarationReference> parameter_struct_tags;
   std::vector<SourceDeclarationReference> result_struct_tags;
   std::vector<SourceDeclarationReference> local_record_typedefs;
@@ -154,6 +156,7 @@ struct SemaResult {
   std::vector<std::pair<std::uint32_t, std::uint32_t>> body_enumerators;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> member_record_types;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> enum_tag_uses;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> layout_references;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> local_struct_tags;
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
   std::vector<PolicySite> policy_aliases;
@@ -4325,6 +4328,7 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   };
   for (const auto& reference : sema.function_member_typedefs) place_typedef(reference, "function member");
   for (const auto& reference : sema.record_parameter_typedefs) place_typedef(reference, "prototype record");
+  for (const auto& reference : sema.callback_parameter_typedefs) place_typedef(reference, "prototype callback");
   for (const auto& reference : sema.local_record_typedefs) place_typedef(reference, "local record");
   for (const auto& reference : sema.enum_result_typedefs) place_typedef(reference, "prototype result enum");
   for (const auto& reference : sema.record_result_typedefs) place_typedef(reference, "prototype result record");
@@ -4415,12 +4419,16 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   for (const auto& site : sema.member_bound_enumerators)
     place_reference(site, "C member bound enumerator");
   const bool bounds_full = full;
+  for (const auto& site : sema.callback_parameters)
+    place_reference(site, "C callback parameter");
   // Body uses normalize to integer literals. Their distinct source
   // declarations still matter for navigation after value-only edits.
   for (const auto& site : sema.body_enumerators)
     place_reference(site, "C body enumerator");
   for (const auto& site : sema.member_record_types)
     place_reference(site, "C member record type");
+  for (const auto& site : sema.layout_references)
+    place_reference(site, "C layout reference");
   for (const auto& site : sema.enum_tag_uses)
     place_reference(site, "C enum tag");
   for (const auto& site : sema.local_struct_tags)

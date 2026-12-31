@@ -68,6 +68,7 @@ enum class IntExpressionProblem {
   unsupported_structure_return_operand,
   unsupported_volatile_structure_initializer,
   unsupported_volatile_structure_copy,
+  unsupported_flexible_structure_copy,
   unsupported_scalar_member_base,
   unsupported_scalar_member_type,
   unsupported_indirect_store_member,
@@ -96,6 +97,13 @@ enum class IntExpressionProblem {
   unsupported_character_code_unit,
   unsupported_character_spelling,
   nested_too_deeply,
+  unsupported_compound_literal_context,
+  unsupported_compound_literal_type,
+  incomplete_compound_literal_type,
+  unsupported_compound_literal_storage,
+  unsupported_compound_literal_initializer,
+  excess_compound_literal_initializer,
+  expected_compound_literal_close_brace,
   expected_generic_open_paren,
   expected_generic_comma,
   unsupported_generic_controller,
@@ -108,8 +116,17 @@ enum class IntExpressionProblem {
   expected_generic_close_paren,
   unsupported_body_int_cast_type,
   unsupported_sizeof_operand,
+  expected_alignof_open_paren,
+  expected_alignof_close_paren,
+  invalid_alignof_type,
+  incomplete_alignof_type,
+  unsupported_alignof_operand,
   invalid_sizeof_type,
   incomplete_sizeof_type,
+  invalid_offset_type,
+  invalid_offset_member,
+  unsupported_offset_index,
+  expected_direct_offset,
   invalid_pointer_equality_operand,
   invalid_pointer_order,
   invalid_boolean_pointer_compound,
@@ -207,23 +224,38 @@ using NoteFunctionUse = std::function_ref<void(ast::NameId, ast::u32, ast::Linka
 using ReportWarning = std::function_ref<void(ast::u32, lex::Warning, std::string_view)>;
 
 struct StructMember {
+  struct Enclosing {
+    sema::FieldRec field;
+    ast::u32 ordinal;
+    ast::u64 leaf_offset;
+  };
   sema::FieldRec field;
   ast::u32 ordinal, declaration_token;
   std::optional<ast::QualType> enum_integer = std::nullopt;
+  std::optional<Enclosing> enclosing{};
 };
 struct StructureCopyLimits {
   std::optional<ast::u32> const_member;
   std::optional<ast::u32> volatile_member;
   bool integer_parameter_shape = false;
+  bool flexible = false;  // Includes containment through union arms, never through pointers.
 };
 // Supported scalar widths for typed structure calls and callbacks.
 bool admitted_callback_integer(const ast::Interners& in, ast::QualType type);
 bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& function, ast::QualType type,
                                const StructureCopyLimits* record);
+// Keep evaluated indices out of the runtime tree.
+struct OffsetStep {
+  ast::u32 at;
+  ast::ConstId index = ast::ConstId::none;
+};
 struct LookupStructMember {
   std::function_ref<const StructureCopyLimits*(ast::QualType)> complete;
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
-  std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType)> placement;
+  std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType, bool, bool)> placement;
+  std::function_ref<std::optional<ast::QualType>(ast::u32, std::optional<ast::QualType>)> layout_type;
+  std::function_ref<std::expected<ast::u64, IntExpressionError>(
+      ast::u32, std::optional<ast::QualType>, std::span<const OffsetStep>)> offset;
 };
 
 // A visible int enumerator is a value, with a separate source binding.
@@ -273,6 +305,9 @@ struct IntCallContext {
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;
   std::optional<LookupEnumCall> enum_call = std::nullopt;
+  // Root-block expressions draft private int slots after locals. Publish
+  // them only after a complete statement succeeds, never during lookup.
+  ast::u32* pending_literals = nullptr;
 };
 
 // A direct pointer to a nominal record may be passed without access to

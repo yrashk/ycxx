@@ -278,6 +278,21 @@ std::optional<u32> evaluated_comma(ast::Interners& in, const ast::Target& target
   return first;
 }
 
+std::optional<u32> compound_literal_brace(const pp::Region& region, u32 begin, u32 end) {
+  if (end - begin < 3 || region.tokens[begin].kind != Tk::l_paren) return std::nullopt;
+  const auto first = region.tokens[begin + 1].kind;
+  if (!lex::is_keyword(first) && first != Tk::identifier) return std::nullopt;
+  for (u32 pos = begin + 2; pos < end; ++pos) {
+    const auto kind = region.tokens[pos].kind;
+    if (kind == Tk::r_paren)
+      return pos + 1 < end && region.tokens[pos + 1].kind == Tk::l_brace ? std::optional{pos + 1} : std::nullopt;
+    if (!lex::is_keyword(kind) && kind != Tk::identifier && kind != Tk::star &&
+        kind != Tk::l_square && kind != Tk::r_square && kind != Tk::int_lit)
+      break;
+  }
+  return std::nullopt;
+}
+
 class Parser {
 public:
   Parser(ast::Interners& in, ast::Builder& builder, const ast::Target& target, const pp::Region& region,
@@ -329,6 +344,7 @@ public:
       const auto type = in_.canonical(*calls_->destination);
       const auto* limits = calls_->lookup_member ? calls_->lookup_member->complete(type) : nullptr;
       if (!limits) return failure(incompatible_structure_initializer);
+      if (limits->flexible) return failure(unsupported_flexible_structure_copy);
       if (sema::Types::is_volatile(type) || limits->volatile_member)
         return Expression(std::unexpect, pos_, unsupported_volatile_structure_initializer, std::nullopt,
                           std::nullopt, limits->volatile_member);
@@ -1085,6 +1101,15 @@ private:
             case E::unsupported_link_value_type:
             case E::unsupported_context_member_type:
             case E::context_discards_qualifiers:
+            case E::invalid_offset_type:
+            case E::invalid_offset_member:
+            case E::unsupported_offset_index:
+            case E::expected_direct_offset:
+            case E::expected_alignof_open_paren:
+            case E::expected_alignof_close_paren:
+            case E::invalid_alignof_type:
+            case E::incomplete_alignof_type:
+            case E::unsupported_alignof_operand:
             case E::incomplete_sizeof_type:
             case E::unsupported_sizeof_operand:
             case E::incomplete_subscript_element:
@@ -1102,6 +1127,13 @@ private:
             case E::incompatible_callback_pointer_types:
             case E::invalid_boolean_pointer_compound:
             case E::invalid_update_target:
+            case E::unsupported_compound_literal_context:
+            case E::unsupported_compound_literal_type:
+            case E::incomplete_compound_literal_type:
+            case E::unsupported_compound_literal_storage:
+            case E::unsupported_compound_literal_initializer:
+            case E::excess_compound_literal_initializer:
+            case E::expected_compound_literal_close_brace:
             case E::expected_generic_open_paren:
             case E::expected_generic_comma:
             case E::unsupported_generic_controller:
@@ -1366,8 +1398,107 @@ private:
     return Expression(std::in_place, node, type);
   }
 
+  // N3096 §§6.6, 7.21. A direct designator names a subobject,
+  // without evaluating an address expression or calling a function.
+  Expression member_offset(u32& depth) {
+    using enum IntExpressionProblem;
+    const auto begin = pos_;
+    pos_ += 2;
+    const auto type = pos_;
+    const bool tagged = kind() == Tk::kw_struct || kind() == Tk::kw_union;
+    if (tagged) ++pos_;
+    if (kind() != Tk::identifier || !calls_ || !calls_->lookup_member) return failure(invalid_offset_type);
+    std::optional<ast::QualType> alias;
+    if (!tagged) {
+      if (calls_->lookup_typedef) alias = (*calls_->lookup_typedef)(pos_);
+      if (!alias) return failure(invalid_offset_type);
+    }
+    ++pos_;
+    if (kind() != Tk::comma) return failure(expected_direct_offset);
+    ++pos_;
+    if (kind() != Tk::identifier) return failure(expected_direct_offset);
+    std::vector<OffsetStep> path;
+    for (;;) {
+      path.push_back({pos_++});
+      while (kind() == Tk::l_square) {
+        const auto at = pos_ + 1;
+        const auto index = layout_subscript(depth, unsupported_offset_index);
+        if (!index) return std::unexpected(index.error());
+        path.push_back({at, *index});
+      }
+      if (kind() != Tk::period) break;
+      ++pos_;
+      if (kind() != Tk::identifier) return failure(expected_direct_offset);
+    }
+    if (kind() != Tk::r_paren) return failure(expected_direct_offset);
+    const auto offset = calls_->lookup_member->offset(type, alias, path);
+    if (!offset) return std::unexpected(offset.error());
+    ++pos_;
+    return integer_literal(target_.size_type, *offset, pos_ - begin);
+  }
+
+  // N3096 §§6.2.4, 6.5.2.5, 6.7.10. A compound literal is a
+  // postfix expression, not a cast. Keep the initialization on this
+  // evaluation path even when the object lives in the outer block.
+  Expression compound_literal(u32& depth, u32 brace) {
+    using enum IntExpressionProblem;
+    const auto begin = pos_;
+    if (!pending_literals_ || constant_ || unevaluated_) return failure(unsupported_compound_literal_context);
+    const auto type_at = begin + 1;
+    switch (region_.tokens[type_at].kind) {
+      case Tk::kw_void:
+        if (brace == type_at + 2) return failure_at(type_at, incomplete_compound_literal_type);
+        return failure_at(type_at + 1, unsupported_compound_literal_type);
+      case Tk::kw_auto: case Tk::kw_constexpr: case Tk::kw_extern: case Tk::kw_register:
+      case Tk::kw_static: case Tk::kw_thread_local: case Tk::kw_typedef:
+        return failure_at(type_at, unsupported_compound_literal_storage);
+      case Tk::kw_int: break;
+      default: return failure_at(type_at, unsupported_compound_literal_type);
+    }
+    if (brace != type_at + 2) return failure_at(type_at + 1, unsupported_compound_literal_type);
+
+    const auto type = ast::builtin(in_, ast::Builtin::int_);
+    const auto init = pos_ = brace + 1;
+    ast::NodeId value;
+    if (kind() == Tk::r_brace) {
+      value = integer_literal(ast::Builtin::int_, 0, 1).node;
+    } else {
+      if (kind() == Tk::eof) return failure(expected_compound_literal_close_brace);
+      if (kind() == Tk::comma || kind() == Tk::period || kind() == Tk::l_square || kind() == Tk::l_brace)
+        return failure(unsupported_compound_literal_initializer);
+      const auto outer = std::exchange(allow_enumerator_, true);
+      const auto operand = assignment(depth);
+      allow_enumerator_ = outer;
+      if (!operand) return operand;
+      if (!admitted_integer_object(in_, operand->type))
+        return failure_at(init, unsupported_compound_literal_initializer);
+      value = integer_store_value(in_, builder_, *operand, type);
+      if (kind() == Tk::comma) {
+        ++pos_;
+        if (kind() != Tk::r_brace && kind() != Tk::eof) return failure(excess_compound_literal_initializer);
+      }
+      if (kind() != Tk::r_brace) return failure(expected_compound_literal_close_brace);
+    }
+    ++pos_;
+    depth += 2;
+    if (depth > max_depth) return failure_at(begin, nested_too_deeply);
+    ++effects_;
+    const auto slot = u32(calls_->locals.size()) + (*pending_literals_)++;
+    const auto place = int_local_designator(builder_, type, slot);
+    const ast::ExprInfo result{type, ast::ValueCategory::prvalue, 0};
+    const auto store = builder_.add(ast::ScalarAssign{result, {place.node, 0}, {value, init - begin},
+                                                      ast::AssignOp::assign, type}, pos_ - begin);
+    const ast::ExprInfo object{type, ast::ValueCategory::lvalue, 0};
+    const auto node = builder_.add(ast::OrderedBinary{object, ast::OrderedOp::comma,
+                                                      {store, 0}, {place.node, 0}}, pos_ - begin);
+    return IntExpression{node, type, ast::ValueCategory::lvalue};
+  }
+
   Expression primary(u32& depth, PrimaryUse use = PrimaryUse::ordinary) {
     using enum IntExpressionProblem;
+    if (kind() == Tk::identifier && pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren &&
+        region_.name(region_.tokens[pos_]) == lex::builtin_offsetof_name)
+      return member_offset(depth);
     if (const auto name = call_designator(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
       return call(depth, *name);
     switch (kind()) {
@@ -1411,6 +1542,12 @@ private:
             // or a null test can read the pointer without a layout.
             // Arrow access separately requires a completed definition.
             if (record_pointer(in_, type)) {
+              // N3096 §§6.5.2.4, 6.5.3.4. Check the slot without
+              // reading its value. The postfix operator checks modifiability.
+              if (unevaluated_ && measured_update_ == pos_) {
+                ++pos_;
+                return int_local_designator(builder_, type, *slot);
+              }
               // A simple reassignment may advance an initialized local.
               const bool target = !(local.flags & sema::local_flag::parameter) && discarded_root_ == pos_ &&
                                   pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
@@ -1510,7 +1647,7 @@ private:
           const auto object = (*calls_->lookup_object)(name);
           if (!object) return failure(unresolved_identifier);
           // N3096 §6.3.2.1/3. File and block arrays use the same decay.
-          // sizeof_value still checks the source-point bound before decay.
+          // measure_value still checks the source-point bound before decay.
           if (ast::is_array(in_, object->info.type))
             return array_identifier(builder_.add(*object, 1), object->info.type);
           // A file-scope record can supply the same dot designator as a
@@ -1549,6 +1686,8 @@ private:
         return value;
       }
       case Tk::l_paren: {
+        if (const auto brace = compound_literal_brace(region_, pos_, end_))
+          return compound_literal(depth, *brace);
         const u32 begin = pos_++;
         auto inner = comma_expression(depth, accepts_void(begin) ? VoidEnd::group : VoidEnd::comma);
         if (!inner) return inner;
@@ -1562,7 +1701,14 @@ private:
         // Parentheses preserve the operand's value category (N3096 §6.5.1/6, N3220 §6.5.2/6).
         return grouped(*inner, begin, 1, ast::GroupingForm::parenthesized);
       }
-      case Tk::kw__Generic: return generic_selection(depth);
+      case Tk::kw__Generic: {
+        // The controller and unselected associations leave no runtime
+        // expression. Do not allocate storage while checking those drafts.
+        const auto outer = std::exchange(pending_literals_, nullptr);
+        auto result = generic_selection(depth);
+        pending_literals_ = outer;
+        return result;
+      }
       case Tk::char_lit: return character_constant();
       case Tk::string_lit: {
         if (constant_ && !unevaluated_) return failure(unsupported_literal_type);
@@ -1594,8 +1740,7 @@ private:
         return IntExpression{node, type, ast::ValueCategory::prvalue, std::nullopt, pos_++};
       }
       case Tk::float_lit: return failure(unsupported_literal_type);
-      case Tk::star:
-      case Tk::kw_alignof: return failure(unsupported_unary_operator);
+      case Tk::star: return failure(unsupported_unary_operator);
       case Tk::eof:
       case Tk::colon:
       case Tk::r_paren: return failure(expected_expression);
@@ -1681,10 +1826,14 @@ private:
   Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
     using enum IntExpressionProblem;
     const auto type = object.type;
+    const bool record_step = unevaluated && !prefix && measured_update_ == begin &&
+        object.category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none &&
+        record_pointer(in_, type) && calls_ && calls_->lookup_member &&
+        calls_->lookup_member->complete(ast::pointee_of(in_, type));
     // Grouping and sizeof can preserve a field designator. Apply
     // the same member limit even when the operator is outside it.
     if ((object.member_declaration && !admitted_integer_value(in_, type) && !integer_pointer_field(type)) ||
-        !modifiable_scalar(in_, object) ||
+        (!record_step && !modifiable_scalar(in_, object)) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
     if (!unevaluated) ++effects_;
@@ -1739,7 +1888,7 @@ private:
     const bool nested = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>();
     const auto base = nested ? pos_ : begin;
     const auto bad_base = member_base_problem(use);
-    const bool arrow = kind() == Tk::arrow;
+    bool arrow = kind() == Tk::arrow;
     if (!calls_ || !calls_->lookup_member) return failure_at(base, bad_base);
     if (arrow) {
       if (!record_pointer(in_, receiver.type)) return failure_at(base, bad_base);
@@ -1756,7 +1905,7 @@ private:
     if (use == FieldUse::store && kind() != Tk::period &&
         (!sema::assignment_operator(kind()) || (nested && !arrow && kind() != Tk::equal)))
       return failure(expected_member_assignment_operator);
-    const auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
+    auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
     const auto member = calls_->lookup_member->find(record, name, nested && !arrow);
     if (!member) {
@@ -1767,7 +1916,20 @@ private:
       return Expression(std::unexpect, member_at, problem, std::nullopt, std::nullopt, member->declaration_token);
     };
     sema::Types types(in_, target_);
+    // As in Sema::anonymous_member_object, only the first hop can
+    // dereference a pointer. Keep the written name on the leaf alone.
+    if (const auto& hop = member->enclosing) {
+      if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
+      record = in_.canonical(sema::field_access_type(types, hop->field, record));
+      const ast::ExprInfo info{record, ast::ValueCategory::lvalue, 0};
+      const auto node = sema::field_access_node(info, hop->field, hop->ordinal, arrow, false,
+                                                {arrow ? pointer_value(receiver).node : receiver.node, 0});
+      receiver = IntExpression{builder_.add(node, member_at - 1 - begin), record, info.category};
+      arrow = false;
+    }
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
+    if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
+      return reject(unsupported_indexed_member);
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
     // for both reads and stores. The consuming operation promotes a
     // read, and simple assignment converts to the destination type.
@@ -1799,7 +1961,7 @@ private:
     } else if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
-      if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none)
+      if (!array || member->field.bit_width)
         return reject(unsupported_indexed_member);
       const auto element = types.innermost_array_element(type);
       if (types.is_class(element) && types.is_array(types.rec(type).inner))
@@ -2167,6 +2329,9 @@ private:
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
     }
+    if (left && unevaluated_ && measured_update_ && begin <= *measured_update_ &&
+        kind() == Tk::arrow && record_pointer(in_, left->type))
+      return field_suffix(left, begin, depth, FieldUse::scalar);
     return left;
   }
 
@@ -2177,42 +2342,48 @@ private:
 
   // N3096 §§6.3.2.1, 6.5.3.4, N3220 §§6.3.2.1, 6.5.4.4. All admitted
   // operands have fixed size. Only the size_t constant reaches the body.
-  Expression sizeof_value(ast::QualType type, u32 begin, u32 operand_at,
+  Expression measure_value(ast::QualType type, u32 begin, u32 operand_at,
                           std::span<const SizeBound> bounds = {},
                           std::optional<ast::QualType> grouped_pointer = {}) {
     using enum IntExpressionProblem;
+    // N3096 §6.5.3.4. Both operators use target placement and
+    // produce size_t constants. A fixed array retains element alignment.
+    const bool alignment = region_.tokens[begin].kind == Tk::kw_alignof;
+    const auto incomplete = alignment ? incomplete_alignof_type : incomplete_sizeof_type;
+    const auto unsupported = alignment ? unsupported_alignof_operand : unsupported_sizeof_operand;
     sema::Types types(in_, target_);
-    if (ast::is_void(in_, type)) return failure_at(operand_at, incomplete_sizeof_type);
+    if (ast::is_void(in_, type)) return failure_at(operand_at, incomplete);
     if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
-      return failure_at(operand_at, incomplete_sizeof_type);
+      return failure_at(operand_at, incomplete);
     // N3096 §§6.5.3.4, 6.7.8. Consult the same completed layout
     // used for member lookup, without evaluating a record operand.
     const auto element = types.innermost_array_element(type);
     std::optional<ast::Placed> layout;
     if (types.is_class(element) && calls_ && calls_->lookup_member &&
-        !grouped_pointer && sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_)) {
-      const auto record = calls_->lookup_member->placement(ast::without_cv(element));
+        !grouped_pointer && (alignment || sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_))) {
+      const auto record = calls_->lookup_member->placement(ast::without_cv(element), alignment,
+                                                            !bounds.empty() || types.is_array(type));
       if (!record) return failure_at(operand_at, record.error());
       layout = types.fixed_placement(type, *record);
     } else {
       layout = types.fixed_scalar_placement(type);
     }
-    if (!layout) return failure_at(operand_at, unsupported_sizeof_operand);
+    if (!layout) return failure_at(operand_at, unsupported);
     // N3096 §§6.7.6.2, 6.7.7. Apply abstract declarator suffixes
     // inside out, starting with the entire element (possibly a typedef).
     const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
     for (const auto& bound : std::views::reverse(bounds)) {
       const auto count = fixed_array_count(in_, target_, mode, bound.value, layout->size);
-      if (!count) return failure_at(bound.at, unsupported_sizeof_operand);
+      if (!count) return failure_at(bound.at, unsupported);
       layout = ast::array_placed(*layout, *count, ast::ptrdiff_max_bytes(target_));
-      if (layout->overflow) return failure_at(bound.at, unsupported_sizeof_operand);
+      if (layout->overflow) return failure_at(bound.at, unsupported);
       if (grouped_pointer) type = types.array(type, *count);
     }
     if (grouped_pointer) {
       layout = types.fixed_scalar_placement(bind_row_pointer(in_, *grouped_pointer, type));
-      if (!layout) return failure_at(operand_at, unsupported_sizeof_operand);
+      if (!layout) return failure_at(operand_at, unsupported);
     }
-    return integer_literal(target_.size_type, layout->size, pos_ - begin);
+    return integer_literal(target_.size_type, alignment ? layout->align : layout->size, pos_ - begin);
   }
 
   // N3096 §§6.7.7–8. A type-name in sizeof, _Generic or a cast observes the
@@ -2225,29 +2396,41 @@ private:
   // Use the enclosing parser's frame and stack guards even when the
   // bound contains another sizeof. A fixed bound must itself be constant
   // even inside an unevaluated operand. Only its own effects count.
-  Expression sizeof_bound(u32& depth) {
+  std::expected<ast::ConstId, IntExpressionError> layout_subscript(u32& depth, IntExpressionProblem unsupported) {
+    const auto at = ++pos_;
+    if (kind() == Tk::r_square) return std::unexpected(IntExpressionError{at, unsupported});
+    u32 child_depth = 0;
     const auto constant = std::exchange(constant_, true);
     const auto unevaluated = std::exchange(unevaluated_, false);
     const auto comma = std::exchange(has_constant_comma_, false);
     const auto effects = std::exchange(effects_, 0);
-    auto bound = expression(depth);
+    auto bound = expression(child_depth);
     effects_ = effects;
     has_constant_comma_ = comma;
     unevaluated_ = unevaluated;
     constant_ = constant;
-    return bound;
+    if (!bound) return std::unexpected(bound.error());
+    if (kind() != Tk::r_square) return std::unexpected(IntExpressionError{pos_, unsupported});
+    ++pos_;
+    const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
+    const auto value = checked_integer_operand(in_, target_, mode, builder_, *bound, {{}, at});
+    if (!value) return std::unexpected(IntExpressionError{value.error().where.offset, unsupported});
+    depth = std::max(depth, child_depth);
+    return *value;
   }
 
   // N3096 §§6.5.3.4, 6.5.4, 6.7.2.3. A cast and sizeof
   // resolve the same visible tag, independently of ordinary names.
   std::optional<ast::QualType> type_name_base(BuiltinSpecifiers& specs, u32& cursor,
-                                              std::optional<ast::QualType> base) {
+                                              std::optional<ast::QualType> base, bool alignment = false) {
     const auto token = [&] { return cursor < end_ ? region_.tokens[cursor].kind : Tk::eof; };
-    if (!base && token() == Tk::kw_struct) {
+    if (!base && (token() == Tk::kw_struct || (alignment && token() == Tk::kw_union))) {
       ++cursor;
-      if (!calls_ || !calls_->lookup_tag || token() != Tk::identifier) return std::nullopt;
-      const auto tag = (*calls_->lookup_tag)(cursor++);
+      if (!calls_ || token() != Tk::identifier) return std::nullopt;
+      const auto tag = alignment && calls_->lookup_member ? calls_->lookup_member->layout_type(cursor, std::nullopt)
+                     : calls_->lookup_tag ? (*calls_->lookup_tag)(cursor) : std::nullopt;
       if (!tag) return std::nullopt;
+      ++cursor;
       while (token() == Tk::kw_const || token() == Tk::kw_volatile) {
         specs.add(token(), cursor);
         ++cursor;
@@ -2257,18 +2440,39 @@ private:
     return base;
   }
 
-  Expression sizeof_type(u32& depth, BuiltinSpecifiers& specs) {
+  Expression measure_type(u32& depth, BuiltinSpecifiers& specs) {
     using enum IntExpressionProblem;
+    const bool alignment = kind() == Tk::kw_alignof;
+    const auto unsupported = alignment ? unsupported_alignof_operand : unsupported_sizeof_operand;
+    const auto invalid = alignment ? invalid_alignof_type : invalid_sizeof_type;
     const u32 begin = pos_;
+    if (alignment) {
+      ++pos_;
+      if (kind() != Tk::l_paren) return failure(expected_alignof_open_paren);
+      ++pos_;
+      if (kind() == Tk::r_paren || kind() == Tk::eof) return failure(invalid);
+    }
     const u32 type_at = begin + 2;
     // A struct tag still needs lookup. Other initial specifiers
     // were consumed by the type-name lookahead.
-    pos_ = type_at + (region_.tokens[type_at].kind != Tk::kw_struct);
+    if (!alignment) pos_ = type_at + (region_.tokens[type_at].kind != Tk::kw_struct);
     type_specifiers(specs, pos_);
+    const bool tag = kind() == Tk::kw_struct || kind() == Tk::kw_union;
+    if (alignment && pos_ == type_at && !tag) return failure(unsupported);
+    const auto site = alignment && tag ? pos_ + 1 : type_at;
     const auto type = specs.resolve(in_);
-    if (!type) return failure_at(type.error().token, invalid_sizeof_type);
-    const auto resolved = type_name_base(specs, pos_, *type);
-    if (!resolved) return failure(invalid_sizeof_type);
+    if (!type) return failure_at(type.error().token, invalid);
+    // Keep the written alias after the type name folds to a literal.
+    // Ordinary lookup above has already checked for hidden names.
+    if (specs.written_alias() && calls_ && calls_->lookup_member) {
+      for (auto at = type_at; at < pos_; ++at) {
+        if (region_.tokens[at].kind != Tk::identifier) continue;
+        calls_->lookup_member->layout_type(at, specs.written_alias());
+        break;
+      }
+    }
+    const auto resolved = type_name_base(specs, pos_, *type, alignment);
+    if (!resolved) return failure(invalid);
     auto operand = in_.canonical(*resolved);
     const auto tokens = std::span(region_.tokens).first(end_);
     std::optional<ast::QualType> grouped_pointer;
@@ -2277,50 +2481,42 @@ private:
       // row before measuring its pointer. In *[N] measure N pointers.
       const sema::Types types(in_, target_);
       if (!admitted_integer_object(in_, types.innermost_array_element(operand)))
-        return failure(unsupported_sizeof_operand);
+        return failure(unsupported);
       ++pos_;
       grouped_pointer = operand;
       if (kind() != Tk::star || !pointer_declarator(in_, *grouped_pointer, tokens, pos_, RowPointers::bind) ||
-          kind() != Tk::r_paren) return failure(unsupported_sizeof_operand);
+          kind() != Tk::r_paren) return failure(unsupported);
       ++pos_;
     } else if (!pointer_declarator(in_, operand, tokens, pos_, RowPointers::bind)) {
-      return failure(unsupported_sizeof_operand);
+      return failure(unsupported);
     }
     std::vector<SizeBound> bounds;
     if (kind() == Tk::l_square) {
       const sema::Types types(in_, target_);
       u32 rank = types.array_rank(operand);
-      const auto mode = calls_ ? calls_->compatibility : ast::Compatibility::spec;
       while (kind() == Tk::l_square) {
-        if (++rank > max_fixed_array_rank) return failure(unsupported_sizeof_operand);
-        const auto at = ++pos_;
-        if (kind() == Tk::r_square) return failure(unsupported_sizeof_operand);
-        u32 child_depth = 0;
-        const auto bound = sizeof_bound(child_depth);
-        if (!bound) return bound;
-        if (kind() != Tk::r_square) return failure(unsupported_sizeof_operand);
-        ++pos_;
-        const auto value = checked_integer_operand(in_, target_, mode, builder_, *bound, {{}, at});
-        if (!value) return failure_at(value.error().where.offset, unsupported_sizeof_operand);
-        depth = std::max(depth, child_depth);
+        if (++rank > max_fixed_array_rank) return failure(unsupported);
+        const auto at = pos_ + 1;
+        const auto value = layout_subscript(depth, unsupported);
+        if (!value) return std::unexpected(value.error());
         bounds.push_back({*value, at});
       }
     }
-    if (kind() == Tk::eof) return failure(expected_close_paren);
-    if (kind() != Tk::r_paren) return failure(unsupported_sizeof_operand);
+    if (kind() == Tk::eof) return failure(alignment ? expected_alignof_close_paren : expected_close_paren);
+    if (kind() != Tk::r_paren) return failure(unsupported);
     ++pos_;
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
     // As for a named array object, sizeof preserves the complete
     // array type supplied by a typedef (N3096 §§6.5.3.4, 6.7.8).
-    if (grouped_pointer || ast::is_array(in_, operand) || in_.types.is<ast::TClass>(operand))
-      return sizeof_value(operand, begin, type_at, bounds, grouped_pointer);
+    if (alignment || grouped_pointer || ast::is_array(in_, operand) || in_.types.is<ast::TClass>(operand))
+      return measure_value(operand, begin, site, bounds, grouped_pointer);
     auto element = operand;
     while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);
-    if (ast::is_array(in_, element)) return sizeof_value(operand, begin, type_at, bounds);
+    if (ast::is_array(in_, element)) return measure_value(operand, begin, type_at, bounds);
     const auto base = ast::builtin_of(in_, element);
     if (!base || (*base != ast::Builtin::void_ && !ast::is_integral(*base)))
-      return failure_at(type_at, unsupported_sizeof_operand);
-    return sizeof_value(operand, begin, type_at, bounds);
+      return failure_at(type_at, unsupported);
+    return measure_value(operand, begin, type_at, bounds);
   }
 
   Expression unary(u32& depth, SlotAddress slot_address = SlotAddress::none,
@@ -2340,6 +2536,8 @@ private:
     BuiltinSpecifiers size_specs;
     for (u32 count = 0;; ++count) {
       if (kind() == Tk::kw_sizeof) {
+        if (pos_ + 1 < end_ && compound_literal_brace(region_, pos_ + 1, end_))
+          return failure_at(pos_ + 1, IntExpressionProblem::unsupported_compound_literal_context);
         // A visible typedef can start the type-name (N3096 §§6.7.7, 6.7.8/3,
         // N3220 §§6.7.8, 6.7.9/3). A nearer object leaves the parentheses
         // for ordinary expression parsing, including postfix operators.
@@ -2350,6 +2548,7 @@ private:
         first_sizeof = std::min(first_sizeof, pos_);
         ++pos_;
       } else if (kind() == Tk::l_paren && pos_ + 1 < end_) {
+        if (compound_literal_brace(region_, pos_, end_)) break;
         BuiltinSpecifiers specs;
         u32 next = pos_ + 1;
         using enum IntExpressionProblem;
@@ -2457,7 +2656,7 @@ private:
       // pointer slot. An arrow receiver still needs a readable value.
       if (slot_address == SlotAddress::local) return primary(depth, PrimaryUse::designate_slot);
       if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
-      if (kind() == Tk::kw_sizeof) return sizeof_type(depth, size_specs);
+      if (kind() == Tk::kw_sizeof || kind() == Tk::kw_alignof) return measure_type(depth, size_specs);
       if (addressing) return postfix(depth, PostfixUse::address);
       // N3096 §§6.5.2.3, 6.5.9, 6.8.4.1. A grouped cast
       // can supply either scalar operand of the comparison.
@@ -2473,11 +2672,18 @@ private:
     // measured without a read. Nested arithmetic still requires values.
     const auto saved_measurement = measured_name_;
     const auto saved_row = measured_row_;
+    const auto saved_update = measured_update_;
     if (measured) {
       auto row = at;
       while (row < end_ && region_.tokens[row].kind == Tk::l_paren && row - at < max_depth) ++row;
       if (row + 1 < end_ && region_.tokens[row].kind == Tk::identifier && region_.tokens[row + 1].kind == Tk::l_square)
         measured_row_ = row;
+      // Only grouping can separate the postfix update from the arrow.
+      if (row + 1 < end_ && region_.tokens[row].kind == Tk::identifier && step(region_.tokens[row + 1].kind)) {
+        auto after = row + 2;
+        while (after < end_ && after - (row + 2) < row - at && region_.tokens[after].kind == Tk::r_paren) ++after;
+        if (after < end_ && region_.tokens[after].kind == Tk::arrow) measured_update_ = row;
+      }
       if (const auto name = direct_name()) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
         if (next != Tk::l_square && next != Tk::l_paren && next != Tk::arrow && next != Tk::period && !step(next))
@@ -2489,6 +2695,7 @@ private:
     unevaluated_ = saved;
     measured_name_ = saved_measurement;
     measured_row_ = saved_row;
+    measured_update_ = saved_update;
     address_name_ = saved_name;
     negated_name_ = saved_negation;
     record_operand_site_ = saved_site;
@@ -2585,7 +2792,7 @@ private:
       if (is_nullptr(*operand) && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
         return failure_at(*operand->constant_token, IntExpressionProblem::unsupported_literal_type);
       if (!cast && region_.tokens[at].kind == Tk::kw_sizeof) {
-        operand = sizeof_value(operand->array_type.value_or(operand->type), at, operand_at);
+        operand = measure_value(operand->array_type.value_or(operand->type), at, operand_at);
         if (!operand) return operand;
         continue;
       }
@@ -2710,6 +2917,7 @@ private:
     const auto type = in_.canonical(destination.type);
     const auto* limits = calls_->lookup_member->complete(type);
     if (!limits) return failure_at(begin, incomplete_structure_destination);
+    if (limits->flexible) return failure_at(pos_, unsupported_flexible_structure_copy);
     if (sema::Types::is_const(type) || limits->const_member)
       return Expression(std::unexpect, pos_, unmodifiable_structure_destination, std::nullopt,
                         std::nullopt, limits->const_member);
@@ -3431,6 +3639,7 @@ private:
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
+  u32* pending_literals_ = calls_ ? calls_->pending_literals : nullptr;
   bool condition_projection_ = false;
   bool allow_enumerator_ = calls_ && !calls_->enumerator_arguments_only;
   bool has_constant_comma_ = false;
@@ -3440,7 +3649,7 @@ private:
   u32 frames_ = 0;
   u32 root_ = 0;
   std::optional<u32> assignment_site_;
-  std::optional<u32> measured_name_, measured_row_;
+  std::optional<u32> measured_name_, measured_row_, measured_update_;
   std::optional<u32> address_name_;
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;

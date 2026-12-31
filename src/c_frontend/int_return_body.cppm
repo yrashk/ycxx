@@ -116,6 +116,7 @@ struct LocalStructBinding {
   ast::u64 size;
   ast::u64 align;  // Zero for an incomplete tag.
   std::span<const RecordMember> members{};
+  bool flexible = false;
 };
 // An ordinary typedef has already passed block-scope lookup. A tag
 // instead uses the separate tag namespace at the written token.
@@ -125,7 +126,7 @@ struct LookupLocalTypes {
   std::function_ref<std::optional<LocalStructBinding>(ast::QualType)> nested;
   std::function_ref<std::optional<ast::QualType>(ast::u32)> enum_tag;
   // Consume one tagless definition and leave the declarator to the block.
-  std::function_ref<std::optional<LocalStructBinding>(ast::u32&)> define;
+  std::function_ref<std::optional<LocalStructBinding>(ast::u32&, LookupTypedef)> define;
 };
 
 struct IntReturnBodyError {

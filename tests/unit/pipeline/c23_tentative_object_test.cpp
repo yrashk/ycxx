@@ -266,7 +266,7 @@ struct RecordLayoutProbe {
 const pl::ClassShape* only_bit_field_record(const pl::Shapes& shapes) {
   const pl::ClassShape* result = nullptr;
   for (const auto& shape : shapes.classes) {
-    if (shape.bit_widths.empty()) continue;
+    if (shape.bit_widths.empty() && shape.unnamed_bit_fields.empty()) continue;
     if (result) return nullptr;
     result = &shape;
   }
@@ -3715,6 +3715,332 @@ void bit_field_profile_edits(const ast::Target& target) {
   }
 }
 
+// #4793. N3096 §§6.7.2.1/3,20,24–29 and 7.21. With a byte
+// tail the first element's address falls inside trailing padding.
+// A one-element array happens to have identical enclosing geometry.
+void flexible_record_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  constexpr auto file = "/flex/read.c";
+  constexpr auto header = "/flex/packet.h";
+  const std::string root =
+      "#include \"packet.h\"\n"
+      "unsigned long extent(void) { return sizeof(struct Packet); }\n"
+      "unsigned long alignment(void) { return alignof(struct Packet); }\n"
+      "unsigned long start(void) { return __builtin_offsetof(struct Packet, data); }\n";
+  const std::string cell = "struct Cell { long value; };\n";
+  const std::string bytes = "struct Packet { short n; char code; char data[]; };\n";
+  const std::string one = "struct Packet { short n; char code; char data[1]; };\n";
+  const std::string rows = "struct Packet { short n; char code; struct Cell data[]; };\n";
+  const std::string broken = "struct Packet { short n; char code; char data[]; int extra; };\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto inspect = [&](pl::Session& session, const std::string& packet) {
+    const bool wide = packet == rows;
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& records = session.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 3 || records.size() != 2 ||
+        records[1].fields.size() != 3) return false;
+    auto& in = session.interners();
+    const auto tail = records[1].fields.back();
+    if (!in.types.is<ast::TArray>(tail)) return false;
+    const auto array = in.types.get<ast::TArray>(tail);
+    const auto element = wide ? in.intern_type(ast::TClass{records[0].entity}) : ast::builtin(in, ast::Builtin::char_);
+    if (in.canonical(array.elem) != element) return false;
+    if (packet == one) {
+      if (array.bound == ast::ConstId::none || ast::int_bits(in, array.bound).lo != 1) return false;
+    } else if (array.bound != ast::ConstId::none) return false;
+    const auto layout = wide ? Probe::Value{{8, 8, 0}, {8, 8, 0, 2, 8}} : Probe::Value{{8, 8, 0}, {4, 2, 0, 2, 3}};
+    if (session.get<Probe>(tu) != layout) return false;
+    const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(root.find("data"))});
+    if (!site || site->path != header || site->offset != cell.size() + packet.find("data")) return false;
+    const auto type = ast::builtin(in, target.size_type);
+    const auto& tree = in.ast;
+    const auto& record = layout.back();
+    unsigned i = 0;
+    for (const auto expected : {record[0], record[1], record.back()}) {
+      const auto& fn = unit.functions[i++];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto operand = tree.get<ast::Return>(body.front().id).value.id;
+      if (!tree.is<ast::Literal>(operand)) return false;
+      const auto folded = tree.get<ast::Literal>(operand);
+      if (folded.info.type != type || folded.value != ast::int_value(in, target, type, expected)) return false;
+    }
+    return true;
+  };
+  pl::Session warm;
+  warm.set_source(tu, file, root, "read.o", {}, config);
+  const auto edit = [&](const std::string& packet) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "read.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), cell + packet);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (packet == broken) {
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().source &&
+              front.messages.front().source->first.line == 2 &&
+              front.messages.front().source->first.column == broken.find('[') + 1 &&
+              !session->get<pl::Tu>({tu}).object, "a nonfinal flexible member diagnoses its opening bracket");
+      } else {
+        check(!front.has_errors() && inspect(*session, packet) && session->get<pl::Tu>({tu}).object,
+              "the declared array bound and the three layout queries reflect the current header");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "cold and resident flexible array objects agree");
+    return object;
+  };
+  const auto original = edit(bytes);
+  edit(one);
+  edit(bytes);
+  const auto changed = edit(rows);
+  check(original && changed && original != changed, "record element alignment affects the emitted constants");
+  edit(broken);
+  check(edit(bytes) == original, "repair restores the incomplete array and the original layout constants");
+
+  const auto source = [&](const std::string& text) { warm.set_source(tu, file, text, "read.o", {}, config); };
+  source(bytes + bytes + "struct Holder { struct Packet *value; };\n");
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object &&
+        warm.get<Probe>(tu) == Probe::Value{{4, 2, 0, 2, 3}, {8, 8, 0}},
+        "matching flexible tails permit repetition and pointer containment");
+  const auto reject = [&](const std::string& text, std::string_view at) {
+    source(text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(at) &&
+          !warm.get<pl::Tu>({tu}).object, text);
+  };
+  reject("struct Bad { char data[]; };", "[");
+  reject("struct Bad { unsigned : 3; char data[]; };", "[");
+  reject(bytes + one, "Packet");
+  reject(bytes + "struct Holder { struct Packet value; };", "struct Packet");
+  reject(bytes + "struct Holder { struct Packet values[2]; };", "struct Packet");
+  // Reject forbidden arrays even in abstract operands. Whole-record copy,
+  // initialized storage and tail accesses still need separate lowering.
+  reject(bytes + "int f(struct Packet *d, struct Packet *s) { d[0] = s[0]; return 0; }", "=");
+  reject(bytes + "int f(void) { struct Packet a[2]; return 0; }", "a[");
+  reject(bytes + "struct Packet global = { 1 };", "{");
+  reject(bytes + "unsigned long f(void) { return sizeof(struct Packet[2]); }", "struct Packet");
+  reject(bytes + "unsigned long f(void) { return alignof(struct Packet[2]); }", "Packet");
+  reject(bytes + "int f(struct Packet *s) { return s->data[0]; }", "data");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "fixed.cpp", one + "static_assert(sizeof(Packet) == 4 && alignof(Packet) == 2);"
+                 "static_assert(sizeof(Packet::data) == 1);", "fixed.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "the fixed C++ member retains its explicit one-element bound");
+}
+
+// #4792. N3096 §§6.2.3, 6.5.3.4, 6.6, 6.7.2.3. Row names
+// different types in the tag and ordinary identifier namespaces.
+void record_alignment_edits(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/alignment/read.c";
+  constexpr auto header = "/alignment/types.h";
+  const std::string root =
+      "#include \"types.h\"\n"
+      "unsigned long tagged(int Row) { return alignof(struct Row); }\n"
+      "unsigned long qualified(void) { return alignof(Frozen); }\n"
+      "unsigned long overlay(void) { return alignof(union Choice); }\n"
+      "unsigned long ordinary(void) { return alignof(Row); }\n";
+  const std::string assertions =
+      "static_assert(alignof(Frozen) == alignof(struct Row));\n"
+      "static_assert(alignof(Row) == alignof(union Choice));\n";
+  const std::string aliases = "typedef const struct Row Frozen;\ntypedef union Choice Row;\n";
+  const auto initial = "struct Row { char lead; int last; };\n"
+                       "union Choice { char data[15]; long word; };\n" + aliases + assertions;
+  const auto changed = "\nstruct Row { char lead; long last; };\n"
+                       "union Choice { char data[15]; int word; };\n" + aliases + assertions;
+  const auto incomplete = "struct Row;\nunion Choice { char data[15]; int word; };\n" + aliases;
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const bool moved = text == changed;
+    const auto layout = moved ? Probe::Value{{16, 8, 0, 8}, {16, 4, 0, 0}}
+                              : Probe::Value{{8, 4, 0, 4}, {16, 8, 0, 0}};
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 4 || session.get<Probe>(tu) != layout) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto type = ast::builtin(in, target.size_type);
+    auto at = root.find("alignof");
+    const std::array<std::string_view, 4> names{"Row", "Frozen", "Choice", "Row"};
+    const std::array<std::string_view, 4> declarations{"Row {", "Frozen;", "Choice {", "Row;"};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto result = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::Literal>(result.id)) return false;
+      const auto literal = tree.get<ast::Literal>(result.id);
+      const auto expected = ast::int_value(in, target, type, layout[i / 2][1]);
+      const auto offset = fn.body_offset + body.front().at + result.at;
+      if (literal.info.type != type || literal.value != expected ||
+          session.byte_offset(tu, {fn.item, offset}) != at ||
+          session.byte_offset(tu, {fn.item, offset + tree.width(result.id) - 1}) != root.find(')', at)) return false;
+      const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(root.find(names[i], at))});
+      if (!site || site->path != header || site->offset != text.find(declarations[i])) return false;
+      at = root.find("alignof", at + 1);
+      const auto& lower = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lower.body || !ir::verify(*lower.body)) return false;
+      const auto& graph = *lower.body;
+      const auto ret = std::ranges::find(graph.nodes, ir::Op::ret, &ir::Node::op);
+      if (ret == graph.nodes.end() || std::ranges::contains(graph.nodes, ir::Op::load, &ir::Node::op)) return false;
+      const auto value = graph.value(graph.operands_of(ir::NodeId(ret - graph.nodes.begin())).back());
+      if (value.param || value.type != ir::Ty::of(type) || graph.node(ir::NodeId(value.def)).op != ir::Op::const_ ||
+          graph.imms_of(ir::NodeId(value.def)).front() != std::to_underlying(expected)) return false;
+    }
+    return true;
+  };
+  pp::Config config;
+  config.target = &target;
+  config.compatibility = mode;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "read.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "read.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == incomplete) {
+        check(front.has_errors() && !front.messages.empty() &&
+              front.messages.front().offset == root.find("Row);") &&
+              !session->get<pl::Tu>({tu}).object, "alignof rejects the incomplete tag at its use");
+      } else {
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "alignof follows tag and typedef bindings and folds the shared alignment to size_t");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident alignment queries match cold output");
+    return object;
+  };
+  const auto before = edit(initial);
+  const auto after = edit(changed);
+  check(before && after && before != after, "a header edit changes both record alignment constants");
+  edit(incomplete);
+  check(edit(initial) == before, "restoring the definitions restores alignments and object bytes");
+
+  const std::string hidden = "#include \"types.h\"\nunsigned long bad(int Row) { return alignof(Row); }\n";
+  warm.set_source(tu, file, hidden, "read.o", {}, config);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset == hidden.rfind("Row") &&
+        !warm.get<pl::Tu>({tu}).object, "the parameter hides the union alias but leaves struct Row visible");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "read.cpp", "struct Row { char lead; int last; }; union Choice { char data[15]; long word; };"
+                 "static_assert(alignof(Row) == 4 && alignof(Choice) == 8);", "read.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ retains its ordinary class name alignment queries");
+}
+
+// #4791. N3096 §§6.7.2.1, 6.7.2.3, 6.7.10 and 7.21.
+// The final int keeps the enclosing alignment independent of whether
+// an unnamed field contributes alignment on this target.
+void unnamed_int_bit_fields(const ast::Target& target, ast::Compatibility mode) {
+  using c23_tentative_object_test::RecordLayoutProbe;
+  using c23_tentative_object_test::RecordBitFieldProbe;
+  constexpr auto header = "/c23-named-int-bit-fields/row.h";
+  const std::string root =
+      "#include \"row.h\"\n"
+      "typedef struct Row Item;\n"
+      "static_assert(sizeof(Item) == SIZE);\n"
+      "static_assert(__builtin_offsetof(struct Row, b) == OFFSET);\n"
+      "struct Row row = {1, 2, 3};\n"
+      "unsigned long position(void) { return __builtin_offsetof(Item, end); }\n";
+  const std::string zero = "struct Row { char a; unsigned : 0; char b; int end; };\n";
+  const std::string pad = "struct Row { char a; unsigned : 3; char b; int end; };\n";
+  const std::string invalid = "struct Row { char a; unsigned : 33; char b; int end; };\n"
+                              "#define OFFSET 4\n#define SIZE 12\n";
+  const auto initial = zero + "#define OFFSET 4\n#define SIZE 12\n";
+  const auto changed = pad + "#define OFFSET 2\n#define SIZE 8\n";
+  const auto fields = [](bool padded) {
+    return RecordBitFieldProbe::Value{{0, 0, 0}, {padded ? 2u : 4u, 0, 0}, {padded ? 4u : 8u, 0, 0}};
+  };
+  const auto inspect = [&](pl::Session& session, bool padded) {
+    const auto* shape = bit_field_shape(session, tu);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    auto& in = session.interners();
+    const auto character = ast::builtin(in, ast::Builtin::char_);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    if (!shape || shape->fields != std::vector{character, character, integer} ||
+        shape->unnamed_bit_fields.size() != 1 || unit.front_failed || unit.variables.size() != 1) return false;
+    const auto& gap = shape->unnamed_bit_fields.front();
+    const auto layout = padded ? RecordLayoutProbe::Value{8, 4, 0, 2, 4} : RecordLayoutProbe::Value{12, 4, 0, 4, 8};
+    if (gap.before != 1 || gap.type != ast::builtin(in, ast::Builtin::unsigned_int) ||
+        gap.bit_width != (padded ? 3 : 0) || gap.wide_bit_width ||
+        session.get<RecordLayoutProbe>(tu) != layout || session.get<RecordBitFieldProbe>(tu) != fields(padded))
+      return false;
+    const auto init = unit.variables.front().init;
+    if (init == ast::ConstId::none || !in.values.is<ast::VAggregate>(init)) return false;
+    const auto elems = in.values.get<ast::VAggregate>(init).elems;
+    return in.seqs.size(elems) == 3 && in.seqs.at(elems, 0) == ast::int_value(in, target, character, 1) &&
+           in.seqs.at(elems, 1) == ast::int_value(in, target, character, 2) &&
+           in.seqs.at(elems, 2) == ast::int_value(in, target, integer, 3);
+  };
+  pl::Session warm;
+  bit_field_source(warm, root, target, mode);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    bit_field_source(cold, root, target, mode);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == invalid) {
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().source &&
+              front.messages.front().source->first.column == invalid.find("33") + 1 &&
+              front.messages.front().text == "unnamed C bit-field width exceeds its declared type width" &&
+              session->get<pl::UnitShapes>(tu).classes.empty() && !session->get<pl::Tu>({tu}).object,
+              "an oversized unnamed width diagnoses its literal and withdraws the previous shape");
+      } else {
+        check(!front.has_errors() && inspect(*session, text == changed) && session->get<pl::Tu>({tu}).object,
+              "unnamed padding changes layout without consuming a positional initializer");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident and cold unnamed bit-field objects agree");
+    return object;
+  };
+  const auto before = edit(initial);
+  const auto after = edit(changed);
+  check(before && after && before != after, "the changed field offsets reach native code and data");
+  edit(invalid);
+  check(edit(initial) == before, "repair restores the zero-width boundary and original object");
+
+  bit_field_source(warm, pad + pad, target, mode);
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<RecordBitFieldProbe>(tu) == fields(true),
+        "matching repetitions keep one set of unnamed layout entries");
+  for (const auto repeat : {"struct Row { char a; unsigned : 4; char b; int end; };\n",
+                            "struct Row { char a; char b; unsigned : 3; int end; };\n"}) {
+    bit_field_source(warm, pad + repeat, target, mode);
+    const auto& bad = warm.get<pl::TuFront>(tu);
+    check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().source &&
+          bad.messages.front().source->first.line == 2 && bad.messages.front().notes.size() == 1 &&
+          bad.messages.front().notes.front().source && bad.messages.front().notes.front().source->first.line == 1 &&
+          !warm.get<pl::Tu>({tu}).object, "compatibility considers the width and position of unnamed fields");
+  }
+  const bool unsigned_plain = mode == ast::Compatibility::spec && target.architecture == ast::Architecture::x86_64;
+  for (const bool use_unsigned : {true, false}) {
+    const auto text = std::string("struct S { char x; int : 3; }; struct S { char x; ") +
+                      (use_unsigned ? "unsigned" : "signed") + " int : 3; };";
+    bit_field_source(warm, text, target, mode);
+    check(warm.get<pl::TuFront>(tu).has_errors() == (use_unsigned != unsigned_plain),
+          "plain int padding follows the same target signedness as named fields");
+  }
+  bit_field_source(warm, "typedef struct { char a; unsigned : 0; char b; int end; } Item;\n", target, mode);
+  check(warm.get<RecordLayoutProbe>(tu) == RecordLayoutProbe::Value{12, 4, 0, 4, 8},
+        "a tagless typedef uses the same zero-width placement");
+  pp::Config config;
+  config.target = &target;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "row.cpp", zero, "row.o", {}, config);
+  check(!cpp.get<pl::TuFront>(tu).has_errors() && cpp.get<RecordBitFieldProbe>(tu) == fields(false),
+        "the C++ layout control retains its own unnamed field");
+}
+
 void named_int_bit_field_constraints() {
   pl::Session session;
   const auto reject = [&](const std::string& spelling, const std::string_view marker, std::string_view message,
@@ -3731,7 +4057,7 @@ void named_int_bit_field_constraints() {
   reject("struct Bad { unsigned int field:33; };\n", "33", invalid);
   reject("struct Bad { int field:-1; };\n", "-", deferred);
   reject("struct Bad { int field:1+2; };\n", "+", deferred);
-  reject("struct Bad { int : 3; };\n", ":", "unnamed C bit-fields are not supported");
+  reject("struct Bad { int : 3; };\n", ":", "C structure with only unnamed bit-fields is not supported");
   reject("typedef union { int field:3; } Bad;\n", ":", "C union bit-fields are not supported");
   reject("struct Bad { _Bool field:1; };\n", ":",
          "C bit-fields currently require a directly written signed, unsigned or plain int base");
@@ -8618,7 +8944,498 @@ void fixed_enum_shapes(const ast::Target& target, ast::Compatibility mode) {
         "restoring the compatible repeats recovers layout, identity and the original symbol-free object");
 }
 
-void tag_type_identity(const ast::Target& target, ast::Compatibility mode) {
+// #4796. N3096 §§6.5.2.1, 6.6 and 7.21. The stride includes
+// trailing padding between records, even when the leaf is a char.
+void indexed_record_offsets(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  using Stride = c23_tentative_object_test::RecordArrayStrideProbe;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/indexed-offset/read.c";
+  constexpr auto header = "/indexed-offset/grid.h";
+  const std::string root =
+      "#include \"grid.h\"\n"
+      "unsigned long offset(void) { return __builtin_offsetof(struct Grid, rows[1 + 1].flag); }\n";
+  const std::string grid = "struct Grid { char prefix; struct Cell rows[3]; int tail; };\n";
+  const auto initial = "struct Cell { int key; char flag; };\n" + grid;
+  const auto changed = "\nstruct Cell { long key; char flag; };\n" + grid;
+  auto shorter = changed;
+  shorter.replace(shorter.find("[3]"), 3, "[2]");
+  auto missing = changed;
+  missing.replace(missing.find("flag"), 4, "mark");
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const bool wide = text == changed;
+    const auto layout = wide ? Probe::Value{{16, 8, 0, 8}, {64, 8, 0, 8, 56}}
+                             : Probe::Value{{8, 4, 0, 4}, {32, 4, 0, 4, 28}};
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || session.get<Probe>(tu) != layout ||
+        session.get<Stride>(tu) != layout.front().front()) return false;
+    for (const auto name : {"Grid", "rows", "flag"}) {
+      const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(root.find(name))});
+      if (!site || site->path != header || site->offset != text.find(name)) return false;
+    }
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+    const auto node = tree.get<ast::Return>(body.front().id).value.id;
+    if (!tree.is<ast::Literal>(node)) return false;
+    const auto literal = tree.get<ast::Literal>(node);
+    const auto type = ast::builtin(in, target.size_type);
+    const auto expected = ast::int_value(in, target, type, wide ? 48 : 24);
+    const auto& generated = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (literal.info.type != type || literal.value != expected || !generated.body || !ir::verify(*generated.body))
+      return false;
+    const auto& g = *generated.body;
+    const auto ret = std::ranges::find(g.nodes, ir::Op::ret, &ir::Node::op);
+    if (ret == g.nodes.end() || std::ranges::contains(g.nodes, ir::Op::ptr_add, &ir::Node::op)) return false;
+    const auto v = g.value(g.operands_of(ir::NodeId(ret - g.nodes.begin())).back());
+    return !v.param && v.type == ir::Ty::of(type) && g.node(ir::NodeId(v.def)).op == ir::Op::const_ &&
+           g.imms_of(ir::NodeId(v.def)).front() == std::to_underlying(expected);
+  };
+  pl::Session warm;
+  warm.set_source(tu, file, root, "read.o", {}, config);
+  const auto edit = [&](const std::string& text, std::string_view error = {}) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "read.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (error.empty()) {
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "an indexed offset includes both the padded stride and the leaf displacement");
+      } else {
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find(error) &&
+              !session->get<pl::Tu>({tu}).object, "diagnose the failing index or field and withdraw the old object");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "cold and resident indexed offsets agree");
+    return object;
+  };
+  const auto before = edit(initial);
+  const auto after = edit(changed);
+  check(before && after && before != after, "changing the element type changes the emitted constant");
+  edit(shorter, "1 + 1");
+  edit(missing, "flag");
+  check(edit(initial) == before, "repair restores the initial element layout, bindings and object");
+
+  const auto source = [&](const std::string& text) { warm.set_source(tu, file, text, "read.o", {}, config); };
+  source("struct Box { int keys[2]; }; unsigned long f(void) { return __builtin_offsetof(struct Box, keys[1]); }"
+         "static_assert(__builtin_offsetof(struct Box, keys[1]) == 4);");
+  check(warm.get<pl::Tu>({tu}).object.has_value(), "the last element of a fixed scalar array has a direct offset");
+  source("struct Matrix { int n; short values[2][3]; }; enum { Row = 1 };"
+         "enum { Last = __builtin_offsetof(struct Matrix, values[Row][3 - 1]) };"
+         "static_assert(Last == 14);");
+  check(warm.get<pl::Tu>({tu}).object.has_value(), "array dimensions use their own stride and constant index");
+
+  // These are boundaries of the supported designators, not portability
+  // assertions about one-past addresses or flexible members.
+  const auto unsupported = [&](const std::string& text, std::string_view at) {
+    source(text);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(at) &&
+          !warm.get<pl::Tu>({tu}).object, text);
+  };
+  const std::string prefix = "struct Box { int keys[2]; }; unsigned long f(int i) { return __builtin_offsetof(struct Box, keys[";
+  for (const auto index : {"i", "i++", "-1", "2", "3", "0x100000000ULL"})
+    unsupported(prefix + index + "]); }", index);
+  unsupported("struct Packet { int n; char bytes[]; };"
+              "unsigned long f(void) { return __builtin_offsetof(struct Packet, bytes[0]); }", "0");
+  unsupported("struct Matrix { short values[2][3]; };"
+              "unsigned long f(void) { return __builtin_offsetof(struct Matrix, values[0][3]); }", "3");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "stride.cpp", initial +
+                 "static_assert(__builtin_offsetof(Grid, rows) + 2 * sizeof(Cell) + __builtin_offsetof(Cell, flag) == 24);",
+                 "stride.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "the C++ control uses the same padded element stride");
+}
+
+// #4795. N3096 §§6.5.2.3, 6.6 and 7.21, DR 496. Each owner has
+// a value member. Only the promoted leaf contributes the final offset.
+void nested_record_offsets(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/nested-offset/read.c";
+  constexpr auto header = "/nested-offset/layout.h";
+  const std::string root =
+      "#include \"layout.h\"\n"
+      "enum { Position = __builtin_offsetof(Outer, box.node.value) };\n"
+      "static_assert(Position == EXPECTED);\n"
+      "unsigned long offset(void) { return __builtin_offsetof(struct Host, box.node.value); }\n";
+  const std::string owners =
+      "union Choice { struct Leaf node; int value; };\n"
+      "struct Host { int value; union Choice box; };\n"
+      "typedef struct Host Outer;\n";
+  const auto initial = "struct Leaf { int mark; union { int value; int flag; }; };\n" + owners + "#define EXPECTED 8\n";
+  const auto changed = "\nstruct Leaf { long mark; union { int flag; int value; }; };\n" + owners + "#define EXPECTED 16\n";
+  auto missing = changed;
+  missing.replace(missing.find("value"), 5, "other");
+  pp::Config config;
+  config.target = &target;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.compatibility = mode;
+  const auto inspect = [&](pl::Session& session, const std::string& layout) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const bool wide = layout == changed;
+    const auto geometry = wide ? Probe::Value{{4, 4, 0, 0}, {16, 8, 0, 8}, {16, 8, 0, 0}, {24, 8, 0, 8}}
+                               : Probe::Value{{4, 4, 0, 0}, {8, 4, 0, 4}, {8, 4, 0, 0}, {12, 4, 0, 4}};
+    if (unit.front_failed || unit.functions.size() != 1 || session.get<Probe>(tu) != geometry) return false;
+    const auto resolves = [&](std::size_t use, std::string_view written) {
+      const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(use)});
+      return site && site->path == header && site->offset == layout.find(written);
+    };
+    if (!resolves(root.find("Outer"), "Outer;") || !resolves(root.find("Host"), "Host {")) return false;
+    for (const auto start : {root.find("box.node.value"), root.rfind("box.node.value")})
+      if (!resolves(start, "box;") || !resolves(start + 4, "node;") || !resolves(start + 9, "value;")) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+    const auto expr = tree.get<ast::Return>(body.front().id).value;
+    if (!tree.is<ast::Literal>(expr.id)) return false;
+    const auto literal = tree.get<ast::Literal>(expr.id);
+    const auto type = ast::builtin(in, target.size_type);
+    const auto expected = ast::int_value(in, target, type, wide ? 16 : 8);
+    const auto at = fn.body_offset + body.front().at + expr.at;
+    if (literal.info.type != type || literal.value != expected ||
+        session.byte_offset(tu, {fn.item, at}) != root.rfind("__builtin_offsetof") ||
+        session.byte_offset(tu, {fn.item, at + tree.width(expr.id) - 1}) != root.rfind(')')) return false;
+    const auto& generated = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    const auto ret = std::ranges::find(g.nodes, ir::Op::ret, &ir::Node::op);
+    if (ret == g.nodes.end() || std::ranges::contains(g.nodes, ir::Op::ptr_member, &ir::Node::op)) return false;
+    const auto v = g.value(g.operands_of(ir::NodeId(ret - g.nodes.begin())).back());
+    return !v.param && v.type == ir::Ty::of(type) && g.node(ir::NodeId(v.def)).op == ir::Op::const_ &&
+           g.imms_of(ir::NodeId(v.def)).front() == std::to_underlying(expected);
+  };
+  pl::Session warm;
+  warm.set_source(tu, file, root, "read.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "read.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == missing) {
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find("value") &&
+              !session->get<pl::Tu>({tu}).object, "the missing leaf cannot bind to an enclosing member");
+      } else {
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "the enum and function use the same nested offsets and bind each path component");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "cold and resident nested offsets agree");
+    return object;
+  };
+  pl::Session declarations;
+  declarations.set_source(tu, file, initial, "layout.o", {}, config);
+  check(declarations.get<pl::Tu>({tu}).object.has_value() &&
+        declarations.get<Probe>(tu) == Probe::Value{{4, 4, 0, 0}, {8, 4, 0, 4}, {8, 4, 0, 0}, {12, 4, 0, 4}},
+        "the anonymous union, leaf, named union and host have independent physical layouts");
+  const auto before = edit(initial);
+  const auto after = edit(changed);
+  check(before && after && before != after, "alignment edits change offsets at both levels of the path");
+  edit(missing);
+  check(edit(initial) == before, "repair restores nested offset bindings and emitted constants");
+
+  const std::string nested = "struct Box { int tag; struct { int prefix; int key; } item; };\n";
+  const auto valid = nested + "static_assert(__builtin_offsetof(struct Box, item.key) == 8);\n";
+  warm.set_source(tu, file, valid, "read.o", {}, config);
+  check(warm.get<pl::Tu>({tu}).object.has_value(), "a named inline child contributes its own field offset");
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    warm.set_source(tu, file, text, "read.o", {}, config);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(token) &&
+          !warm.get<pl::Tu>({tu}).object, text);
+  };
+  reject(nested + "unsigned long f(void) { return __builtin_offsetof(struct Box, absent.key); }", "absent");
+  reject(nested + "unsigned long f(void) { return __builtin_offsetof(struct Box, item.absent); }", "absent");
+  reject("struct Leaf { int key; }; struct Box { struct Leaf *ptr; };"
+         "unsigned long f(void) { return __builtin_offsetof(struct Box, ptr.key); }", "key");
+  reject("struct Bits { unsigned mask:3; }; struct Box { struct Bits bits; };"
+         "unsigned long f(void) { return __builtin_offsetof(struct Box, bits.mask); }", "mask");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "inline.cpp", "struct Item { int prefix; int key; }; struct Box { int tag; Item item; };"
+                 "static_assert(__builtin_offsetof(Box, item) + __builtin_offsetof(Item, key) == 8);", "inline.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ preserves the two component offsets");
+}
+
+// #4794. N3096 §§6.7.2.1, 6.5.2.3, 7.21. The promoted names
+// denote their original subobjects, not additional fields of Host.
+void anonymous_record_members(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  constexpr auto file = "/anonymous/use.c";
+  constexpr auto header = "/anonymous/host.h";
+  const std::string initial = "struct Host { int lead; struct { int x; int y; }; union { int u; int v; }; };\n";
+  const std::string moved = "struct Host { int lead; int pad; struct { int y; int x; }; union { int v; int u; }; };\n";
+  const std::string root =
+      "#include \"host.h\"\n"
+      "int write_x(struct Host *p) { p->x = 31; return p->x; }\n"
+      "int write_u(struct Host *p) { p->u = 47; return p->u; }\n"
+      "int peek(const struct Host *p) { return p->v; }\n"
+      "unsigned long first(void) { return __builtin_offsetof(struct Host, x); }\n"
+      "unsigned long second(void) { return __builtin_offsetof(struct Host, u); }\n"
+      "unsigned long third(void) { return __builtin_offsetof(struct Host, v); }\n";
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& shapes = session.get<pl::UnitShapes>(tu).classes;
+    const bool edited = text == moved;
+    const auto base = edited ? 2u : 1u;
+    const auto layout = edited ? Probe::Value{{8, 4, 0, 4}, {4, 4, 0, 0}, {20, 4, 0, 4, 8, 16}}
+                               : Probe::Value{{8, 4, 0, 4}, {4, 4, 0, 0}, {16, 4, 0, 4, 12}};
+    if (unit.front_failed || unit.functions.size() != 6 || shapes.size() != 3 || shapes[0].union_ ||
+        !shapes[1].union_ || shapes[2].union_ || shapes[2].fields.size() != base + 2 ||
+        shapes[0].entity == shapes[1].entity || session.get<Probe>(tu) != layout) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto size_type = ast::builtin(in, target.size_type);
+    const std::array names{"x", "u", "v"};
+    for (unsigned i = 0; i < names.size(); ++i) {
+      const auto child = i == 0 ? 0u : 1u;
+      const auto ordinal = (i == 2) != edited ? 1u : 0u;
+      const auto type = in.intern_type(ast::TClass{shapes[child].entity});
+      if (shapes[2].fields[base + child] != type || shapes[child].fields != std::vector{integer, integer}) return false;
+      const auto cv = i == 2 ? ast::Cv::const_ : ast::Cv::none;
+      const auto field = [&](ast::NodeId id) {
+        if (!tree.is<ast::Member>(id)) return false;
+        const auto leaf = tree.get<ast::Member>(id);
+        if (leaf.arrow || leaf.field != ordinal || leaf.info.category != ast::ValueCategory::lvalue ||
+            leaf.info.type != in.qualified(integer, cv) || leaf.member == ast::EntityId::none ||
+            !tree.is<ast::Member>(leaf.object.id)) return false;
+        const auto physical = tree.get<ast::Member>(leaf.object.id);
+        return physical.arrow && physical.field == base + child && physical.info.type == in.qualified(type, cv) &&
+               physical.info.category == ast::ValueCategory::lvalue;
+      };
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != (i == 2 ? 1u : 2u) || !tree.is<ast::Return>(stmts.back().id)) return false;
+      if (i != 2) {
+        if (!tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id) ||
+            !field(tree.get<ast::ScalarAssign>(discard.operand.id).lhs.id)) return false;
+      }
+      const auto result = tree.get<ast::Return>(stmts.back().id).value;
+      if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(result.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+          !field(read.operand.id)) return false;
+      const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lowered.body || !ir::verify(*lowered.body) ||
+          std::ranges::contains(lowered.body->nodes, ir::Op::copy, &ir::Node::op)) return false;
+
+      const auto& query = unit.functions[i + 3];
+      if (!tree.is<ast::Compound>(query.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(query.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto offset = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::Literal>(offset.id)) return false;
+      const auto literal = tree.get<ast::Literal>(offset.id);
+      const auto bytes = layout.back()[base + child + 2] + layout[child][ordinal + 2];
+      if (literal.info.type != size_type || literal.value != ast::int_value(in, target, size_type, bytes)) return false;
+      const auto resolves = [&](std::size_t at) {
+        const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(at)});
+        return site && site->path == header && site->offset == text.find(std::format("{};", names[i]));
+      };
+      const auto access = std::format("p->{}", names[i]);
+      if (!resolves(root.find(access) + 3) || !resolves(root.rfind(access) + 3) ||
+          !resolves(root.find(std::format(", {});", names[i])) + 2)) return false;
+    }
+    return true;
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "use.o", {}, config);
+  const auto edit = [&](const std::string& text, bool collision = false) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "use.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (collision) {
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().source &&
+              front.messages.front().source->first.column == text.rfind("x;") + 1 &&
+              front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+              front.messages.front().notes.front().source->first.column == text.find("x;") + 1 &&
+              !session->get<pl::Tu>({tu}).object, "the later declaration cites the first colliding name");
+      } else {
+        check(!front.has_errors() && inspect(*session, text) && session->get<pl::Tu>({tu}).object,
+              "promoted fields preserve physical paths, qualifiers, source bindings and offsets");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "anonymous member edits agree with cold compilation");
+    return object;
+  };
+  const auto before = edit(initial);
+  const auto after = edit(moved);
+  check(before && after && before != after, "moving the leaf and physical parent changes native offsets");
+  edit("struct Host { int x; struct { int x; }; };\n", true);
+  edit("struct Host { union { int x; }; int x; };\n", true);
+  edit("struct Host { struct { int x; }; union { int x; }; };\n", true);
+  check(edit(initial) == before, "repair restores the original anonymous members and object");
+  warm.set_source(tu, file, "#include \"host.h\"\nint bad(const struct Host *p) { p->x = 1; return 0; }",
+                  "use.o", {}, config);
+  check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
+        "a promoted field of a const host remains unmodifiable");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "union.cpp", "struct Host { int lead; union { int u; int v; }; };"
+                 "int set(Host *p) { p->u = 47; return p->u; }", "union.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ retains its anonymous union access path");
+}
+
+// #4074.
+void tagged_inline_record_members(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  // N3096 §§6.7.2.1, 6.7.2.3; N3220 §§6.7.3.2, 6.7.3.4.
+  constexpr pl::TuId unit{0};
+  const std::string forward = "struct Bundle;\n";
+  const auto original = forward +
+      "typedef unsigned short Bundle;\n"
+      "struct Bundle {\n"
+      "  struct { int code; } first;\n"
+      "  struct { int code; } second;\n"
+      "  union { int number; char bytes[4]; } const details;\n"
+      "  Bundle stamp;\n"
+      "};\n";
+  auto edited = original;
+  edited.replace(edited.find("int code"), 3, "long");
+  const Probe::Value initial_layout{{4, 4, 0}, {4, 4, 0}, {4, 4, 0, 0}, {16, 4, 0, 4, 8, 12}};
+  const Probe::Value edited_layout{{8, 8, 0}, {4, 4, 0}, {4, 4, 0, 0}, {24, 8, 0, 8, 12, 16}};
+  pl::Session warm;
+  enum_source(warm, unit, forward, target, mode);
+  const auto& pending = warm.get<pl::TuFront>(unit);
+  check(!pending.has_errors() && pending.declared.size() == 1 && pending.shapes.classes.empty(),
+        "the outer forward declaration has an identity before layout is available");
+  if (pending.declared.size() != 1) return;
+  const auto tag = warm.interners().entities.fp(pending.declared.front().first);
+
+  const auto inspect = [&](pl::Session& session, const std::string& text, ast::Builtin first_field)
+      -> std::optional<std::array<ast::Fp128, 8>> {
+    enum_source(session, unit, text, target, mode);
+    const auto& front = session.get<pl::TuFront>(unit);
+    const auto& records = front.shapes.classes;
+    if (front.has_errors() || records.size() != 4) return std::nullopt;
+    const auto& first = records[0];
+    const auto& second = records[1];
+    const auto& details = records[2];
+    const auto& bundle = records[3];
+    auto& in = session.interners();
+    const auto first_type = in.intern_type(ast::TClass{first.entity});
+    const auto second_type = in.intern_type(ast::TClass{second.entity});
+    const auto details_type = in.intern_type(ast::TClass{details.entity});
+    const auto outer = bundle.entity;
+    if (in.entities.fp(outer) != tag || first.union_ || second.union_ || !details.union_ || bundle.union_ ||
+        in.same_type(first_type, second_type) || first.fields != std::vector{ast::builtin(in, first_field)} ||
+        second.fields != std::vector{ast::builtin(in, ast::Builtin::int_)} || bundle.fields.size() != 4 ||
+        bundle.fields[0] != first_type || bundle.fields[1] != second_type ||
+        bundle.fields[2] != in.qualified(details_type, ast::Cv::const_) ||
+        in.canonical(bundle.fields[3]) != ast::builtin(in, ast::Builtin::unsigned_short)) return std::nullopt;
+
+    const auto declared_at = [&](std::size_t offset) {
+      const auto entry = std::ranges::find_if(front.declared, [&](const auto& declaration) {
+        return session.byte_offset(unit, declaration.second) == offset;
+      });
+      return entry == front.declared.end() ? ast::EntityId::none : entry->first;
+    };
+    const auto nested = text.find("struct {");
+    // Scalar typedefs are retained on their written uses. They do not
+    // contribute standalone declarations to the pipeline.
+    if (!in.types.is<ast::STypedef>(bundle.fields[3])) return std::nullopt;
+    const auto alias = in.types.get<ast::STypedef>(bundle.fields[3]).alias;
+    if (declared_at(text.find("Bundle")) != outer || alias == ast::EntityId::none || alias == outer ||
+        declared_at(nested) != first.entity || declared_at(text.find("struct {", nested + 1)) != second.entity ||
+        declared_at(text.find("union {")) != details.entity) return std::nullopt;
+
+    const std::array identities{outer, alias, first.entity, second.entity, details.entity,
+                                declared_at(text.find("first;")), declared_at(text.find("second;")),
+                                declared_at(text.find("details;"))};
+    if (std::ranges::contains(identities, ast::EntityId::none)) return std::nullopt;
+    const auto code = declared_at(text.find("code;"));
+    const auto sibling = declared_at(text.rfind("code;"));
+    if (code == sibling || code == ast::EntityId::none || sibling == ast::EntityId::none ||
+        declared_at(text.find("number;")) == ast::EntityId::none ||
+        declared_at(text.find("bytes[")) == ast::EntityId::none ||
+        declared_at(text.find("stamp;")) == ast::EntityId::none) return std::nullopt;
+    std::array<ast::Fp128, 8> ids;
+    for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = in.entities.fp(identities[i]);
+    return ids;
+  };
+
+  const auto identities = inspect(warm, original, ast::Builtin::int_);
+  const auto object = warm.get<pl::Tu>({unit}).object;
+  check(identities && object && warm.get<Probe>(unit) == initial_layout,
+        "the tagged record owns distinct equal-layout children and preserves both uses of its name");
+
+  pl::Session cold;
+  check(identities && inspect(warm, edited, ast::Builtin::long_) == identities &&
+        inspect(cold, edited, ast::Builtin::long_) == identities &&
+        warm.get<Probe>(unit) == edited_layout && cold.get<Probe>(unit) == edited_layout &&
+        warm.get<pl::Tu>({unit}).object && warm.get<pl::Tu>({unit}).object == cold.get<pl::Tu>({unit}).object,
+        "editing a child type preserves declarations and anchors while recomputing the enclosing layout");
+
+  const std::string collision = "struct Bundle { struct { int code; } item; union { int value; } item; };\n";
+  enum_source(warm, unit, collision, target, mode);
+  const auto& duplicate = warm.get<pl::TuFront>(unit);
+  check(duplicate.has_errors() && duplicate.shapes.classes.empty() && duplicate.messages.size() == 1 &&
+        duplicate.messages.front().offset == collision.rfind("item") &&
+        duplicate.messages.front().notes.size() == 1 && duplicate.messages.front().notes.front().source &&
+        duplicate.messages.front().notes.front().source->first.column == collision.find("item") + 1 &&
+        !warm.get<pl::Tu>({unit}).object,
+        "a duplicate field in the tagged parent cites both names and publishes no partial shapes");
+
+  const auto rejects = [&](const std::string& text) {
+    enum_source(warm, unit, text, target, mode);
+    const auto& rejected = warm.get<pl::TuFront>(unit);
+    check(rejected.has_errors() && rejected.messages.size() == 1 && rejected.shapes.classes.empty() &&
+          !warm.get<pl::Tu>({unit}).object,
+          "unsupported inline members diagnose without publishing a layout");
+  };
+  enum_source(warm, unit, "struct Bundle { struct { int code; }; };\n", target, mode);
+  check(!warm.get<pl::TuFront>(unit).has_errors() &&
+        warm.get<Probe>(unit) == Probe::Value{{4, 4, 0}, {4, 4, 0}},
+        "an anonymous member still has a physical child type and enclosing field");
+  rejects("struct Bundle { struct { struct { int code; } deep; } first; };\n");
+  rejects("union Bundle { struct { int code; } first; };\n");
+
+  const std::string definition = "struct Bundle { struct { int code; } first; };\n";
+  if (mode == ast::Compatibility::clang) {
+    enum_source(warm, unit, definition + definition, target, mode);
+    check(!warm.get<pl::TuFront>(unit).has_errors() &&
+          warm.get<Probe>(unit) == Probe::Value{{4, 4, 0}, {4, 4, 0}} && warm.get<pl::Tu>({unit}).object,
+          "Clang accepts matching repeats and publishes the nested record and parent once");
+  } else {
+    rejects(definition + definition);
+  }
+  rejects(definition + "struct Bundle { struct { long code; } first; };\n");
+
+  check(identities && inspect(warm, original, ast::Builtin::int_) == identities &&
+        warm.get<Probe>(unit) == initial_layout && warm.get<pl::Tu>({unit}).object == object,
+        "repair restores the original tagged record and all three child layouts");
+}
+
+void tag_type_identity(const ast::Target& target, ast::Compatibility mode, bool tagged) {
   constexpr pl::TuId unit{0};
   const std::string forward =
       "struct Reading;\n"
@@ -8632,9 +9449,9 @@ void tag_type_identity(const ast::Target& target, ast::Compatibility mode) {
       // Anonymous enum layout is native-only (#3582). Keep the third
       // enum and same-spelled ordinary name on the WebAssembly models.
       (target.is_wasm() ? "enum Status : int; typedef int Reading;\n" : "enum { Reading = -1, Found };\n") +
-      "typedef struct {\n"
-      "  struct { struct Reading first; struct Other second; } payload;\n"
-      "} Envelope;\n";
+      (tagged ? "struct Envelope {\n" : "typedef struct {\n") +
+      "  struct { struct Reading first; struct Other second; } payload;\n" +
+      (tagged ? "};\n" : "} Envelope;\n");
   pl::Session session;
   enum_source(session, unit, forward, target, mode);
   const auto& pending = session.get<pl::TuFront>(unit);
@@ -9038,6 +9855,9 @@ int main() {
       structure_union_members(*target, mode);
       named_union_layout(*target, mode);
       named_int_bit_fields(*target, mode);
+      unnamed_int_bit_fields(*target, mode);
+      record_alignment_edits(*target, mode);
+      flexible_record_edits(*target, mode);
       record_pointer_alias_edits(*target, mode);
       prototype_restrict_edits(*target, mode);
       pointer_alias_lists(*target, mode);
@@ -9050,6 +9870,10 @@ int main() {
       record_extent_edits(*target, mode, true);
       record_extent_edits(*target, mode, false, 3);
       inline_record_members(*target, mode);
+      tagged_inline_record_members(*target, mode);
+      anonymous_record_members(*target, mode);
+      nested_record_offsets(*target, mode);
+      indexed_record_offsets(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
@@ -9127,7 +9951,8 @@ int main() {
                             &ast::wasm32_unknown, &ast::wasm64_unknown, &ast::wasm32_wasip1, &ast::wasm64_wasip1})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       fixed_enum_shapes(*target, mode);
-      tag_type_identity(*target, mode);
+      tag_type_identity(*target, mode, false);
+      if (!target->is_wasm()) tag_type_identity(*target, mode, true);
     }
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");

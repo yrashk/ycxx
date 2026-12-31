@@ -236,6 +236,8 @@ void file_scope_enum_casts(const ast::Target& target) {
     std::string_view anchor;
   };
   constexpr std::array rejected{
+      Rejected{"struct S { int a; }; enum { A = __builtin_offsetof(struct S, missing) };",
+               invalid_enumerator_value, "missing"},
       Rejected{"enum { A = (unsigned int) };", invalid_enumerator_value, "}"},
       Rejected{"enum { A = Self + 1 };", invalid_enumerator_value, "Self"},
       Rejected{"enum { A = Later, Later = 2 };", invalid_enumerator_value, "Later"},
@@ -315,7 +317,8 @@ void file_scope_assertions() {
       "static_assert(sizeof((1, 9 / 0)) == sizeof(int));\n"
       "static_assert((1LL << 32) == 4294967296LL);\n"
       "static_assert(false ? (1 << 4294967296ULL) : (1 << 30));\n"
-      "static_assert(1 || (2147483647 + 2));\n";
+      "static_assert(1 || (2147483647 + 2));\n"
+      "static_assert(alignof(volatile double) == 8 && _Alignof(const _Bool) == 1);\n";
   // #3597. N3096 §§6.2.1/7, 6.6/7–8, 6.7.2.2/11,14 and 6.7.11.
   constexpr std::string_view enumerator_assertions =
       "struct survey_step;\n"
@@ -376,10 +379,10 @@ void file_scope_assertions() {
     };
     const auto source = pp::preprocess(session, valid, file);
     const auto accepted = analyze(source.region);
-    check(source.diags.empty() && accepted && accepted->static_assertions.size() == 8 &&
+    check(source.diags.empty() && accepted && accepted->static_assertions.size() == 9 &&
           accepted->functions.empty() && accepted->objects.empty(),
           "accepted file-scope C assertions retain semantic declarations without native entities");
-    if (accepted && accepted->static_assertions.size() == 8) {
+    if (accepted && accepted->static_assertions.size() == 9) {
       const auto [token, node] = accepted->static_assertions.front();
       const auto assertion = in.ast.get<ast::StaticAssert>(node);
       const bool has_message = in.values.is<ast::VString>(assertion.message);
@@ -2095,6 +2098,21 @@ void sizeof_typedef_names() {
   // parenthesis is where its required operand is missing.
   reject("typedef long Capacity; int probe(void) { return sizeof((Capacity)); }", ")", expected_expression,
          "sizeof((Capacity)");
+  // #3630. Ordinary name lookup observes earlier declarations
+  // and a parameter hiding the synonym rules out a type-name.
+  {
+    const auto alignment_input = pp::preprocess(session,
+        "typedef unsigned short Row[7]; static_assert(alignof(Row) == 2); "
+        "int probe(void) { return _Alignof(Row); }", file);
+    const auto alignment_result = analyze(alignment_input.region);
+    check(alignment_input.diags.empty() && alignment_result && alignment_result->size() == 1 &&
+          alignment_result->front().definition,
+          "alignof on an array synonym uses element alignment in an assertion and a body");
+  }
+  reject("typedef void Empty; int probe(void) { return alignof(Empty); }",
+         "Empty", incomplete_alignof_type, "alignof");
+  reject("typedef short Row; int probe(int Row) { return _Alignof(Row); }",
+         "Row", unsupported_alignof_operand, "_Alignof");
   reject("int probe(void) { return sizeof(void); }", "void", incomplete_sizeof_type);
   reject("int probe(void) { return sizeof((void)0); }", "(", incomplete_sizeof_type);
   reject("int probe(void) { return sizeof((void)0) + 1; }", "(", incomplete_sizeof_type);
@@ -10380,6 +10398,78 @@ void record_definitions() {
           "the same members overlap in the union and occupy separate offsets in the distinct struct");
   }
   reject("typedef union { int code; long code; } Value;", "code", duplicate_member, true);
+  // #4793. N3096 §§6.7.2.1/3,20,24–29 and 7.21. A final array
+  // contributes alignment but no elements to the containing object.
+  enum class Tail { character, word, pointer, link, record };
+  struct FlexibleCase {
+    std::string_view text;
+    Tail element;
+  };
+  for (const auto& [text, element] : std::array{
+           FlexibleCase{"typedef struct { int x; char tail[]; } Pair; "
+                        "static_assert(sizeof(Pair) == 4 && __builtin_offsetof(Pair, tail) == 4);", Tail::character},
+           FlexibleCase{"typedef struct Packet { char n; long tail[]; } Packet; "
+                        "struct Packet { char n; long tail[]; }; "
+                        "static_assert(alignof(Packet) == 8 && sizeof(Packet) == 8); "
+                        "static_assert(__builtin_offsetof(struct Packet, tail) == 8);", Tail::word},
+           FlexibleCase{"typedef struct { long id; char kind; char tail[]; } Padded; "
+                        "static_assert(sizeof(Padded) == 16 && __builtin_offsetof(Padded, tail) == 9);",
+                        Tail::character},
+           FlexibleCase{"struct R { int n; void *tail[]; };", Tail::pointer},
+           FlexibleCase{"typedef struct Event Frozen; struct Slots { int n; Frozen *tail[]; };", Tail::link},
+           FlexibleCase{"struct Item { int x; }; struct Box { int n; struct Item tail[]; };", Tail::record},
+           FlexibleCase{"struct Bits { unsigned int used : 3; char tail[]; };", Tail::character}}) {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    const auto inspect = [&] {
+      if (!unit || unit->records.empty() || unit->records.back().members.size() < 2) return false;
+      const auto& tail = unit->records.back().members.back();
+      if (input.region.site(tail.name_token).offset != text.find("tail") || !in.types.is<ast::TArray>(tail.type))
+        return false;
+      const auto array = in.types.get<ast::TArray>(tail.type);
+      if (array.bound != ast::ConstId::none) return false;
+      const auto type = in.canonical(array.elem);
+      switch (element) {
+        case Tail::character: return type == ast::builtin(in, ast::Builtin::char_);
+        case Tail::word: return type == ast::builtin(in, ast::Builtin::long_);
+        case Tail::pointer: return type == ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+        case Tail::link: return type == ast::pointer_to(in, unit->records.front().type);
+        case Tail::record: return type == unit->records.front().type;
+      }
+      return false;
+    };
+    check(input.diags.empty() && inspect(), text);
+  }
+  {
+    constexpr std::string_view text =
+        "struct Packet { int n; char bytes[]; }; "
+        "union Envelope { struct Packet packet; long id; }; "
+        "struct Owner { struct Packet *first; struct Packet *links[2]; };";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 3 && unit->records[1].union_ &&
+          unit->records[1].members.size() == 2 && unit->records[1].members[0].type == unit->records[0].type &&
+          unit->records[2].members.size() == 2, text);
+  }
+  reject("struct Packet { char bytes[]; };", "[", unsupported_flexible_member);
+  reject("struct Packet { unsigned int : 3; char bytes[]; };", "[", unsupported_flexible_member);
+  reject("struct Packet { int n; char bytes[]; int x; };", "[", unsupported_flexible_member);
+  reject("struct Packet { int n; char bytes[]; }; struct Packet { int n; char bytes[1]; };",
+         "Packet", incompatible_struct_definition, true);
+  reject("struct Packet { int n; char bytes[]; }; struct Owner { struct Packet value; };",
+         "struct Packet value", flexible_record_element);
+  reject("typedef struct { int n; char bytes[]; } Packet; struct Owner { Packet values[3]; };",
+         "Packet values", flexible_record_element);
+  reject("struct Packet { int n; char bytes[]; }; union Envelope { struct Packet value; int id; }; "
+         "struct Owner { union Envelope nested; };", "union Envelope nested", flexible_record_element);
   reject("typedef union { int value; char tail[]; } Value;", "[", unsupported_flexible_member);
   reject("struct Opaque; typedef union { struct Opaque entry; int id; } Value;",
          "struct Opaque entry", incomplete_record_member, true, "Opaque;");
@@ -10482,7 +10572,32 @@ void record_definitions() {
   reject("typedef struct First Alias; typedef struct Second Alias;", "Alias", conflicting_typedef_type, true);
   reject("int Alias; typedef struct Tag Alias;", "Alias", object_name_conflict, true);
   reject("typedef struct Tag Alias; int Alias(void);", "Alias", ordinary_name_conflict, true);
-  reject("typedef const struct Tag Alias;", "Alias", unsupported_typedef_declarator);
+  // #4565. N3096 §§6.2.7, 6.7.3 and 6.7.8. Qualification belongs
+  // to the named type and survives both a synonym and tag completion.
+  {
+    constexpr std::string_view text =
+        "typedef const struct Tag Alias; typedef Alias View; int read(View *); "
+        "struct Tag { int key; }; int read(const struct Tag *);";
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, text, file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->functions.size() == 2, text);
+    if (unit && unit->functions.size() == 2) {
+      const auto& first = unit->functions.front();
+      const auto& second = unit->functions.back();
+      const auto params = in.seqs.elements(in.types.get<ast::TFunction>(first.declaration.type).params);
+      const auto pointer = params.size() == 1 ? in.canonical(params.front()) : ast::builtin(in, ast::Builtin::void_);
+      check(first.group.identity == second.group.identity && first.declaration.type == second.declaration.type &&
+            ast::is_pointer(in, pointer) && ast::cv_of(pointer) == ast::Cv::none &&
+            ast::cv_of(ast::pointee_of(in, pointer)) == ast::Cv::const_,
+            "the repeated declaration preserves a mutable pointer to const Tag");
+    }
+  }
+  reject("typedef struct Tag Alias; typedef const struct Tag Alias;", "Alias", conflicting_typedef_type, true);
+  reject("typedef volatile struct Tag Alias;", "Alias", unsupported_typedef_declarator);
   reject("typedef struct Tag Alias, View;", ",", unsupported_typedef_declarator);
   reject("typedef struct Tag Alias; Alias value;", "Alias", unsupported_record_use);
   reject("typedef struct { int x; } Pair; typedef Pair *(*Factory)(void);", "(*Factory", unsupported_typedef_declarator);
@@ -10584,10 +10699,10 @@ void record_definitions() {
          "Box", incompatible_struct_definition, true);
   // #3648, N3096 §§6.2.3/1, 6.7.2.1/2–3,15–19 and 6.7.2.3/9.
   // The outer field and each child have independent member namespaces.
-  {
-    constexpr std::string_view source_text =
-        "typedef struct { int key; const union { int key; } volatile first; "
-        "struct { int key; } second; } Pair;";
+  for (std::string_view source_text : {
+           "typedef struct { int key; const union { int key; } volatile first; struct { int key; } second; } Pair;",
+           "struct Pair { int key; const union { int key; } volatile first; struct { int key; } second; };",
+           "typedef struct Pair { int key; const union { int key; } volatile first; struct { int key; } second; } P;"}) {
     pp::Session session(host, config);
     ast::Interners in;
     std::pmr::monotonic_buffer_resource arena;
@@ -10621,7 +10736,30 @@ void record_definitions() {
   reject("typedef struct { union { int x; }; } Box;", "; } Box", unsupported_member_declarator);
   reject("typedef struct { union { int x; } *child; } Box;", "*child", unsupported_member_declarator);
   reject("typedef struct { union { int x; } child[3]; } Box;", "[", unsupported_member_declarator);
-  reject("struct Box { union { int x; } child; };", "union", unsupported_record_member);
+  reject("union Box { struct { int x; } child; };", "struct", unsupported_record_member);
+  // #4794. A repeated definition has fresh leaf bindings even before
+  // compatibility with the first definition has been checked.
+  reject("struct S { struct { int x; }; }; struct S { struct { int y; }; int y; };",
+         "y", duplicate_member, true);
+  reject("struct S { struct { int x; }; }; struct S { struct { int y; }; };",
+         "S", incompatible_struct_definition, true);
+  // #4074. A named field of a tagless type is not an anonymous member.
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    auto profile = config;
+    profile.compatibility = mode;
+    pp::Session session(host, profile);
+    for (std::string_view child : {"int", "long"}) {
+      const auto text = std::string("struct A { struct { int i; } x; }; struct A { struct { ") +
+                        std::string(child) + " i; } x; };";
+      ast::Interners in;
+      std::pmr::monotonic_buffer_resource arena;
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = c23::analyze_translation_unit(in, target, mode, ast::seed(file), item, input.region, &arena);
+      const bool matches = mode == ast::Compatibility::clang && child == "int";
+      check(input.diags.empty() && (matches ? unit.has_value() :
+            !unit && input.region.site(unit.error().at.offset).offset == text.rfind("A")), text);
+    }
+  }
   reject("typedef struct { union { struct { int x; } inner; } child; } Box;",
          "struct { int", unsupported_record_member);
   // #3654. N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.
@@ -10678,7 +10816,6 @@ void record_definitions() {
     };
     check(input.diags.empty() && inspect(), "a compatible raw tag repeat keeps the first written alias and CV layers");
   }
-  reject("typedef struct Event Frozen; struct Slots { int n; Frozen *items[]; };", "[", unsupported_flexible_member);
   reject("typedef struct Event *Handle; struct Slots { Handle *item; };", "*item", unsupported_member_declarator);
   reject("typedef struct A { int n; } A; typedef struct B { int n; } B; "
          "struct Slots { A *item; }; struct Slots { B *item; };", "Slots", incompatible_struct_definition, true);
@@ -10722,7 +10859,6 @@ void record_definitions() {
          "count]", unsupported_member_array_bound);
   reject("typedef struct { int n; char c; } Item; struct Box { Item values[1ULL << 60]; };",
          "1ULL", object_array_bound_too_large);
-  reject("struct Item { int x; }; struct Box { int n; struct Item values[]; };", "[", unsupported_flexible_member);
   reject("typedef struct { int n; } Item; struct Box { Item values[2][3]; };", "[3]", unsupported_member_array_rank);
   reject("typedef union { int n; } Item; struct Box { Item values[2]; };", "[", unsupported_member_declarator);
   reject("typedef struct { int n; } Item; typedef union { Item values[2]; } Box;",
@@ -10798,7 +10934,6 @@ void record_definitions() {
   reject("typedef struct { int **x; } Pair;", "**", unsupported_member_declarator);
   // N3096 §§6.7.2.1, 6.7.6.1–2 (#3542). The pointer is the
   // complete array element even if its pointee has no size.
-  reject("struct R { int n; void *x[]; };", "[", unsupported_flexible_member);
   reject("struct R { void *x[0]; };", "0", invalid_object_array_bound);
   reject("struct R { void *x[n]; };", "n]", unsupported_member_array_bound);
   reject("struct R { void *x[1152921504606846976ULL]; };", "1152", object_array_bound_too_large);
@@ -10826,7 +10961,6 @@ void record_definitions() {
   reject("typedef struct { int x[0]; } Pair;", "0", invalid_object_array_bound);
   reject("typedef struct { int x[4611686018427387904ULL]; } Pair;", "4611", object_array_bound_too_large);
   reject("typedef struct { int x[2]; int x; } Pair;", "x", duplicate_member, true);
-  reject("typedef struct { int x; char tail[]; } Pair;", "[", unsupported_flexible_member);
   reject("typedef struct { int x[n]; } Pair;", "n]", unsupported_member_array_bound);
   // #3770. Distinguish nonconstant syntax, constraints and missing delimiters.
   reject("typedef struct { int x[2 1]; } Pair;", "1]", unsupported_member_array_bound);
@@ -16819,6 +16953,11 @@ int main() {
   reject.operator()<c23::PrototypeError>("int before(int count); int after(int values[count]);", "count", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter && error.token == 13;
   });
+  reject.operator()<c23::PrototypeError>(
+      "typedef struct Row { int x; int y; } Item; void f(int Item, int a[__builtin_offsetof(Item, y)]);",
+      "__builtin_offsetof", {}, [](auto error) {
+        return error.problem == c23::PrototypeProblem::unsupported_array_bound;
+      });
   reject.operator()<c23::PrototypeError>("int q(int n, int values[n + 1]);", "+", {}, [](auto error) {
     return error.problem == c23::PrototypeProblem::unsupported_array_bound;
   });
