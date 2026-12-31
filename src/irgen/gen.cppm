@@ -2423,6 +2423,11 @@ class Gen {
       auto c = get<ast::ImplicitConversion>(e);
       if (c.conversion == ast::ConversionKind::lvalue_to_rvalue) return lvalue(child(e, c.operand));
     }
+    // N3096 §§6.2.4, 6.5.16.1. The callee may read the old target.
+    // Give the result its own storage until the full expression ends.
+    if (ordinary_call_expression(e) && class_prvalue(info(e)) && cls(info(e).type) == TypeClass::record &&
+        destructor_of(info(e).type) == ast::EntityId::none)
+      return materialize_value(e, e, info(e).type);
     unsupported(e, "as a class prvalue");
   }
   void copy(const Place& dst, const Place& src) {

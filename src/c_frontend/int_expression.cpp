@@ -305,7 +305,7 @@ std::optional<u32> compound_literal_brace(const pp::Region& region, u32 begin, u
 struct CallSite {
   const IntExpression* indirect = nullptr;
   bool designator_effect = false;
-  std::optional<ast::QualType> record_destination = std::nullopt;
+  bool record_value = false;
 };
 
 class Parser {
@@ -871,7 +871,7 @@ private:
   enum class SlotAddress { none, local, field };
 
   Expression call(u32& depth, DirectName designator, CallSite site = {}) {
-    auto [indirect, designator_effect, record_destination] = site;
+    auto [indirect, designator_effect, record_value] = site;
     using enum DirectIntCallProblem;
     std::optional<u32> callee_token;
     const auto fail = [&](u32 at, DirectIntCallProblem problem) {
@@ -952,12 +952,10 @@ private:
       return calls_->lookup_member &&
              admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
     };
-    // N3096 §§6.5.2.2/1, 6.7.10/14. Both ends of the call
-    // must agree on the result object and see a supported layout.
-    // Only the outer call consumes the initializer destination.
-    if (record_destination &&
-        (indirect || !in_.same_type(fn.ret, *record_destination) || !supported_record(fn.ret)))
-      return failure_at(begin, IntExpressionProblem::incompatible_structure_initializer);
+    // N3096 §6.5.2.2/1. Only the outer call supplies the structure.
+    // Check layout here and nominal compatibility at the use site.
+    if (record_value && (indirect || !in_.types.is<ast::TClass>(fn.ret) || !supported_record(fn.ret)))
+      return fail(designator.token, unsupported_prototype);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (indirect && (!callback_result || !std::ranges::all_of(params, [&](auto p) {
@@ -966,7 +964,7 @@ private:
                  record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
-        (!discarded_void && !enum_call && !record_result && !factory && !record_destination &&
+        (!discarded_void && !enum_call && !record_result && !factory && !record_value &&
          !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
         return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
@@ -3017,12 +3015,14 @@ private:
     const bool result = use == CopyUse::result;
     const auto mismatch = result ? unsupported_structure_return_operand
                          : assignment ? incompatible_structure_source : incompatible_structure_initializer;
-    // A returned value already initializes the result object. Do not
-    // read it as an lvalue or materialize a second temporary.
-    if (use == CopyUse::initialization && kind() == Tk::identifier &&
+    // N3096 §§6.5.16.1 and 6.7.10. A call produces a value directly.
+    // Only a designated source below requires an lvalue conversion.
+    if ((assignment || use == CopyUse::initialization) && kind() == Tk::identifier &&
         pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren) {
-      auto value = call(depth, {rhs, rhs + 1}, {.record_destination = type});
-      if (value && kind() != Tk::eof) return failure(mismatch);
+      auto value = call(depth, {rhs, rhs + 1}, {.record_value = true});
+      if (value && (!in_.same_type(value->type, type) ||
+                    (kind() != Tk::eof && !(assignment && kind() == Tk::comma))))
+        return failure_at(rhs, mismatch);
       return value;
     }
     const auto designator = [&]() -> Expression {
