@@ -19,6 +19,9 @@ set_tests_properties(daemon.c23_static_arrays PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_scalar_conversions
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_scalar_conversions.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_scalar_conversions PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_post_store_guards
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_post_store_guards.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_post_store_guards PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_tagless_definition_formals
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_tagless_definition_formals.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_tagless_definition_formals PROPERTIES LABELS "daemon;compat")

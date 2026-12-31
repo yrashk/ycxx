@@ -2455,6 +2455,7 @@ tests = [
   "expressions/integer-enumerator-stores/store.run.c",
   "expressions/loop-comma/unknown-later-target.reject.c",
   "expressions/member_address/address.run.c",
+  "expressions/null-store-guards/unresolved-second-condition.reject.c",
   "expressions/return-enumerators/codes.run.c",
   "expressions/return-enumerators/later.reject.c",
   "expressions/return-enumerators/unselected.reject.c",
@@ -9119,6 +9120,7 @@ title = "General"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/null-store-guards/ordered.run.c",
   "loop-jumps/do-scope.reject.c",
   "loop-scope/while-local-out-of-scope.reject.c",
   "loop-scope/while-shadow-order.run.c",
@@ -9157,6 +9159,7 @@ tests = [
   "block-typedefs/restore.run.c",
   "expressions/guard-call-return/returning-calls.run.c",
   "expressions/nested-structure-links/shadow.run.c",
+  "expressions/null-store-guards/ordered.run.c",
   "expressions/void-record-forward/dispatch.run.c",
   "local-record-groups/between.run.c",
   "local-record-groups/identity.run.c",
@@ -9186,6 +9189,7 @@ tests = [
   "expressions/discard_record_pointer/discard.run.c",
   "expressions/enum-statement-context/stores.run.c",
   "expressions/guard-call-return/returning-calls.run.c",
+  "expressions/null-store-guards/ordered.run.c",
   "expressions/opaque-call-arguments/forward.run.c",
   "expressions/void-record-forward/dispatch.run.c",
   "group-void/statements.run.c",
@@ -9231,6 +9235,8 @@ tests = [
   "expressions/guard-call-return/returning-calls.run.c",
   "expressions/indirect_field_call/invoke.run.c",
   "expressions/loop_field_reads/loop.run.c",
+  "expressions/null-store-guards/ordered.run.c",
+  "expressions/null-store-guards/unresolved-second-condition.reject.c",
   "expressions/opaque-enum-field/check.run.c",
   "expressions/pointer-return-guards/pointer-guards.run.c",
   "expressions/pointer-return-guards/select.run.c",
@@ -9511,6 +9517,7 @@ tests = [
   "expressions/named_result/opaque.reject.c",
   "expressions/named_result/provider.run.c",
   "expressions/nested_transport/transport.run.c",
+  "expressions/null-store-guards/ordered.run.c",
   "expressions/pointer_field_index/discard.reject.c",
   "expressions/pointer_transport/transport.run.c",
   "expressions/record-result-locals/discard.reject.c",

@@ -939,6 +939,109 @@ void cpp_specialization_definition() {
         "a C++ specialization call resolves to the selected function template");
 }
 
+// #3920. N3096 §§6.8, 6.8.2–3, 6.8.4.1 and 6.8.6.4.
+void returning_guards_after_null_store() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-post-store/guards.c";
+  const std::string text =
+      "typedef int (*Gate)(int);\n"
+      "struct Job { int tag; const char *message; Gate ready; };\n"
+      "typedef struct Job *JobRef;\n"
+      "int advance(JobRef job, int level) {\n"
+      "  if (job == nullptr) return -1;\n"
+      "  job->message = 0;\n"
+      "  if (job->ready == (Gate)0) return -2;\n"
+      "  if (level == 7) return -3;\n"
+      "  return level;\n"
+      "}\n";
+  pl::Session session;
+  source(session, file, text);
+  for (const auto* name : {"message", "ready"}) {
+    const auto use = static_cast<ast::u32>(text.rfind(name));
+    const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), use});
+    check(site && site->path == file && site->offset == text.find(name),
+          "the store and the subsequent guard each resolve to their own member declaration");
+  }
+  const auto& unit = session.get<pl::TuUnit>(tu);
+  const auto entity = std::ranges::find(unit.entities, std::string_view("advance"), &pl::Entity::name);
+  if (entity == unit.entities.end()) {
+    check(false, "define the C body containing both post-store guards");
+    return;
+  }
+  const auto fn = std::ranges::find(unit.functions, entity->id, &pl::FunctionDef::entity);
+  auto& in = session.interners();
+  if (fn == unit.functions.end() || !in.ast.is<ast::Compound>(fn->body.tree)) {
+    check(false, "retain the complete C post-store guard body");
+    return;
+  }
+  const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn->body.tree).stmts);
+  if (stmts.size() != 5 || !in.ast.is<ast::If>(stmts[0].id) || !in.ast.is<ast::ExprStmt>(stmts[1].id) ||
+      !in.ast.is<ast::If>(stmts[2].id) || !in.ast.is<ast::If>(stmts[3].id) || !in.ast.is<ast::Return>(stmts[4].id)) {
+    check(false, "retain the pre-guard, store, two following guards and terminal return in lexical order");
+    return;
+  }
+  const auto at = [&](std::uint32_t relative) {
+    return session.byte_offset(tu, {fn->item, fn->body_offset + relative});
+  };
+  const auto guard = [&](ast::Child statement, std::string_view condition, std::string_view returned) {
+    const auto node = in.ast.get<ast::If>(statement.id);
+    return node.else_.id == ast::NodeId::none && in.ast.is<ast::Return>(node.then_.id) &&
+        at(statement.at) == text.find(condition) - 4 &&
+        at(statement.at + node.condition.at) == text.find(condition) &&
+        at(statement.at + node.condition.at + in.ast.width(node.condition.id)) == text.find(returned) - 2 &&
+        at(statement.at + node.then_.at) == text.find(returned) &&
+        at(statement.at + node.then_.at + in.ast.width(node.then_.id) - 1) == text.find(returned) + returned.size() &&
+        node.then_.at + in.ast.width(node.then_.id) == in.ast.width(statement.id);
+  };
+  check(guard(stmts[0], "job == nullptr", "return -1") &&
+        guard(stmts[2], "job->ready ==", "return -2") && guard(stmts[3], "level == 7", "return -3") &&
+        at(stmts[1].at) == text.find("job->message") && at(stmts[4].at) == text.find("return level"),
+        "preserve written condition, member assignment and return locations in the common AST");
+
+  const auto& lowered = session.get<pl::FunctionIr>({tu, entity->id});
+  const auto inspect = [&] {
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& body = *lowered.body;
+    const auto ret = [&](ir::BlockId block) { return body.node(body.terminator(block)).op == ir::Op::ret; };
+    const auto entry = body.terminator(ir::BlockId{0});
+    const auto entry_edges = body.succs_of(entry);
+    if (body.node(entry).op != ir::Op::cond_br || entry_edges.size() != 2 || !ret(entry_edges[0].target)) return false;
+    const auto store_block = entry_edges[1].target;
+    const auto nodes = body.nodes_of(store_block);
+    const auto address = std::ranges::find_if(nodes, [&](auto node) {
+      if (body.node(node).op != ir::Op::ptr_member) return false;
+      const auto steps = body.imms_of(node);
+      return steps.size() == 3 && steps[2] == ir::encode({ir::Step::field, 1u});
+    });
+    if (address == nodes.end()) return false;
+    const auto slot = body.results_of(*address).front();
+    if (std::ranges::count_if(nodes, [&](auto node) {
+      const auto operands = body.operands_of(node);
+      return body.node(node).op == ir::Op::store && operands.size() == 3 && operands[1] == slot;
+    }) != 1) return false;
+    const auto first = body.terminator(store_block);
+    const auto first_edges = body.succs_of(first);
+    if (body.node(first).op != ir::Op::cond_br || first_edges.size() != 2 || !ret(first_edges[0].target)) return false;
+    const auto second = body.terminator(first_edges[1].target);
+    const auto second_edges = body.succs_of(second);
+    return body.node(second).op == ir::Op::cond_br && second_edges.size() == 2 &&
+        ret(second_edges[0].target) && ret(second_edges[1].target);
+  };
+  check(inspect() && session.get<pl::Tu>({tu}).object,
+        "the null store lies on the pre-guard false path before either later return");
+
+  auto invalid = text;
+  invalid.replace(invalid.find("level == 7"), 5, "missing");
+  source(session, file, invalid);
+  const auto& front = session.get<pl::TuFront>(tu);
+  check(front.has_errors() && front.messages.size() == 1 &&
+        front.messages.front().text == "invalid or unsupported C expression" &&
+        front.messages.front().offset == invalid.find("missing") && !session.get<pl::Tu>({tu}).object &&
+        session.get<pl::TuUnit>(tu).functions.empty(),
+        "diagnose the second post-store condition at its missing name without publishing a partial body");
+}
+
 void write_fixture(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -996,6 +1099,7 @@ int main(int argc, char** argv) {
                     "case 0 ? 1 : (2 << 3): n += 3; break; default: ; } return n; }");
     complete_struct_typedef_sizeof();
     enum_call_returning_guards();
+    returning_guards_after_null_store();
     discarded_enum_calls();
     cpp_specialization_definition();
     resident_cases();
