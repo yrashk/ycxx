@@ -13797,9 +13797,13 @@ void layout_constant_edits(const std::string& root, const std::string& first, co
       const auto literal = tree.get<ast::Literal>(expr.id);
       const auto expected = ast::int_value(in, target, size_type, edited ? after : before);
       const auto offset = fn.body_offset + body.front().at + expr.at;
+      // byte_offset points to the start of the last token. These
+      // queries end in either a closing paren or the field name.
+      const auto end = root.find(';', pos);
+      const auto last = root[end - 1] == ')' ? end - 1 : root.rfind("->", end) + 2;
       if (literal.info.type != size_type || literal.value != expected ||
           s.byte_offset(tu, {fn.item, offset}) != pos + 7 ||
-          s.byte_offset(tu, {fn.item, offset + tree.width(expr.id) - 1}) != root.find(';', pos) - 1) return false;
+          s.byte_offset(tu, {fn.item, offset + tree.width(expr.id) - 1}) != last) return false;
       pos = root.find("return ", pos + 1);
       const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
       if (!generated.body || !ir::verify(*generated.body)) return false;
@@ -13886,6 +13890,48 @@ void direct_record_offsets() {
   reject("struct Opaque; enum { Bad = __builtin_offsetof(struct Opaque, key) };", "Opaque");
   reject("struct Bits { unsigned int key : 3; }; static_assert(__builtin_offsetof(struct Bits, key) == 0);", "key");
   reject(first + "unsigned long f(void) { return __builtin_offsetof(Item, absent); }", "absent");
+}
+
+// #4551. N3096 §§6.3.2.1, 6.5.2.3–4 and 6.5.3.4.
+// The postfix operand must be modifiable even though it is not evaluated.
+void postfix_record_array_sizes() {
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Buffer { char prefix; int items[3]; int tail; };\n";
+  const std::string wider = "\nstruct Buffer { char prefix; int items[7]; int tail; };\n";
+  const std::string removed = "struct Buffer { char prefix; int other[7]; int tail; };\n";
+  const auto root = std::string(field_include) +
+      "unsigned long extent(struct Buffer *p) { return sizeof(p++->items); }\n"
+      "unsigned long grouped(struct Buffer *p) { return sizeof((p++)->items); }\n"
+      "unsigned long view(const struct Buffer *p) { return sizeof p++->items; }\n";
+  layout_constant_edits(root, first, wider, removed, "items", {{12, 28}, {12, 28}, {12, 28}});
+  pl::Session s;
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject(first + "int f(struct Buffer *const p) { return sizeof(p++->items); }", "++");
+  reject("struct Buffer; int f(struct Buffer *p) { return sizeof(p++->items); }", "++");
+  reject(first + "int f(struct Buffer *p) { return sizeof(p++->absent); }", "absent");
+  const auto evaluated = first + "int *first(struct Buffer *p) { return p->items; }\n"
+      "int take(int *p) { return *p++; }\n";
+  source(s, field_file, evaluated);
+  const auto& unit = s.get<pl::TuUnit>(tu);
+  check(s.get<pl::Tu>({tu}).object && unit.functions.size() == 2, evaluated);
+  if (unit.functions.size() != 2) return;
+  const auto& decay = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+  const auto& post = s.get<pl::FunctionIr>({tu, unit.functions.back().entity});
+  // Array decay projects the items field, then its first element.
+  std::vector<std::uint64_t> steps;
+  if (decay.body) {
+    for (auto n : decay.body->nodes_of(ir::BlockId{0}))
+      if (decay.body->node(n).op == ir::Op::ptr_member) steps.push_back(decay.body->imms_of(n).back());
+  }
+  check(steps == std::vector<std::uint64_t>{ir::encode({ir::Step::field, 1}), ir::encode({ir::Step::elem, 0})} &&
+        post.body && std::ranges::count(post.body->nodes, ir::Op::ptr_add, &ir::Node::op) == 1 &&
+        std::ranges::count(post.body->nodes, ir::Op::load, &ir::Node::op) == 2,
+        "evaluated member decay projects the array and evaluated postfix advances its pointer once");
 }
 
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
@@ -22311,6 +22357,7 @@ int main(int argc, char** argv) {
     fallthrough_enum_conditions();
     cast_allocator_returns();
     direct_record_offsets();
+    postfix_record_array_sizes();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

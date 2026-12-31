@@ -1444,6 +1444,12 @@ private:
             // or a null test can read the pointer without a layout.
             // Arrow access separately requires a completed definition.
             if (record_pointer(in_, type)) {
+              // N3096 §§6.5.2.4, 6.5.3.4. Check the slot without
+              // reading its value. The postfix operator checks modifiability.
+              if (unevaluated_ && measured_update_ == pos_) {
+                ++pos_;
+                return int_local_designator(builder_, type, *slot);
+              }
               // A simple reassignment may advance an initialized local.
               const bool target = !(local.flags & sema::local_flag::parameter) && discarded_root_ == pos_ &&
                                   pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
@@ -1714,10 +1720,14 @@ private:
   Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
     using enum IntExpressionProblem;
     const auto type = object.type;
+    const bool record_step = unevaluated && !prefix && measured_update_ == begin &&
+        object.category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none &&
+        record_pointer(in_, type) && calls_ && calls_->lookup_member &&
+        calls_->lookup_member->complete(ast::pointee_of(in_, type));
     // Grouping and sizeof can preserve a field designator. Apply
     // the same member limit even when the operator is outside it.
     if ((object.member_declaration && !admitted_integer_value(in_, type) && !integer_pointer_field(type)) ||
-        !modifiable_scalar(in_, object) ||
+        (!record_step && !modifiable_scalar(in_, object)) ||
         (ast::is_pointer(in_, type) && ast::is_void(in_, ast::pointee_of(in_, type))))
       return std::unexpected(IntExpressionError{op_at, invalid_update_target, std::nullopt, begin});
     if (!unevaluated) ++effects_;
@@ -2200,6 +2210,9 @@ private:
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
     }
+    if (left && unevaluated_ && measured_update_ && begin <= *measured_update_ &&
+        kind() == Tk::arrow && record_pointer(in_, left->type))
+      return field_suffix(left, begin, depth, FieldUse::scalar);
     return left;
   }
 
@@ -2506,11 +2519,18 @@ private:
     // measured without a read. Nested arithmetic still requires values.
     const auto saved_measurement = measured_name_;
     const auto saved_row = measured_row_;
+    const auto saved_update = measured_update_;
     if (measured) {
       auto row = at;
       while (row < end_ && region_.tokens[row].kind == Tk::l_paren && row - at < max_depth) ++row;
       if (row + 1 < end_ && region_.tokens[row].kind == Tk::identifier && region_.tokens[row + 1].kind == Tk::l_square)
         measured_row_ = row;
+      // Only grouping can separate the postfix update from the arrow.
+      if (row + 1 < end_ && region_.tokens[row].kind == Tk::identifier && step(region_.tokens[row + 1].kind)) {
+        auto after = row + 2;
+        while (after < end_ && after - (row + 2) < row - at && region_.tokens[after].kind == Tk::r_paren) ++after;
+        if (after < end_ && region_.tokens[after].kind == Tk::arrow) measured_update_ = row;
+      }
       if (const auto name = direct_name()) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
         if (next != Tk::l_square && next != Tk::l_paren && next != Tk::arrow && next != Tk::period && !step(next))
@@ -2522,6 +2542,7 @@ private:
     unevaluated_ = saved;
     measured_name_ = saved_measurement;
     measured_row_ = saved_row;
+    measured_update_ = saved_update;
     address_name_ = saved_name;
     negated_name_ = saved_negation;
     record_operand_site_ = saved_site;
@@ -3473,7 +3494,7 @@ private:
   u32 frames_ = 0;
   u32 root_ = 0;
   std::optional<u32> assignment_site_;
-  std::optional<u32> measured_name_, measured_row_;
+  std::optional<u32> measured_name_, measured_row_, measured_update_;
   std::optional<u32> address_name_;
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
