@@ -13159,6 +13159,104 @@ void assigned_enum_comparisons() {
   }
 }
 
+// #4781. N3096 §§6.5.2.2, 6.5.9, 6.5.13–14 and 6.5.16.1.
+// Reading the old value of ok controls whether the provider runs.
+void short_circuit_enum_assignments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string api = "typedef enum { Stop, Go } Action;\nStatus run(int); Status step(Action);\n";
+  const auto first = "typedef enum { Bad = -1, Good = 0 } Status;\n" + api;
+  const auto moved = "\ntypedef enum { Bad = -1, Good = 13 } Status;\n" + api;
+  const auto root = std::string(field_include) +
+      "int both(int seed, int x) { int ok = seed; ok = ok && (run(x) == Good); return ok; }\n"
+      "int either(int seed, Action x) { int ok = seed; ok = ok || (step(x) == Good); return ok; }\n";
+  field_edits(root, first, moved,
+      {{first + "Status run(Status);\n", "run"},
+       {"typedef enum { Bad = -1, Other = 0 } Status;\n" + api, "Good"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto boolean = ast::builtin(in, ast::Builtin::bool_);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const std::string_view name = i ? "step" : "run";
+      const auto callee = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (callee == unit.entities.end() || slots.size() != 3 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto arg = in.canonical(slots[1].type);
+      const auto nominal = in.canonical(in.types.get<ast::TFunction>(in.canonical(callee->type)).ret);
+      if (!in.types.is<ast::TEnum>(nominal) || (i ? !in.types.is<ast::TEnum>(arg) : arg != integer) || nominal == arg)
+        return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 3 || !tree.is<ast::ExprStmt>(body[1].id)) return false;
+      const auto convert = [&](ast::NodeId id, ast::ConversionKind kind, ast::QualType type) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return ast::NodeId::none;
+        const auto cast = tree.get<ast::ImplicitConversion>(id);
+        return cast.conversion == kind && cast.info.type == type ? cast.operand.id : ast::NodeId::none;
+      };
+      const auto expr = tree.get<ast::ExprStmt>(body[1].id).expr;
+      const auto assignment = convert(expr.id, ast::ConversionKind::to_void, ast::builtin(in, ast::Builtin::void_));
+      if (assignment == ast::NodeId::none || !tree.is<ast::ScalarAssign>(assignment)) return false;
+      const auto store = tree.get<ast::ScalarAssign>(assignment);
+      const auto op = convert(store.rhs.id, ast::ConversionKind::integral, integer);
+      if (store.op != ast::AssignOp::assign || store.info.type != integer || !tree.is<ast::LocalRef>(store.lhs.id) ||
+          tree.get<ast::LocalRef>(store.lhs.id).local != 2 || op == ast::NodeId::none ||
+          !tree.is<ast::OrderedBinary>(op)) return false;
+      const auto logical = tree.get<ast::OrderedBinary>(op);
+      if (logical.op != (i ? ast::OrderedOp::logical_or : ast::OrderedOp::logical_and) || logical.info.type != boolean)
+        return false;
+      const auto left = convert(logical.lhs.id, ast::ConversionKind::boolean, boolean);
+      const auto right = convert(logical.rhs.id, ast::ConversionKind::boolean, boolean);
+      if (left == ast::NodeId::none || right == ast::NodeId::none || !tree.is<ast::Paren>(right)) return false;
+      const auto old = convert(left, ast::ConversionKind::lvalue_to_rvalue, integer);
+      if (old == ast::NodeId::none || !tree.is<ast::LocalRef>(old) || tree.get<ast::LocalRef>(old).local != 2)
+        return false;
+      const auto test = convert(tree.get<ast::Paren>(right).operand.id, ast::ConversionKind::integral, integer);
+      if (test == ast::NodeId::none || !tree.is<ast::Binary>(test)) return false;
+      const auto cmp = tree.get<ast::Binary>(test);
+      const auto called = convert(cmp.lhs.id, ast::ConversionKind::integral, integer);
+      if (cmp.op != ast::BinaryOp::eq || called == ast::NodeId::none || !tree.is<ast::Call>(called) ||
+          tree.get<ast::Call>(called).function != callee->id || !tree.is<ast::Literal>(cmp.rhs.id) ||
+          ast::int_bits(in, tree.get<ast::Literal>(cmp.rhs.id).value) != ast::Bits128{layout == first ? 0u : 13u, 0})
+        return false;
+      const auto pos = i ? root.rfind("Good") : root.find("Good");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      if (!site || site->path != field_header || site->offset != layout.find("Good")) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto branch = g.terminator(ir::BlockId{0});
+      const auto edges = g.succs_of(branch);
+      if (g.node(branch).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target ||
+          std::ranges::count(g.nodes, ir::Op::call, &ir::Node::op) != 1 ||
+          std::ranges::count(g.nodes, ir::Op::icmp, &ir::Node::op) != 1) return false;
+      const auto taken = g.nodes_of(edges[i].target);
+      const auto opcode = [&](ir::NodeId id) { return g.node(id).op; };
+      const auto invoke = std::ranges::find(taken, ir::Op::call, opcode);
+      const auto compare = std::ranges::find(taken, ir::Op::icmp, opcode);
+      if (invoke == taken.end() || compare == taken.end() || g.imms_of(*invoke).front() != std::to_underlying(callee->id) ||
+          g.value(g.operands_of(*invoke).back()).type != ir::Ty::of(arg) ||
+          g.value(g.results_of(*invoke).back()).type != ir::Ty::of(nominal)) return false;
+      const auto promotion = ir::NodeId(g.value(g.operands_of(*compare).front()).def);
+      if (g.node(promotion).op != ir::Op::iconv || g.operands_of(promotion).front() != g.results_of(*invoke).back())
+        return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (auto name : {"run", "Good"}) {
+    const auto text = first + "int f(int x) { int " + name +
+        " = 1; int ok = x; ok = ok && (run(x) == Good); return ok; }";
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(name), text);
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21574,6 +21672,7 @@ int main(int argc, char** argv) {
     callback_parameter_guards();
     subscripted_record_sizes();
     assigned_enum_comparisons();
+    short_circuit_enum_assignments();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

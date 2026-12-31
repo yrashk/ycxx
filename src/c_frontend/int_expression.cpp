@@ -1030,7 +1030,15 @@ private:
         const auto enum_argument = [&]() -> Expression {
           if (kind() == Tk::l_paren) return unary(arg_depth, SlotAddress::none, parameter_type);
           if (!named_argument || !calls_->find_slot) return fail(at, unsupported_argument);
-          const auto slot = (*calls_->find_slot)(in_.names.intern(region_.name(region_.tokens[at])));
+          const auto actual = in_.names.intern(region_.name(region_.tokens[at]));
+          // N3096 §§6.5.2.2, 6.5.16.1. Ordinary enumerators are int
+          // expressions. Convert to the nominal formal as for a store.
+          if (auto value = enumerator(actual)) {
+            if (!*value) return std::move(*value);
+            arg_depth = 2;
+            return IntExpression{integer_store_value(in_, builder_, **value, parameter_type), parameter_type};
+          }
+          const auto slot = (*calls_->find_slot)(actual);
           if (!slot || *slot >= calls_->locals.size()) return fail(at, unsupported_argument);
           const auto& local = calls_->locals[*slot];
           if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type) ||
@@ -1334,6 +1342,24 @@ private:
 
   enum class PrimaryUse { ordinary, designate_slot, field_receiver };
 
+  // N3096 §§6.2.1, 6.6/8, 6.7.2.2/11,14. An ordinary enumerator
+  // is an int value. Resolve it even in a skipped operand. Body
+  // bindings take precedence, including ones we cannot read.
+  std::optional<Expression> enumerator(ast::NameId name) {
+    if (!allow_enumerator_ || !calls_ || !calls_->lookup_enumerator ||
+        (calls_->hidden && (*calls_->hidden)(name)))
+      return std::nullopt;
+    const auto value = (*calls_->lookup_enumerator)(name, pos_);
+    if (!value) return failure(value.error());
+    if (*value == ast::ConstId::none) return std::nullopt;
+    const auto type = ast::builtin(in_, ast::Builtin::int_);
+    if (!in_.values.is<ast::VInt>(*value) || in_.values.get<ast::VInt>(*value).type != type)
+      return failure(IntExpressionProblem::unsupported_identifier_operand);
+    ++pos_;
+    const auto node = builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, *value}, 1);
+    return Expression(std::in_place, node, type);
+  }
+
   Expression primary(u32& depth, PrimaryUse use = PrimaryUse::ordinary) {
     using enum IntExpressionProblem;
     if (const auto name = call_designator(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
@@ -1341,25 +1367,8 @@ private:
     switch (kind()) {
       case Tk::identifier: {
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
-        // N3096 §§6.2.1, 6.6/8, 6.7.2.2/11,14. An ordinary enumerator
-        // is an int value. Resolve it even in a skipped operand. Body
-        // bindings take precedence, including ones we cannot read.
-        const auto enumerator = [&]() -> std::optional<Expression> {
-          if (!allow_enumerator_ || !calls_ || !calls_->lookup_enumerator ||
-              (calls_->hidden && (*calls_->hidden)(name)))
-            return std::nullopt;
-          const auto value = (*calls_->lookup_enumerator)(name, pos_);
-          if (!value) return failure(value.error());
-          if (*value == ast::ConstId::none) return std::nullopt;
-          const auto type = ast::builtin(in_, ast::Builtin::int_);
-          if (!in_.values.is<ast::VInt>(*value) || in_.values.get<ast::VInt>(*value).type != type)
-            return failure(unsupported_identifier_operand);
-          ++pos_;
-          const auto node = builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, *value}, 1);
-          return Expression(std::in_place, node, type);
-        };
         if (constant_ || guard_enumerator_ == pos_) {
-          if (auto value = enumerator()) return std::move(*value);
+          if (auto value = enumerator(name)) return std::move(*value);
           if (guard_enumerator_ == pos_) return failure(expected_guard_enumerator);
         }
         // Only an unevaluated sizeof operand can use an object's type.
@@ -1489,7 +1498,7 @@ private:
           // An unsupported local or self-reference still hides an outer object.
           if (index.error() != unresolved_identifier) return failure(index.error());
           if (!constant_) {
-            if (auto value = enumerator()) return std::move(*value);
+            if (auto value = enumerator(name)) return std::move(*value);
           }
           if (!calls_ || !calls_->lookup_object) return failure(index.error());
           const auto object = (*calls_->lookup_object)(name);
@@ -2999,6 +3008,16 @@ private:
       if (simple && local && type == ast::builtin(in_, ast::Builtin::int_) && calls_ && calls_->enum_call) {
         auto first = start;
         while (first < end_ && region_.tokens[first].kind == Tk::l_paren) ++first;
+        // N3096 §§6.5.13–14. Only open the comparison site. The
+        // shared ordered binary builder owns both short-circuit edges.
+        if (first + 1 < end_ && region_.tokens[first].kind == Tk::identifier) {
+          const auto op = sema::common_binary_operator(region_.tokens[first + 1].kind);
+          if (op && (op->precedence == sema::BinaryPrecedence::logical_and ||
+                     op->precedence == sema::BinaryPrecedence::logical_or)) {
+            first += 2;
+            while (first < end_ && region_.tokens[first].kind == Tk::l_paren) ++first;
+          }
+        }
         if (first + 1 < end_ && region_.tokens[first].kind == Tk::identifier &&
             region_.tokens[first + 1].kind == Tk::l_paren) {
           enum_guard_start_ = first;
