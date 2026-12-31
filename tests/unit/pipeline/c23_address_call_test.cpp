@@ -9978,9 +9978,47 @@ void tagless_pointer_results() {
       check(rejected("LoadRef pick(Borrowed value) { return value; }\n", "value", incompatible) &&
             rejected("LoadRef pick(SeparateLoad *value) { return value; }\n", "value", incompatible),
             "discarded pointee const and distinct nominal referents diagnose the returned operand");
-      check(rejected("Borrowed pick(LoadRef value) { return value; }\n", "value",
-                     "adding pointee qualification in a C record pointer return is unsupported"),
-            "a valid qualification addition remains deferred at the operand");
+      // #4559. Adding const preserves the nominal referent for both
+      // tagless aliases and incomplete named structures.
+      const auto qualified_result = [&] {
+        const auto& unit = warm.get<pl::TuUnit>(tu);
+        if (unit.front_failed || unit.functions.size() != 1) return false;
+        const auto& fn = unit.functions.front();
+        auto& in = warm.interners();
+        const auto& tree = in.ast;
+        const auto slots = in.seqs.elements(fn.body.locals);
+        if (slots.size() != 1 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto pointer = in.canonical(slots.front().type);
+        if (!ast::is_pointer(in, pointer)) return false;
+        const auto record = ast::pointee_of(in, pointer);
+        if (!in.types.is<ast::TClass>(record) || ast::cv_of(record) != ast::Cv::none) return false;
+        const auto view = ast::pointer_to(in, in.qualified(record, ast::Cv::const_));
+        const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+        const auto result = tree.get<ast::Return>(body.front().id).value;
+        if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(result.id);
+        if (cast.conversion != ast::ConversionKind::qualification || in.canonical(cast.info.type) != view ||
+            !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+            !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+        const auto& generated = warm.get<pl::FunctionIr>({tu, fn.entity});
+        if (!generated.body || !ir::verify(*generated.body)) return false;
+        const auto& g = *generated.body;
+        const auto ret = g.terminator(ir::BlockId{0});
+        if (g.node(ret).op != ir::Op::ret || g.operands_of(ret).size() != 2) return false;
+        const auto returned = g.value(g.operands_of(ret).back());
+        if (returned.param || returned.type != ir::Ty::of(view)) return false;
+        const auto conversion = ir::NodeId(returned.def);
+        return g.node(conversion).op == ir::Op::ptr_cast &&
+               g.value(g.operands_of(conversion).front()).type == ir::Ty::of(pointer);
+      };
+      for (const auto definition : {"Borrowed pick(LoadRef value) { return value; }\n",
+                                    "typedef struct Node Node; const Node *as_const(struct Node *value) { return value; }\n"}) {
+        open(warm, std::string(include) + definition);
+        check(warm.get<pl::Tu>({tu}).object && qualified_result(), definition);
+      }
       constexpr auto bare = "C record pointer return currently needs a named pointer parameter or initialized local";
       open(warm, std::string(include) + "LoadRef pick(LoadRef value) { return nullptr; }\n");
       check(warm.get<pl::Tu>({tu}).object.has_value(), "a tagless pointer alias accepts nullptr");

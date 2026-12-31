@@ -3062,8 +3062,6 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C record pointer return currently needs a named pointer parameter or initialized local";
       case undeclared_record_pointer_return_operand: return "use of an undeclared name in C record pointer return";
       case incompatible_record_pointer_return_operand: return "incompatible pointer type in C record pointer return";
-      case unsupported_record_pointer_return_qualification:
-        return "adding pointee qualification in a C record pointer return is unsupported";
       case missing_return_value: return "a return statement in a non-void C function requires a value";
       case value_in_void_return: return "a void C function cannot return a value";
       case missing_local_initializer: return "expected an initializer for this C local";

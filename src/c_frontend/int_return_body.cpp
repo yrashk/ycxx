@@ -1457,16 +1457,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto object = locals[*slot].type;
       if (!record_pointer(in, object) || !readable_record_pointer(locals[*slot]))
         return failure(unsupported_record_pointer_return_operand, expression_at);
-      if (ast::without_cv(object) != function.ret) {
-        const auto from = ast::pointee_of(in, object);
-        const auto to = ast::pointee_of(in, function.ret);
-        if (ast::without_cv(from) == ast::without_cv(to) && ast::cv_of(from) == ast::Cv::none &&
-            ast::cv_of(to) == ast::Cv::const_)
-          return failure(unsupported_record_pointer_return_qualification, expression_at);
-        return failure(incompatible_record_pointer_return_operand, expression_at);
-      }
-      const auto value = convert_int_expression(builder, int_local_designator(builder, object, *slot), function.ret);
-      return success(builder.add(ast::Return{{value, 1}}, semicolon_at + 1 - at));
+      // N3096 §§6.5.16.1, 6.8.6.4. A return converts as for
+      // initialization. In particular the referent may gain const
+      // after the slot read. Keep the return-specific error site.
+      auto calls = call_context(true);
+      calls.destination = function.ret;
+      const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at,
+                                                begin + semicolon_at, ResolveIntLocal{resolve}, &calls);
+      if (!value) return failure(incompatible_record_pointer_return_operand, expression_at);
+      return success(builder.add(ast::Return{{value->node, 1}}, semicolon_at + 1 - at));
     }
     if (kind(expression_at) == star && expression_at + 1 == semicolon_at)
       return failure(missing_indirection_operand, semicolon_at);
