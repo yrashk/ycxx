@@ -603,6 +603,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.1/7, 6.3.1.3, 6.7.10/12. Resolve a visible
     // enumerator at its own type before the assignment conversion.
     auto calls = call_context(admitted_integer_object(in, type) || in.types.is<ast::TEnum>(type));
+    if (enum_call && in.types.is<ast::TEnum>(type)) calls.enum_call.emplace(*enum_call);
     calls.destination = type;
     const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
                                               ResolveIntLocal{read}, &calls);
