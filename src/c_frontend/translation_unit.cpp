@@ -2791,12 +2791,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
 
   // N3096 §§6.2.4, 6.5.2.5, 6.6. Check the literal as an object
   // definition before converting its address to the destination type.
-  const auto file_literal = [&](ast::NameId name, u32 open, u32 end)
+  // At file scope explicit static and omitted
+  // storage specify the same duration for the unnamed object.
+  const auto file_literal_type = [&](u32 open, u32 end) -> std::optional<u32> {
+    if (end - open < 5 || kind(open) != l_paren) return std::nullopt;
+    const bool explicit_static = kind(open + 1) == kw_static;
+    const auto spec = open + 1 + explicit_static;
+    const auto token = spec + (kind(spec) == kw_struct);
+    if (!explicit_static && (kind(token + 1) != r_paren || kind(token + 2) != l_brace)) return std::nullopt;
+    return token;
+  };
+  const auto file_literal = [&](ast::NameId name, u32 open, u32 token, u32 end)
       -> std::expected<FileScopeIntObject, TranslationUnitError> {
-    const bool tagged = kind(open + 1) == kw_struct;
-    const auto token = open + 1 + tagged;
+    if (kind(token) == kw_static) return failure(token, repeated_storage_class);
+    const bool tagged = kind(token - 1) == kw_struct;
     auto brace = token + 2;
-    if (kind(token + 1) != r_paren || kind(brace) != l_brace)
+    if (brace >= end || kind(token + 1) != r_paren || kind(brace) != l_brace)
       return failure(token, unsupported_object_initializer);
     ast::QualType type;
     ast::ConstId initial;
@@ -3604,11 +3614,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto first = range->begin;
           std::optional<FileScopeIntObject> backing;
           std::optional<StaticLiteral> literal;
-          if (ast::is_pointer(in, canonical) && range->end - first >= 6 &&
-              kind(first) == amp && kind(first + 1) == l_paren &&
-              ((kind(first + 3) == r_paren && kind(first + 4) == l_brace) ||
-               (kind(first + 2) == kw_struct && kind(first + 4) == r_paren && kind(first + 5) == l_brace))) {
-            auto object = file_literal(name, first + 1, range->end);
+          if (const auto token = ast::is_pointer(in, canonical) && kind(first) == amp
+                                     ? file_literal_type(first + 1, range->end) : std::nullopt) {
+            auto object = file_literal(name, first + 1, *token, range->end);
             if (!object) return std::unexpected(object.error());
             backing = std::move(*object);
             const ast::ExprInfo info{backing->type, ast::ValueCategory::lvalue, 0};
@@ -4053,7 +4061,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incomplete_compound_literal_type:
         return "C compound literal requires a complete object type or an array of unknown size";
       case unsupported_compound_literal_storage:
-        return "C compound literal storage-class specifiers are not supported yet";
+        return "unsupported storage-class specifier for C compound literal";
       case unsupported_compound_literal_initializer:
         return "unsupported C compound literal initializer";
       case excess_compound_literal_initializer:
