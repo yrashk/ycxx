@@ -13433,6 +13433,117 @@ void void_parameter_record_initializers() {
   check(s.get<pl::Tu>({tu}).object.has_value(), cast);
 }
 
+// #4786. N3096 §§6.3.2.3, 6.5.2.3, 6.5.4, 6.5.9, 6.5.16 and 6.8.4.1.
+// Compare the value stored, without loading the pointer member again.
+void assigned_buffer_null_tests() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string api = "void *allocate(unsigned long);\n";
+  const auto first = api + "struct Buffer { unsigned char *data; unsigned long count; };\n";
+  const auto moved = api + "struct Buffer { unsigned long count; unsigned char *data; };\n";
+  const std::string assignment = "(p->data = (unsigned char *)allocate(p->count))";
+  const auto root = field_include + std::string("int empty(struct Buffer *p) { if (") + assignment +
+      " == 0) return 1; return 0; }\nint ready(struct Buffer *p) { if (0 != " + assignment +
+      ") return 1; return 0; }\n";
+  field_edits(root, first, moved,
+      {{api + "struct Buffer { unsigned char *const data; unsigned long count; };\n", "= (unsigned"},
+       {api + "struct Buffer { unsigned char *volatile data; unsigned long count; };\n", "data"},
+       {api + "struct Buffer { unsigned char *data; unsigned long other; };\n", "count"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto allocator = std::ranges::find(unit.entities, std::string_view("allocate"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 2 || allocator == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::unsigned_char));
+    const auto raw = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto ordinal = layout == first ? 0u : 1u;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 2 || !tree.is<ast::If>(body.front().id)) return false;
+      auto expr = tree.get<ast::If>(body.front().id).condition;
+      for (auto kind : {ast::ConversionKind::boolean, ast::ConversionKind::integral}) {
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto conversion = tree.get<ast::ImplicitConversion>(expr.id);
+        if (conversion.conversion != kind) return false;
+        expr = conversion.operand;
+      }
+      if (!tree.is<ast::Binary>(expr.id)) return false;
+      const auto cmp = tree.get<ast::Binary>(expr.id);
+      const auto lhs = i ? cmp.rhs : cmp.lhs;
+      const auto rhs = i ? cmp.lhs : cmp.rhs;
+      if (cmp.op != (i ? ast::BinaryOp::ne : ast::BinaryOp::eq) || !tree.is<ast::Paren>(lhs.id) ||
+          !tree.is<ast::ImplicitConversion>(rhs.id)) return false;
+      const auto null = tree.get<ast::ImplicitConversion>(rhs.id);
+      const auto group = tree.get<ast::Paren>(lhs.id);
+      if (null.conversion != ast::ConversionKind::null_pointer || null.info.type != pointer ||
+          group.info.type != pointer || !tree.is<ast::ScalarAssign>(group.operand.id)) return false;
+      const auto store = tree.get<ast::ScalarAssign>(group.operand.id);
+      if (store.op != ast::AssignOp::assign || store.info.type != pointer ||
+          store.info.category != ast::ValueCategory::prvalue || !tree.is<ast::Member>(store.lhs.id) ||
+          tree.get<ast::Member>(store.lhs.id).field != ordinal || !tree.is<ast::ImplicitConversion>(store.rhs.id))
+        return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(store.rhs.id);
+      if (cast.conversion != ast::ConversionKind::pointer || cast.info.type != pointer ||
+          !tree.is<ast::Call>(cast.operand.id)) return false;
+      const auto call = tree.get<ast::Call>(cast.operand.id);
+      const auto args = tree.children(call.args);
+      if (call.function != allocator->id || call.info.type != raw || args.size() != 1 ||
+          !tree.is<ast::ImplicitConversion>(args.front().id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(args.front().id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(read.operand.id) ||
+          tree.get<ast::Member>(read.operand.id).field != 1 - ordinal) return false;
+      for (auto name : {"data", "allocate", "count"}) {
+        const auto use = i ? root.rfind(name) : root.find(name);
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+        if (!site || site->path != field_header || site->offset != layout.find(name)) return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::ptr_member) != 2 || count(ir::Op::ptr_cast) != 1 ||
+          count(ir::Op::ptr_cmp) != 1 || g.node(g.terminator(ir::BlockId{0})).op != ir::Op::cond_br) return false;
+      const auto node = [&](ir::Op op) {
+        return ir::NodeId(std::ranges::find(g.nodes, op, &ir::Node::op) - g.nodes.begin());
+      };
+      const auto conversion = node(ir::Op::ptr_cast);
+      const auto value = g.results_of(conversion).front();
+      const auto test = node(ir::Op::ptr_cmp);
+      if (g.operands_of(conversion).front() != g.results_of(node(ir::Op::call)).back() ||
+          g.value(value).type != ir::Ty::of(pointer) || g.operands_of(test)[i] != value ||
+          g.imms_of(test).front() != std::to_underlying(i ? ir::Pred::ne : ir::Pred::eq)) return false;
+      unsigned writes = 0;
+      for (auto id : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(id).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto operands = g.operands_of(id);
+        const auto address = ir::NodeId(g.value(operands[1]).def);
+        if (g.node(address).op != ir::Op::ptr_member ||
+            g.imms_of(address).back() != ir::encode({ir::Step::field, ordinal})) continue;
+        // The comparison and store consume the same value. The store
+        // must complete before branching, not necessarily before testing.
+        if (op != ir::Op::store || operands.back() != value) return false;
+        ++writes;
+      }
+      if (writes != 1) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject(first + "int f(struct Buffer *p, int allocate) { if (" + assignment + " == 0) return 1; return 0; }",
+         "allocate");
+  reject(first + "int f(struct Buffer *p) { if (" + assignment + " != 2) return 1; return 0; }", "2)");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21851,6 +21962,7 @@ int main(int argc, char** argv) {
     short_circuit_enum_assignments();
     assigned_record_cleanup();
     void_parameter_record_initializers();
+    assigned_buffer_null_tests();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

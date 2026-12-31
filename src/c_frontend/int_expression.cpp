@@ -2899,7 +2899,10 @@ private:
       // N3096 §6.5.16. A checked enum field can supply the value
       // after conversion to its nominal type, including in a return.
       const bool enum_field = member && in_.types.is<ast::TEnum>(type);
-      const bool simple = (discarded_root_ == start || enum_field) && op == A::assign &&
+      // N3096 §§6.5.9, 6.5.16. Compare the converted pointer result
+      // directly. ScalarAssign already evaluates and stores it once.
+      const bool buffer_field = condition_projection_ && member && integer_pointer_field(type);
+      const bool simple = (discarded_root_ == start || enum_field || buffer_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool field_store = member && (simple || chained_fields);
       // Both lookups checked the compatible integer type. Keep the
