@@ -181,7 +181,10 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       const auto compatible = [&](ast::QualType type) -> std::optional<ast::QualType> {
         if (in_.types.is<ast::TEnum>(type)) return (*lookup_enum_integer)(type);
         const auto pointee = enum_pointee(in_, type);
-        if (!pointee) return std::nullopt;
+        // #4852. Clang accepts a qualified enum paired with itself
+        // (handled by exact equality), but no qualified integer bridge.
+        if (!pointee || (mode_ == ast::Compatibility::clang && ast::cv_of(*pointee) != ast::Cv::none))
+          return std::nullopt;
         const auto integer = (*lookup_enum_integer)(ast::without_cv(*pointee));
         if (!integer) return std::nullopt;
         return ast::pointer_to(in_, ast::with_cv(*integer, ast::cv_of(*pointee)));
@@ -194,9 +197,7 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
         // #4511. Only Clang selects the compatible integer in both
         // orders. A later enum then compares against that integer.
         // Never bridge a mismatch by promotion or storage width.
-        // #3883 retains the enum pointer in every mode pending separate
-        // review of Clang's pointer composition and qualification rules.
-        const bool prefer_integer = mode_ == ast::Compatibility::clang && !ast::is_pointer(in_, current);
+        const bool prefer_integer = mode_ == ast::Compatibility::clang;
         if (compatible(current) == next) {
           if (prefer_integer) current = next;
           return true;

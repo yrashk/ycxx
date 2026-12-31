@@ -561,14 +561,18 @@ void enum_pointer_prototype_source_facts(const ast::Target& target, ast::Compati
   constexpr pl::TuId tu{0};
   constexpr auto file = "/c23-enum-pointer/consumer.c";
   constexpr auto header = "/c23-enum-pointer/api.h";
+  // #4852. Use an unqualified mixed pair to inspect Clang's integer composite.
+  // Equally qualified mixed pairs are checked separately in both orders below.
+  const bool integer = mode == ast::Compatibility::clang;
+  const std::string cv = integer ? "" : "const volatile ";
   const std::string types = "typedef enum { TaskIdle = 0, TaskFailed = 7 } TaskStatus;\n"
                             "typedef enum { OtherIdle = 0, OtherFailed = 7 } OtherStatus;\n"
                             "typedef TaskStatus TaskAlias;\n"
-                            "typedef const volatile TaskAlias ReadStatus;\n";
+                            "typedef " + cv + "TaskAlias ReadStatus;\n";
   const std::string root = "#include \"api.h\"\n";
-  const std::string ordinary = "extern int consume(const volatile unsigned int *);\n";
+  const std::string ordinary = "extern int consume(" + cv + "unsigned int *);\n";
   const std::string alias = "extern int consume(ReadStatus *const item);\n";
-  const std::string spelled = "extern int consume(const volatile TaskStatus *);\n";
+  const std::string spelled = "extern int consume(" + cv + "TaskStatus *);\n";
   const auto forward = root + ordinary + alias + spelled;
   const auto reverse = root + spelled + alias + ordinary;
   // Only CV on the pointer object is adjusted away. N3096 §§6.7.6.1p2, 6.7.6.3p14
@@ -604,16 +608,20 @@ void enum_pointer_prototype_source_facts(const ast::Target& target, ast::Compati
         ast::cv_of(parameters.front()) != ast::Cv::none)
       return std::nullopt;
     const auto pointee = in.canonical(ast::pointee_of(in, parameters.front()));
-    if (!in.types.is<ast::TEnum>(pointee) || ast::cv_of(pointee) != ast::Cv::const_volatile ||
-        in.types.get<ast::TEnum>(pointee).entity != front.shapes.enums.front().entity ||
-        ast::builtin_of(in, front.shapes.enums.front().underlying) != ast::Builtin::unsigned_int)
+    if (ast::builtin_of(in, front.shapes.enums.front().underlying) != ast::Builtin::unsigned_int)
       return std::nullopt;
+    if (integer) {
+      if (pointee != front.shapes.enums.front().underlying) return std::nullopt;
+    } else if (!in.types.is<ast::TEnum>(pointee) || ast::cv_of(pointee) != ast::Cv::const_volatile ||
+               in.types.get<ast::TEnum>(pointee).entity != front.shapes.enums.front().entity) {
+      return std::nullopt;
+    }
     const auto reference = definition(session, tu, file, text.find("ReadStatus"));
     const auto& object = session.get<pl::Tu>({tu}).object;
     const auto trace = front.source_declaration_trace;
     if (!reference || reference->path != header || reference->offset != includes.find("ReadStatus") ||
-        !trace.contains(std::format("C prototype enum typedef ReadStatus at {}:3:20 declared at {}:{}:34",
-            file, header, alias_line)) || !trace.contains("compatible with unsigned int") || !object ||
+        !trace.contains(std::format("C prototype enum typedef ReadStatus at {}:3:20 declared at {}:{}:{}",
+            file, header, alias_line, 19 + cv.size())) || !trace.contains("compatible with unsigned int") || !object ||
         !object->symbols.empty() || std::ranges::any_of(object->sections, [](const auto& section) { return !section.relocs.empty(); }))
       return std::nullopt;
     return Snapshot{in.types.fp(entity->type), in.types.fp(pointee), trace};
@@ -626,8 +634,8 @@ void enum_pointer_prototype_source_facts(const ast::Target& target, ast::Compati
   const auto mixed = function(resident);
   const auto initial = observe(resident, forward, types, 4);
   const auto object = resident.get<pl::Tu>({tu}).object;
-  check(scalar && mixed && initial && scalar->id == mixed->id && scalar->type != mixed->type,
-        "a qualified enum pointee refines the earlier integer pointer while preserving linkage identity and typedef navigation");
+  check(scalar && mixed && initial && scalar->id == mixed->id && (scalar->type == mixed->type) == integer,
+        "the selected pointer composite preserves linkage identity and the written alias reference");
 
   const auto moved = '\n' + types;
   open(resident, reverse, moved);
@@ -637,7 +645,7 @@ void enum_pointer_prototype_source_facts(const ast::Target& target, ast::Compati
   check(initial && reversed && reversed->signature == initial->signature && reversed->pointee == initial->pointee &&
         reversed == observe(cold, reverse, moved, 5) && object && resident.get<pl::Tu>({tu}).object == object &&
         cold.get<pl::Tu>({tu}).object == object,
-        "reversing compatible prototypes and moving the typedef keeps its nominal type and agrees with cold navigation and emission");
+        "reversing compatible prototypes and moving the typedef keeps the selected pointee and agrees with cold navigation and emission");
 
   const auto rejects = [&](const std::string& text, const std::string& includes, unsigned line, unsigned prior_line) {
     open(resident, text, includes);
@@ -654,21 +662,59 @@ void enum_pointer_prototype_source_facts(const ast::Target& target, ast::Compati
   auto redirected = types;
   redirected.replace(redirected.find("TaskStatus TaskAlias"), std::string_view{"TaskStatus"}.size(), "OtherStatus");
   rejects(reverse, redirected, 3, 2);
-  rejects(forward, redirected, 4, 3);
+  if (integer) {
+    open(resident, forward, redirected);
+    const auto changed = function(resident);
+    check(changed && scalar && changed->type == scalar->type && resident.get<pl::Tu>({tu}).object == object,
+          "an earlier compatible integer pointer bridges the two distinct enum pointees in Clang mode");
+  } else {
+    rejects(forward, redirected, 4, 3);
+  }
   auto signed_enum = types;
   signed_enum.replace(signed_enum.find("= 0"), 3, "= -1");
   rejects(forward, signed_enum, 3, 2);
-  rejects(root + alias + "extern int consume(TaskStatus *);\n", types, 3, 2);
-  // The two enum pointers are incompatible in every order. An intervening
-  // integer declaration must never stand in for the incompatible witness.
+  rejects(root + alias + "extern int consume(volatile TaskStatus *);\n", types, 3, 2);
+  for (const std::string qualifier : {"const ", "volatile ", "const volatile "}) {
+    const auto nominal = "extern int consume(" + qualifier + "TaskStatus *);\n";
+    const auto builtin = "extern int consume(" + qualifier + "unsigned int *);\n";
+    const auto synonym = "extern int consume(" + qualifier + "TaskAlias *const item);\n";
+    open(resident, root + nominal + synonym, types);
+    check(object && resident.get<pl::Tu>({tu}).object == object,
+          "matching qualified aliases remain compatible in every mode");
+    for (const auto& pair : {nominal + builtin, builtin + nominal}) {
+      if (integer) {
+        rejects(root + pair, types, 3, 2);
+      } else {
+        open(resident, root + pair, types);
+        check(object && resident.get<pl::Tu>({tu}).object == object,
+              "matched qualification permits an integer and enum pointer pair outside Clang mode");
+      }
+    }
+  }
+  // A pair of distinct enums fails before any later integer can affect it.
   const std::string one = "extern int consume(TaskStatus *);\n";
   const std::string two = "extern int consume(OtherStatus *);\n";
   const std::string number = "extern int consume(unsigned int *);\n";
   for (const auto& first : {one, two}) {
     const auto& second = first == one ? two : one;
     rejects(root + first + second + number, types, 3, 2);
-    rejects(root + first + number + second, types, 4, 2);
-    rejects(root + number + first + second, types, 4, 3);
+    for (const bool integer_first : {false, true}) {
+      const auto bridge = root + (integer_first ? number + first : first + number) + second;
+      if (integer) {
+        open(resident, bridge, types);
+        const auto accepted = function(resident);
+        check(scalar && accepted && accepted->type == scalar->type && resident.get<pl::Tu>({tu}).object == object,
+              "Clang compares the final declaration with the visible integer pointer");
+        config.compatibility = ast::Compatibility::spec;
+      }
+      rejects(bridge, types, 4, integer_first ? 3 : 2);
+      if (integer) {
+        config.compatibility = mode;
+        open(resident, bridge, types);
+        check(object && resident.get<pl::Tu>({tu}).object == object,
+              "restoring the Clang profile recovers declaration-only emission");
+      }
+    }
   }
   open(resident, forward, types);
   pl::Session repair_cold;
@@ -728,6 +774,19 @@ void enum_pointer_prototype_fences(ast::Compatibility mode) {
           2, body.find("TaskStatus") + 1, 1, type.find("TaskStatus") + 1);
   rejects(type + enumeration + "int consume(unsigned int *status) { return 7; }\n",
           "C definitions with mixed integer and enum prototypes are unsupported", 3, 5, 2, 12);
+  // #4852. Even when the visible type is an integer pointer, a written
+  // enum pointer in either position keeps the group declaration-only.
+  for (const auto& pair : {scalar + enumeration, enumeration + scalar}) {
+    rejects(type + pair + call, "calls to C functions with a pointer to an enum parameter are unsupported",
+            4, call.find("consume") + 1);
+    rejects(type + pair + "int consume(unsigned int *status) { return 7; }\n",
+            "C definitions with mixed integer and enum prototypes are unsupported", 4, 5, 2, 12);
+    set(type + pair);
+    check(declarations && session.get<pl::Tu>({tu}).object == declarations,
+          "removing the definition recovers the mixed prototype object");
+  }
+  set(type + scalar + call);
+  check(session.get<pl::Tu>({tu}).object.has_value(), "removing the enum declaration permits the ordinary call again");
   set(type + enumeration);
   check(declarations && session.get<pl::Tu>({tu}).object == declarations,
         "removing a forbidden use restores declaration-only emission");
