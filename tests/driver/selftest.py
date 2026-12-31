@@ -24,6 +24,107 @@ FIXTURES = HERE / 'fixtures'
 
 
 class C23Fixtures(unittest.TestCase):
+    def test_c23_profile_cli_is_ycxx_only(self):
+        self.assertIsNone(driver.parse_args([]).c23_compat)
+        for profile in ('spec', 'gcc', 'clang'):
+            args = driver.parse_args(['--cxx', 'ycxx', f'--c23-compat={profile}'])
+            self.assertEqual(args.c23_compat, profile)
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+            driver.parse_args(['--c23-compat=other'])
+        self.assertEqual(error.exception.code, driver.EXIT_USAGE)
+        for second in ('gcc', 'clang'):
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as repeated:
+                driver.parse_args(['--c23-compat=gcc', '--c23-compat', second])
+            self.assertEqual(repeated.exception.code, driver.EXIT_USAGE)
+        for peer in ('gcc', 'clang'):
+            output = StringIO()
+            with (self.subTest(peer=peer), mock.patch.dict(os.environ),
+                  mock.patch.object(toolchain, 'discover', side_effect=AssertionError),
+                  redirect_stdout(output), redirect_stderr(output)):
+                status = driver.main(['--list', '--cxx', peer, '--c23-compat=spec'])
+                self.assertEqual(status, driver.EXIT_USAGE, output.getvalue())
+                self.assertIn('--c23-compat', output.getvalue())
+
+    def test_c23_profile_fixture_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            path = repo / 'mode.accept.c'
+            path.write_text('int value = VALUE;\n')
+            cut = toolchain.Compiler('ycxx', 'ycxx', {'syntax'}, standard='c23')
+            flags = ['-pedantic-errors', '-DVALUE=7']
+            for profile in (None, 'spec', 'gcc', 'clang'):
+                ctx = kinds.Ctx(repo, cut, {'ycxx': cut}, 'clang', repo / 'work', 15, c23_compat=profile)
+                selected = [f'-fcompat={profile}'] if profile else []
+                for fixture in ([], selected) if profile else ([], ['-fcompat=gcc']):
+                    with self.subTest(profile=profile, fixture=fixture):
+                        test = discover.Test('own/c23/mode.accept.c', path, 'own', 'accept',
+                                             {'FLAGS': [' '.join(flags + fixture)]})
+                        with mock.patch.object(kinds, 'run', return_value=Run(0, '', '', 0)) as run:
+                            code, output, _ = kinds.execute(test, ctx)
+                        self.assertEqual(code, 'PASS', output)
+                        run.assert_called_once()
+                        self.assertEqual(run.call_args.args[2], cut.syntax(path, flags + (selected or fixture)))
+
+            ctx = kinds.Ctx(repo, cut, {'ycxx': cut}, 'clang', repo / 'work', 15, c23_compat='gcc')
+            for selectors, want in [(('clang',), 'UNSUPPORTED'), (('gcc', 'gcc'), 'UNRESOLVED'),
+                                    (('clang', 'gcc'), 'UNRESOLVED')]:
+                with self.subTest(selectors=selectors), mock.patch.object(kinds, 'run') as run:
+                    test = discover.Test('own/c23/mode.accept.c', path, 'own', 'accept',
+                                         {'FLAGS': ['-DVALUE=7', *(f'-fcompat={s}' for s in selectors)]})
+                    code, output, steps = kinds.execute(test, ctx)
+                    self.assertEqual(code, want, output)
+                    if want == 'UNSUPPORTED':
+                        self.assertIn('-fcompat=clang', output)
+                        self.assertIn('-fcompat=gcc', output)
+                    self.assertEqual(steps, [])
+                    run.assert_not_called()
+
+    def test_c23_profile_stage_and_peer_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            compilers = {name: toolchain.Compiler(name, name, {'syntax', 'preprocess', 'run'}, standard='c23')
+                         for name in ('ycxx', 'clang')}
+            cut = compilers['ycxx']
+            ctx = kinds.Ctx(repo, cut, compilers, 'clang', repo / 'work', 15, c23_compat='spec')
+
+            def commands(name, kind, source, result, directives=None, context=ctx):
+                path = repo / name
+                path.write_text(source)
+                test = discover.Test('own/c23/' + name, path, 'own', kind, directives or {})
+                with mock.patch.object(kinds, 'run', return_value=result) as run:
+                    code, output, _ = kinds.execute(test, context)
+                self.assertEqual(code, 'PASS', output)
+                return [call.args[2] for call in run.call_args_list]
+
+            bad = repo / 'mode.reject.c'
+            result = Run(1, '', f'{bad}:2:5: error: conflicting declaration\n', 0)
+            self.assertEqual(commands(bad.name, 'reject', 'int x;\nint x[2]; //! error:5\n', result),
+                             [cut.syntax(bad, ['-fcompat=spec'])])
+
+            pp = repo / 'mode.pp.c'
+            output = Run(0, 'int x = 7;\n', '', 0)
+            self.assertEqual(commands(pp.name, 'preprocess', 'int x = VALUE;\n', output, {'FLAGS': ['-DVALUE=7']}),
+                             [cut.preprocess(pp, ['-DVALUE=7', '-fcompat=spec']),
+                              compilers['clang'].preprocess(pp, ['-DVALUE=7'])])
+
+            peers = ['provider.c', 'observer.cpp']
+            for name in peers:
+                (repo / name).touch()
+            success = Run(0, '', '', 0)
+            c_peer, cpp_peer, build, execute = commands('mode.run.c', 'run', 'int main(void) { return 0; }\n',
+                                                        success, {'PEER': peers})
+            self.assertIn('-std=c23', c_peer)
+            self.assertIn('-std=c++26', cpp_peer)
+            self.assertEqual([arg for arg in build if str(arg).startswith('-fcompat=')], ['-fcompat=spec'])
+            for command in (c_peer, cpp_peer, execute):
+                self.assertFalse(any(str(arg).startswith('-fcompat=') for arg in command), command)
+
+            cpp = toolchain.Compiler('ycxx', 'ycxx', {'syntax'}, standard='c++26')
+            cpp_ctx = kinds.Ctx(repo, cpp, {'ycxx': cpp}, 'clang', repo / 'work', 15, c23_compat='spec')
+            self.assertEqual(commands('mode.accept.cpp', 'accept', 'int x;\n', success, context=cpp_ctx),
+                             [cpp.syntax(repo / 'mode.accept.cpp')])
+
+
     def test_discovery_and_stage_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             tests = Path(tmp)

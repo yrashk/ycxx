@@ -102,6 +102,8 @@ def parse_args(argv):
                    help='fail an external OpenMP run if a previously passing ycxx case regresses')
     p.add_argument('--openmp-case', action='append', default=[], metavar='PATH',
                    help='select an exact suite-relative OpenMP case path (repeatable)')
+    p.add_argument('--c23-compat', action='append', choices=('spec', 'gcc', 'clang'),
+                   help='select a YCXX compatibility profile for standalone C23 cases')
     p.add_argument('--openmp-compat', choices=('spec', 'gcc', 'clang'),
                    help='select ycxx compatibility mode for external OpenMP cases (default: spec)')
     p.add_argument('--openmp-thread-limit', type=int, metavar='N',
@@ -112,7 +114,12 @@ def parse_args(argv):
     p.add_argument('--timeout', type=int, default=60, help='seconds per command (TIMEOUT: overrides)')
     p.add_argument('-v', '--verbose', action='store_true', help='print every test\'s transcript')
     p.add_argument('-q', '--quiet', action='store_true', help='list only tests that did not pass')
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.c23_compat:
+        if len(args.c23_compat) != 1:
+            p.error('--c23-compat may be specified only once')
+        args.c23_compat = args.c23_compat[0]
+    return args
 
 
 # --- terminal ---------------------------------------------------------------------------------
@@ -418,6 +425,9 @@ def _main(argv):
     if not use_private_daemon and os.environ.get('YCXX_TEST_DAEMON') != '1':
         os.environ['YCXX_NO_DAEMON'] = '1'
     ui = UI()
+    if args.c23_compat and args.cxx != 'ycxx':
+        ui.fail('C23 profile', '--c23-compat requires --cxx ycxx')
+        return EXIT_USAGE
     if args.openmp_vv_host_probes and not args.openmp_vv:
         ui.fail('OpenMP oracles', '--openmp-vv-host-probes requires --openmp-vv')
         return EXIT_USAGE
@@ -594,6 +604,12 @@ def _main(argv):
     if args.target:
         meta['target'] = f'{args.target} ({host})' + (f', run by {shlex.join(emulator)}' if emulator else '')
     standards = sorted({t.standard for ts in plan.values() for t in ts} or {'c++26'})
+    if args.c23_compat:
+        # This describes the requested runner mode. Actual query reuse needs
+        # engine traces and cannot be inferred from a successful invocation.
+        meta['c23 profile'] = args.c23_compat
+        external = os.environ.get('YCXX_TEST_DAEMON') == '1'
+        meta['c23 requested lifecycle'] = 'private' if use_private_daemon else 'external' if external else 'cold'
     contexts = {}
     work = REPO / 'build' / 'test-work' / (f'{args.cxx}-{host}' if cross else args.cxx)
     for standard in standards:
@@ -614,7 +630,8 @@ def _main(argv):
             print(f'tools/test: tests/features/ycxx.txt lists {standard} features but ycxx is not built '
                   f'({selected_cut.why_missing})', file=sys.stderr)
             return EXIT_USAGE
-        contexts[standard] = kinds.Ctx(REPO, selected_cut, selected, args.oracle, work, args.timeout, host, emulator)
+        contexts[standard] = kinds.Ctx(REPO, selected_cut, selected, args.oracle, work, args.timeout, host, emulator,
+                                      c23_compat=args.c23_compat if standard == 'c23' else None)
     if shard:
         meta['shard'] = f'{shard[0]}/{shard[1]}'
     ui.info('state', f'{args.state}' + (' (no failures recorded for this branch: using main\'s)' if st.inherited else ''))
