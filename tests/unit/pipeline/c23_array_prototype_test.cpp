@@ -1604,6 +1604,63 @@ void enum_cast_selection(const ast::Target& target, ast::Compatibility mode) {
   check(before == edit(initial, true), "restoring the tag recovers the original selection");
 }
 
+// #4851. N3096 §§6.5.1.1, 6.5.2.3 and 6.5.3.2. The address is unevaluated.
+// A change to the pointee qualification selects a different integer.
+void enum_member_address_selection(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/enum-member/use.c";
+  constexpr auto header = "/enum-member/entry.h";
+  const std::string source =
+      "#include \"entry.h\"\n"
+      "int choose(void) { return _Generic(&((struct Entry *)0)->state, "
+      "const enum Mode *: 17, volatile enum Mode *: 23); }\n";
+  const std::string prefix = "enum Mode { idle, busy };\nstruct Entry { int key; ";
+  const auto initial = prefix + "const enum Mode state; };\n";
+  const auto changed = prefix + "volatile enum Mode state; };\n";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  warm.set_source(c, file, source, "use.o", {}, config);
+  const auto edit = [&](const std::string& text, bool valid) {
+    pl::Session cold;
+    cold.set_source(c, file, source, "use.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(c);
+      if (!valid) {
+        check(front.has_errors() && !front.messages.empty() &&
+              front.messages.front().offset == source.find("state") && !session->get<pl::Tu>({c}).object,
+              "deleting the member diagnoses the controller and withdraws the object");
+        continue;
+      }
+      const auto field_type = text.rfind("Mode");
+      const auto site = definition(*session, c, header, field_type);
+      const auto& trace = front.source_declaration_trace;
+      check(!front.has_errors() && session->get<pl::Tu>({c}).object && site &&
+            site->path == header && site->offset == text.find("Mode") &&
+            trace.contains(std::format("C enum tag Mode at {}:2:{} declared at {}:1:6",
+                                       header, field_type - text.find('\n'), header)),
+            "the edited member type navigates to the enum declaration at the current source location");
+      for (const auto use : {source.find("Mode"), source.rfind("Mode")}) {
+        const auto tag = definition(*session, c, file, use);
+        check(tag && tag->path == header && tag->offset == text.find("Mode"),
+              "both pointer associations retain the header tag even when unselected");
+      }
+    }
+    const auto obj = warm.get<pl::Tu>({c}).object;
+    check(obj == cold.get<pl::Tu>({c}).object &&
+          warm.get<pl::TuFront>(c).source_declaration_trace == cold.get<pl::TuFront>(c).source_declaration_trace,
+          "resident member selection, trace and native object agree with a fresh session");
+    return obj;
+  };
+  const auto before = edit(initial, true);
+  const auto after = edit(changed, true);
+  check(before && after && before != after, "changing const to volatile selects the other association");
+  edit(prefix + "};\n", false);
+  check(before == edit(initial, true), "restoring the member restores the original selected expression");
+}
+
 // #4849, N3096 §§5.1.2.3, 6.3.2.1, 6.5.2.4 and 6.7.3.
 // Observe the accesses before optimization and after shared native lowering.
 // The single slot has no parameters or temporary locals to confuse the count.
@@ -1689,6 +1746,7 @@ int main() {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       volatile_local_accesses(*target, mode);
       enum_cast_selection(*target, mode);
+      enum_member_address_selection(*target, mode);
       enum_typedef_record_members(*target, mode);
       tagless_pointer_result_identity_and_navigation(*target, mode);
     }

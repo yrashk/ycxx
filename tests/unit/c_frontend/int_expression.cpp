@@ -788,7 +788,7 @@ int main() {
       InvalidSelection{"_Generic(1ULL, unsigned int: 5, int: 8)", IntExpressionProblem::unmatched_generic_type, 2},
       InvalidSelection{"_Generic(1, int: 5, unsigned int: absent)", IntExpressionProblem::unresolved_identifier, 11},
       InvalidSelection{"_Generic(1, void: 5, default: 7)", IntExpressionProblem::invalid_generic_type, 4},
-      InvalidSelection{"_Generic(1, int *: 5, default: 7)", IntExpressionProblem::unsupported_generic_type, 4},
+      InvalidSelection{"_Generic(1, int *: 5, signed int *: 7)", IntExpressionProblem::duplicate_generic_type, 9},
       InvalidSelection{"_Generic(1, int[3]: 5, default: 7)", IntExpressionProblem::unsupported_generic_type, 4},
   };
   for (const auto& item : invalid) {

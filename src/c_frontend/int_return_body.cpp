@@ -426,6 +426,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!lookup_typedef || file_object(name)) return std::nullopt;
     return (*lookup_typedef)(token);
   };
+  const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto tag = local_types ? local_types->named(token, std::nullopt) : std::nullopt;
+    if (!tag) return std::nullopt;
+    return tag->type;
+  };
   const auto evaluate_static = [&](std::optional<ast::QualType> destination, u32 first, u32 end) {
     // N3096 §§6.2.1/7, 6.2.4, 6.6. Only a completed block static
     // has a storage entity here. Other local bindings still hide outer
@@ -445,6 +450,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.1, 6.6, 6.7.10. The same ordinary bindings hide
     // enumerators in a block constant expression as in a runtime read.
     scope.lookup_member = lookup_member;
+    scope.lookup_tag = lookup_tag;
+    scope.lookup_enum_integer = lookup_enum_integer;
     if (local_types) scope.enum_tag = local_types->enum_tag;
     scope.hidden.emplace(hidden);
     if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);
@@ -457,11 +464,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §§6.2.1, 6.7.10. Scalar initializers and returns
   // resolve names before conversion to the destination type.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
-  const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
-    const auto tag = local_types ? local_types->named(token, std::nullopt) : std::nullopt;
-    if (!tag) return std::nullopt;
-    return tag->type;
-  };
   const auto call_context = [&](bool body_enumerators = false) {
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
