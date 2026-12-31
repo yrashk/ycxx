@@ -969,7 +969,7 @@ private:
             return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                               std::nullopt, std::nullopt, formal.distinct);
           if (!formal.tagless_integer) return fail(designator.token, unsupported_prototype);
-          if (kind() != Tk::l_paren) return fail(at, unsupported_argument);
+          if (kind() != Tk::l_paren && kind() != Tk::identifier) return fail(at, unsupported_argument);
         } else if (!pointer_param && !admitted_integer_value(in_, param)) {
           return fail(designator.token, unsupported_prototype);
         }
@@ -1012,8 +1012,22 @@ private:
         // N3096 §§6.3.2.1/4, 6.5.2.2/2. A bare function argument
         // undergoes the same decay and type check as a callback store.
         const bool function_name = !indirect && named_argument && callback_pointer(param);
+        // N3096 §§6.3.2.1, 6.5.2.2. Forward a matching enum object
+        // directly. Its parameter conversion needs no arithmetic promotion.
+        const auto enum_argument = [&]() -> Expression {
+          if (kind() == Tk::l_paren) return unary(arg_depth, SlotAddress::none, parameter_type);
+          if (!named_argument || !calls_->find_slot) return fail(at, unsupported_argument);
+          const auto slot = (*calls_->find_slot)(in_.names.intern(region_.name(region_.tokens[at])));
+          if (!slot || *slot >= calls_->locals.size()) return fail(at, unsupported_argument);
+          const auto& local = calls_->locals[*slot];
+          if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type) ||
+              !in_.same_type(ast::without_cv(local.type), parameter_type)) return fail(at, unsupported_argument);
+          ++pos_;
+          arg_depth = 1;
+          return integer_object_value(int_local_designator(builder_, local.type, *slot), parameter_type);
+        };
         const auto arg = record ? structure_value(ast::without_cv(parameter_type), arg_depth, CopyUse::argument)
-                       : enumeration ? unary(arg_depth, SlotAddress::none, parameter_type)
+                       : enumeration ? enum_argument()
                        : function_name ? callback_designator(param)
                        : pointer_field ? field_path(arg_depth, FieldUse::pointer_argument)
                        : link ? field_path(arg_depth, FieldUse::link_value)

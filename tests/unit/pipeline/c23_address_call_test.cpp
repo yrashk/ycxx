@@ -11490,6 +11490,70 @@ void enum_parameter_definitions() {
   });
 }
 
+// #4761. N3096 §§6.3.2.1, 6.5.2.2 and 6.5.16.1.
+void forward_enum_parameters() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "typedef enum { Stop = 0, Go = 3 } Action;\n";
+  const std::string calls = "typedef Action Command; void send(Command); int consume(Action);\n";
+  const auto first = types + calls;
+  const auto moved = "\ntypedef enum { Stop = -1, Go = 7 } Action;\n" + calls;
+  const auto root = std::string(field_include) +
+      "int dispatch(Action x) { send(x); return Go; }\n"
+      "int forward(Command x) { return consume(x); }\n";
+  field_edits(root, first, moved,
+      {{types + "typedef Action Command; void send(int *); int consume(Action);\n", "x);"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 1 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto type = in.canonical(slots.front().type);
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (!in.types.is<ast::TEnum>(type) || body.empty() ||
+          (i ? !tree.is<ast::Return>(body.front().id) : !tree.is<ast::ExprStmt>(body.front().id))) return false;
+      const auto expr = i ? tree.get<ast::Return>(body.front().id).value : tree.get<ast::ExprStmt>(body.front().id).expr;
+      if (!tree.is<ast::Call>(expr.id)) return false;
+      const auto call = tree.get<ast::Call>(expr.id);
+      const auto args = tree.children(call.args);
+      const std::string_view name = i ? "consume" : "send";
+      const auto callee = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (callee == unit.entities.end() || call.function != callee->id || args.size() != 1 ||
+          !tree.is<ast::ImplicitConversion>(args[0].id)) return false;
+      auto read = tree.get<ast::ImplicitConversion>(args[0].id);
+      if (in.canonical(read.info.type) != type) return false;
+      while (read.conversion == ast::ConversionKind::integral && tree.is<ast::ImplicitConversion>(read.operand.id))
+        read = tree.get<ast::ImplicitConversion>(read.operand.id);
+      const auto use = root.find(name);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (!site || site->path != field_header || site->offset != layout.find(name) ||
+          read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != type ||
+          !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0 ||
+          s.byte_offset(tu, {fn.item, fn.body_offset + body.front().at + expr.at + args[0].at}) != root.find("x)", use))
+        return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      if (std::ranges::count(g.nodes, ir::Op::call, &ir::Node::op) != 1 ||
+          std::ranges::count(g.nodes, ir::Op::load, &ir::Node::op) != 1) return false;
+      const auto node = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call, &ir::Node::op) - g.nodes.begin());
+      if (g.imms_of(node).front() != std::to_underlying(callee->id) ||
+          g.value(g.operands_of(node).back()).type != ir::Ty::of(type)) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto hidden = first + "void f(Action x) { { int *x = nullptr; send(x); } }";
+  source(s, field_file, hidden);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == hidden.rfind("x)"), hidden);
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19876,6 +19940,7 @@ int main(int argc, char** argv) {
     indexed_pointer_field_assignments();
     indexed_pointer_field_updates();
     enum_parameter_definitions();
+    forward_enum_parameters();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

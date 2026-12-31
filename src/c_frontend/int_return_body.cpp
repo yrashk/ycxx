@@ -1480,6 +1480,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // operand. Convert to the nominal result as for an enum field store.
     auto calls = call_context(true);
     if (outside_loop_and_switch) calls.assigned_slot.emplace(assigned_slot);
+    // A returned direct call checks enum formals against the same
+    // visible prototype group as a discarded call (N3096 §6.5.2.2).
+    if (enum_call) calls.enum_call.emplace(*enum_call);
     calls.destination = function.ret;
     const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
                                               ResolveIntLocal{resolve}, &calls, ExpressionUse::returned_value);
