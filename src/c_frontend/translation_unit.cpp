@@ -3180,6 +3180,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
         // layout, not a load. Preserve cv on the element separately
         // from cv on its pointee. Decay adds one pointer level.
+        // N3096 §§6.7.6.2, 6.7.10. Each callback element uses the
+        // same symbolic address or null value as a scalar slot. The
+        // array supplies the stride, never the function itself.
+        const bool callbacks = alias_specifier && callback_object(element) && !types.is_volatile(element);
         const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth &&
                                    !unsupported_leaf(element);
         const bool layout_only = pointer_array && !admitted_call_pointer(in, element);
@@ -3190,7 +3194,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(pos, unsupported_declarator);
         bool character_array = integer_array && base && sema::ordinary_string_element(*base);
         const bool table = integer_array && ast::cv_of(element) == ast::Cv::const_;
-        if ((!integer_array && !pointer_array) ||
+        if ((!integer_array && !pointer_array && !callbacks) ||
             (layout_only && (!extern_array || kind(pos + 1) == r_square))) {
           // Diagnose conflicting elements (including qualification)
           // before constructing an invalid type such as void[1].

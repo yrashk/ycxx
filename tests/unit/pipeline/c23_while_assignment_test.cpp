@@ -512,6 +512,66 @@ void callback_storage_targets() {
   }
 }
 
+// #4870. N3096 §§6.6, 6.7.10. The surviving designations determine
+// both the ordered aggregate and the exact set of function relocations.
+void callback_table_targets() {
+  namespace ast = ycxx::ast;
+  namespace obj = ycxx::obj;
+  constexpr auto file = "/c23-callback/tables.c";
+  const std::string text =
+      "typedef int (*Hook)(int); int remote(int);\n"
+      "static int local_step(int n) { return n + 9; }\n"
+      "extern Hook slots[6];\n"
+      "Hook slots[6] = {remote, 0, [3] = remote, [2] = nullptr, [3] = &local_step, &remote};\n";
+  const auto inspect = [&](const ast::Target& target) {
+    pl::Session session;
+    pp::Config config;
+    config.target = &target;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.freestanding = true;
+    session.set_source(tu, file, text, "tables.o", {}, config);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || !object || unit.variables.size() != 1) return false;
+    auto& in = session.interners();
+    const auto& table = unit.variables.front();
+    if (table.dynamic || table.guarded || table.init == ast::ConstId::none ||
+        !in.values.is<ast::VAggregate>(table.init)) return false;
+    const auto value = in.values.get<ast::VAggregate>(table.init);
+    const auto slots = in.seqs.elements(value.elems);
+    if (!in.same_type(value.type, table.type) || slots.size() != 6 ||
+        slots[1] == ast::ConstId::none || !in.values.is<ast::VNullptr>(slots[1]) ||
+        slots[1] != slots[2] || slots[1] != slots[5] || slots[0] != slots[4]) return false;
+
+    const bool elf = target.object_format == ast::ObjectFormat::elf;
+    const std::string prefix = elf ? "" : "_";
+    const auto symbol = std::ranges::find(object->symbols, prefix + "slots", &obj::symbol::name_view);
+    if (symbol == object->symbols.end() || symbol->bind != obj::binding::global || !symbol->section ||
+        *symbol->section >= object->sections.size() || (elf && symbol->object_size != 48)) return false;
+    const auto& data = object->sections[*symbol->section];
+    if (data.relocs.size() != 3 || symbol->offset > data.bytes.size() || data.bytes.size() - symbol->offset < 48 ||
+        !std::ranges::all_of(std::span(data.bytes).subspan(symbol->offset, 48), [](auto byte) { return byte == 0; }))
+      return false;
+    const auto points_to = [&](unsigned index, std::string_view name, bool local) {
+      const auto fn = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (fn == unit.entities.end() || slots[index] == ast::ConstId::none ||
+          !in.values.is<ast::VLvalue>(slots[index])) return false;
+      const auto address = in.values.get<ast::VLvalue>(slots[index]);
+      if (address.offset || in.seqs.size(address.path) || !in.values.is<ast::VEntity>(address.base) ||
+          in.values.get<ast::VEntity>(address.base).entity != fn->id) return false;
+      const auto rel = std::ranges::find(data.relocs, symbol->offset + 8 * index, &obj::reloc::offset);
+      if (rel == data.relocs.end() || rel->kind != obj::reloc_kind::abs64 || rel->addend ||
+          rel->symbol >= object->symbols.size()) return false;
+      const auto& target_symbol = object->symbols[rel->symbol];
+      return target_symbol.name_view() == prefix + std::string(name) && target_symbol.defined() == local &&
+             (!local || target_symbol.bind == obj::binding::local);
+    };
+    return points_to(0, "remote", false) && points_to(3, "local_step", true) && points_to(4, "remote", false);
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
+    check(inspect(*target), "only the three surviving callback addresses generate slot relocations");
+}
+
 void enum_call_returning_guards() {
   namespace ast = ycxx::ast;
   namespace ir = ycxx::ir;
@@ -1277,6 +1337,7 @@ int main(int argc, char** argv) {
     complete_struct_typedef_sizeof();
     block_enumerator_navigation();
     callback_storage_targets();
+    callback_table_targets();
     enum_call_returning_guards();
     returning_guards_after_null_store();
     flexible_record_assignment();
