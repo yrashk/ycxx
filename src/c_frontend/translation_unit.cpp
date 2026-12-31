@@ -3035,7 +3035,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
-        return "C callback call currently requires an int, long long or void pointer result and fixed int, "
+        return "C callback call currently requires an int, long long, void pointer or discarded void result and fixed int, "
                "long long, unsigned long, void pointer, record pointer or supported integer structure parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
@@ -3176,7 +3176,7 @@ std::string describe(const TranslationUnitFailure& failure) {
                "to a nonvolatile integer";
       case unsupported_scalar_member_type:
         return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
-               "complete nonfixed enum or integer pointer field without a bit width";
+               "complete nonfixed enum, integer pointer or void pointer field without a bit width";
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:

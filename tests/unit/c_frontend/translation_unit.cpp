@@ -16483,8 +16483,14 @@ int main() {
                  "struct S *", c23::IntReturnBodyProblem::unsupported_pointer_parameter);
   reject_forward("struct S; int take(struct S *); int f(const struct S *slot) { return take(slot); }",
                  "slot", c23::DirectIntCallProblem::discarded_pointer_qualifiers);
-  reject_forward("struct S; int take(void *); int f(struct S *slot) { return take(slot); }",
-                 "slot", c23::DirectIntCallProblem::unsupported_argument);
+  // N3096 §§6.3.2.3, 6.5.2.2. Converting the pointer requires no record layout.
+  {
+    const auto text = "struct S; int take(void *); int f(struct S *slot) { return take(slot); }";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/opaque-context.c");
+    check(input.diags.empty() && analyze(input.region, owner).has_value(), text);
+  }
+  reject_forward("struct S; int take(void *); int f(const struct S *slot) { return take(slot); }",
+                 "slot", c23::DirectIntCallProblem::discarded_pointer_qualifiers);
   for (const auto expression : {"slot == (7U)", "7U != slot"})
     reject_forward(std::format("typedef struct S View; int f(View *slot) {{ return {}; }}", expression),
                    "7U", c23::IntExpressionProblem::invalid_pointer_equality_operand);

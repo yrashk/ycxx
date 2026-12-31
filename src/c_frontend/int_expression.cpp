@@ -130,11 +130,12 @@ bool record_double_pointer(const ast::Interners& in, ast::QualType type) {
 
 // N3096 §§6.3.2.3, 6.5.2.2. An allocator returns an ordinary
 // void pointer. Keep pointee qualification distinct from pointer cv.
-static bool plain_void_pointer(const ast::Interners& in, ast::QualType type) {
+static bool void_pointer_result(const ast::Interners& in, ast::QualType type,
+                                ast::Cv allowed_pointee = ast::Cv::none) {
   type = in.canonical(type);
   if (!ast::is_pointer(in, type) || ast::cv_of(type) != ast::Cv::none) return false;
   const auto pointee = in.canonical(ast::pointee_of(in, type));
-  return ast::is_void(in, pointee) && ast::cv_of(pointee) == ast::Cv::none;
+  return ast::is_void(in, pointee) && sema::Sema::cv_within(ast::cv_of(pointee), allowed_pointee);
 }
 
 // N3096 §§6.5.2.2, 6.8.6.4. The call and return conversions use the
@@ -144,7 +145,8 @@ bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
   // The return conversion is independent of the record pointer
   // parameter, including a ptrdiff_t result from two pointer members.
   return ast::cv_of(result) == ast::Cv::none &&
-         (ast::is_void(in, result) || admitted_integer_value(in, result) || plain_void_pointer(in, result) ||
+         (ast::is_void(in, result) || admitted_integer_value(in, result) ||
+          void_pointer_result(in, result, ast::Cv::const_) ||
           (ast::is_pointer(in, result) && admitted_integer_object(in, ast::pointee_of(in, result))));
 }
 
@@ -300,7 +302,7 @@ public:
         comparison_site_ = record_operand_site_ = name->token;
     }
     if (use == ExpressionUse::integer_call) {
-      const auto name = direct_name();
+      const auto name = call_designator();
       if (!name)
         return Expression(std::unexpect, pos_, IntExpressionProblem::unsupported_nested_call,
                           DirectIntCallProblem::unsupported_designator);
@@ -592,9 +594,20 @@ private:
   // N3096 §§6.5.1, 6.5.2.2. Parentheses preserve a designator.
   // Recognize only a balanced group around a single name. In particular
   // (f(x)) is an ordinary grouped expression, not a grouped designator.
-  struct DirectName { u32 token, after; bool over_depth = false; };
+  struct DirectName { u32 token, after; bool over_depth = false; bool dereferenced = false; };
 
-  enum class NameUse { ordinary, equality, truth };
+  std::optional<DirectName> call_designator() const {
+    // N3096 §§6.5.2.2, 6.5.3.2. Parentheses make the indirection
+    // part of the callee. In *cb(x) it applies to the result instead.
+    const auto& tokens = region_.tokens;
+    if (end_ - pos_ >= 5 && kind() == Tk::l_paren && tokens[pos_ + 1].kind == Tk::star &&
+        tokens[pos_ + 2].kind == Tk::identifier && tokens[pos_ + 3].kind == Tk::r_paren &&
+        tokens[pos_ + 4].kind == Tk::l_paren)
+      return DirectName{pos_ + 2, pos_ + 4, false, true};
+    return direct_name();
+  }
+
+  enum class NameUse { ordinary, equality, truth, address };
   std::optional<DirectName> direct_name(NameUse use = NameUse::ordinary) const {
     u32 cursor = pos_;
     while (cursor < end_ && region_.tokens[cursor].kind == Tk::l_paren) {
@@ -626,12 +639,12 @@ private:
     };
     if (address && cursor == site + 2 && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square &&
         !skip_subscript()) return std::nullopt;
-    // Equality and truth tests can follow a bounded arrow chain.
+    // Equality, truth tests and address formation can follow a bounded arrow chain.
     // Equality permits a typed null, (Alias)0. A cast's
     // opening parenthesis belongs to the type, not to a group.
     if (!address && use != NameUse::ordinary && end_ - cursor >= 2 &&
         (region_.tokens[cursor].kind == Tk::arrow ||
-         (use == NameUse::equality && region_.tokens[cursor].kind == Tk::period)) &&
+         (use != NameUse::truth && region_.tokens[cursor].kind == Tk::period)) &&
         region_.tokens[cursor + 1].kind == Tk::identifier) {
       cursor += 2;
       u32 fields = 1;
@@ -646,7 +659,9 @@ private:
       // Count member selections, never tokens in a skipped index.
       // A long shallow index must still pass the operand precedence check.
       while (end_ - cursor >= 2 &&
-             region_.tokens[cursor].kind == Tk::arrow && region_.tokens[cursor + 1].kind == Tk::identifier) {
+             (region_.tokens[cursor].kind == Tk::arrow ||
+              (use == NameUse::address && region_.tokens[cursor].kind == Tk::period)) &&
+             region_.tokens[cursor + 1].kind == Tk::identifier) {
         // Let field_member diagnose the first excessive step.
         if (++fields > max_depth) return DirectName{site, cursor, true};
         cursor += 2;
@@ -799,13 +814,26 @@ private:
         const auto& local = calls_->locals[*slot];
         if ((local.flags & sema::local_flag::parameter) && callback_pointer(local.type)) {
           parameter = int_local_designator(builder_, local.type, *slot);
-          const ast::ExprInfo info{local.type, ast::ValueCategory::lvalue, 0};
-          parameter->node = group_designator(parameter->node, info, begin, designator.token);
+          if (designator.dereferenced) {
+            // N3096 §6.3.2.1/4. Read the pointer once. Its function
+            // designator decays without loading any function storage.
+            pos_ = designator.token + 1;
+            auto function = dereference(*parameter, begin + 1, 1);
+            pos_ = designator.after;
+            function = grouped(function, begin, 1, ast::GroupingForm::parenthesized);
+            const auto type = ast::pointer_to(in_, function.type);
+            const auto decay = ast::builtin_conversion(function.node, ast::ConversionKind::function_to_pointer, type);
+            parameter = IntExpression{builder_.add(decay, pos_ - begin), type};
+          } else {
+            const ast::ExprInfo info{local.type, ast::ValueCategory::lvalue, 0};
+            parameter->node = group_designator(parameter->node, info, begin, designator.token);
+          }
           indirect = &*parameter;
         }
       }
     }
     if (!indirect) {
+      if (designator.dereferenced) return fail(designator.token, unsupported_designator);
       const auto resolved = visible_function(name);
       if (!resolved) return fail(designator.token, resolved.error());
       decl = *resolved;
@@ -841,7 +869,7 @@ private:
     const bool record_result = !indirect && record_result_site_ == begin && begin == designator.token &&
                                record_pointer(in_, fn.ret);
     const bool forwards_records = record_result || enum_call || admits_record_forwarding(in_, fn.ret);
-    const bool callback_result = admitted_callback_integer(in_, fn.ret) || plain_void_pointer(in_, fn.ret);
+    const bool callback_result = discarded_void || admitted_callback_integer(in_, fn.ret) || void_pointer_result(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
              admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
@@ -892,7 +920,13 @@ private:
         // N3096 §§6.5.2.2, 6.5.3.4. A size or product is a full
         // assignment-expression. Use the direct call parser and its
         // argument boundaries, effect tracking and parameter conversion.
-        if (indirect && !pointer_field && !record && param != ulong_type) {
+        // N3096 §§6.3.2.3, 6.5.2.2. Callback context pointers use
+        // the same expression and assignment conversion as direct calls.
+        // N3096 §§6.5.2.2, 6.5.4. Let assignment() resolve a cast
+        // or grouped expression before converting to the integer formal.
+        const bool grouped_integer = kind() == Tk::l_paren && admitted_callback_integer(in_, param);
+        if (indirect && !pointer_field && !record && param != ulong_type &&
+            !context_pointer(param) && !grouped_integer) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
@@ -1055,7 +1089,8 @@ private:
           if (!ast::is_pointer(in_, argument.type)) return fail(at, pointer_argument_requires_address);
           const auto from = ast::pointee_of(in_, argument.type);
           const auto to = ast::pointee_of(in_, param);
-          if (!matching_pointees(from, to)) return fail(at, incompatible_address_argument);
+          if (callback_pointer(argument.type) || !matching_pointees(from, to))
+            return fail(at, incompatible_address_argument);
           if (!preserves_cv(from, to)) {
             if (pointer_field && context_pointer(argument.type))
               return Expression(std::unexpect, at + 2, IntExpressionProblem::context_discards_qualifiers,
@@ -1064,8 +1099,9 @@ private:
           }
           // N3096 §6.5.16.1. A compatible record pointer can add
           // pointee qualifiers without requiring the record layout.
-          // Conversion through void * is still outside this path.
-          if (forwarding && !record_pointer(in_, param)) return fail(at, unsupported_argument);
+          // An incomplete object pointer can also supply a void context.
+          if (forwarding && !record_pointer(in_, param) && !context_pointer(param))
+            return fail(at, unsupported_argument);
           value = convert_pointer(argument, param);
         } else {
           if (!boolean_destination(param)) {
@@ -1237,7 +1273,7 @@ private:
 
   Expression primary(u32& depth, PrimaryUse use = PrimaryUse::ordinary) {
     using enum IntExpressionProblem;
-    if (const auto name = direct_name(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
+    if (const auto name = call_designator(); name && name->after < end_ && region_.tokens[name->after].kind == Tk::l_paren)
       return call(depth, *name);
     switch (kind()) {
       case Tk::identifier: {
@@ -1353,12 +1389,12 @@ private:
             // address formation reads the scalar being initialized.
             // Dot stores and direct addresses designate storage even
             // when the aggregate contents are still indeterminate.
-            const bool address = address_name_ == pos_ && local.decl == ast::NodeId::none &&
+            const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
+            const bool address = address_name_ == pos_ && next != Tk::arrow && local.decl == ast::NodeId::none &&
                                  admitted_scalar_object(in_, type);
             // N3096 §§6.5.16, 6.5.16.1. A named destination, like
             // *out, designates storage. structure_copy checks the
             // qualified destination and the source before any copy.
-            const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
             const bool member_or_address = record_operand_site_ == pos_ &&
                                            (address_name_ == pos_ || next == Tk::period);
             const bool destination = discarded_root_ == pos_ && next == Tk::equal;
@@ -1690,9 +1726,12 @@ private:
       if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
         return reject(unsupported_scalar_member_type);
     } else if (use == FieldUse::pointer_argument) {
-      if (member->field.bit_width || !admitted_call_pointer(in_, type)) return reject(unsupported_context_member_type);
+      if (member->field.bit_width || sema::Types::is_volatile(type) ||
+          (!admitted_call_pointer(in_, type) && !record_pointer(in_, type)))
+        return reject(unsupported_context_member_type);
     } else if (scalar) {
-      if ((!integer && !integer_pointer_field(type)) || member->field.bit_width || sema::Types::is_volatile(type))
+      if ((!integer && !integer_pointer_field(type) && !context_pointer(type)) ||
+          member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
       // N3096 §§6.3.2.1/2, 6.5.3.3. Logical negation reads the
@@ -1744,7 +1783,8 @@ private:
     // Unevaluated arithmetic needs the same promoted operand type.
     // N3096 §§6.3.2.1, 6.5.8. Keep a pointer designator for
     // pointer_value and the same operand checks as a named pointer.
-    if (!scalar || ast::is_pointer(in_, type) || (unevaluated_ && !member->enum_integer)) return field;
+    if (!scalar || ast::is_pointer(in_, type) ||
+        ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
     return integer_object_value(field, member->enum_integer);
   }
 
@@ -2202,7 +2242,10 @@ private:
     if (output) record_operand_site_ = at;
     const bool addressing = at != begin && region_.tokens[at - 1].kind == Tk::amp;
     if (addressing && resolve_ && !constant_) {
-      if (const auto name = direct_name()) {
+      // N3096 §§6.3.2.1, 6.5.3.2. &((p->n)) designates the field,
+      // but still reads p. Never grant the receiver the exemption
+      // for addressing an uninitialized local slot.
+      if (const auto name = direct_name(NameUse::address)) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
         if (next != Tk::l_square && next != Tk::l_paren && !step(next)) address_name_ = name->token;
         // N3096 §§6.5.2.2, 6.5.3.2. A whole &name operand may group
@@ -2613,7 +2656,7 @@ private:
     if (!value->direct_call() || effects_ != before + 1 || pos_ != end_)
       return failure_at(start, record_store_value);
     if (record_pointer(in_, value->type)) return pointer_store_value(*value, destination, start);
-    if (!plain_void_pointer(in_, value->type)) return failure_at(start, record_store_value);
+    if (!void_pointer_result(in_, value->type)) return failure_at(start, record_store_value);
     return IntExpression{convert_pointer(*value, destination, operand - start), destination};
   }
 
