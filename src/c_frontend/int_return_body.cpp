@@ -170,7 +170,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
-    std::optional<LookupLocalStruct> lookup_struct, std::optional<LookupEnumInteger> lookup_enum_integer,
+    std::optional<LookupLocalTypes> local_types, std::optional<LookupEnumInteger> lookup_enum_integer,
     std::optional<LookupEnumCall> enum_call) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
@@ -436,7 +436,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // resolve names before conversion to the destination type.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
   const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
-    const auto tag = lookup_struct ? lookup_struct->named(token, std::nullopt) : std::nullopt;
+    const auto tag = local_types ? local_types->named(token, std::nullopt) : std::nullopt;
     if (!tag) return std::nullopt;
     return tag->type;
   };
@@ -505,7 +505,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       while (kind(at) == kw_const || kind(at) == kw_volatile) ++at;
       return kind(at) == kw_struct || record_alias(at);
     }
-    return kind(at) == kw_struct || kind(at) == kw_typedef || kind(at) == kw_extern ||
+    return kind(at) == kw_struct || kind(at) == kw_enum || kind(at) == kw_typedef || kind(at) == kw_extern ||
            (statics && kind(at) == kw_static) ||
            kind(at) == kw_int || kind(at) == kw_long ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
@@ -996,13 +996,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (ast::cv_of(leaf) != ast::Cv::none && leaf != ast::builtin(in, ast::Builtin::int_, ast::Cv::const_))
           return failure(unsupported_local_initializer, pos);
         if (in.types.is<ast::TClass>(leaf)) {
-          if (!types.rec(type).bound || !lookup_struct || !lookup_struct->nested(leaf))
+          if (!types.rec(type).bound || !local_types || !local_types->nested(leaf))
             return failure(unsupported_local_initializer, pos);
         } else if (!types.fixed_scalar_placement(type)) {
           return failure(unsupported_local_initializer, pos);
         }
       } else if (in.types.is<ast::TClass>(type)) {
-        if (lookup_struct) child = lookup_struct->nested(type);
+        if (local_types) child = local_types->nested(type);
         if (!child) return failure(unsupported_local_initializer, pos);
       } else if (!(enumeration || admitted_scalar_object(in, type) || callback || record_pointer(in, type))) {
         return failure(unsupported_local_initializer, pos);
@@ -1153,6 +1153,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.3, 6.7.2.3, 6.7.6.1. A tag uses its own namespace.
     // Resolve the base here, then let the normal declarator qualify the
     // pointer separately and bind the automatic slot, even for an opaque tag.
+    // N3096 §§6.2.3, 6.7.2.3. Resolve the tag independently of
+    // ordinary names, then use the enum typedef declarator below.
+    if (kind(pos) == kw_enum) {
+      if (*resolved || kind(pos + 1) != identifier) return failure(unsupported_local_declarator, pos);
+      ++pos;
+      const auto enumeration = local_types ? local_types->enum_tag(begin + pos) : std::nullopt;
+      if (!enumeration) return failure(unknown_local_enum_tag, pos);
+      ++pos;
+      while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
+        specs.add(kind(pos), pos);
+        ++pos;
+      }
+      *resolved = in.qualified(*enumeration, specs.qualifiers());
+    }
     LocalStructBinding record_binding{};
     const LocalStructBinding* tagged = nullptr;
     // N3096 §6.7.8. Once an ordinary name resolves to a structure
@@ -1165,7 +1179,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (*resolved || storage != eof || scope.switch_entry || returns_record)
         return failure(unsupported_local_declarator, pos);
       if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
-      const auto found = lookup_struct ? lookup_struct->named(begin + pos, alias) : std::nullopt;
+      const auto found = local_types ? local_types->named(begin + pos, alias) : std::nullopt;
       if (!found) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
       record_binding = *found;
       tagged = &record_binding;

@@ -3,4 +3,5 @@ struct Report { int tag; enum Outcome status; int guard; };
 
 enum Outcome classify(int);
 enum Outcome forward(int);
+int initialize(int);
 void save(struct Report *, int);

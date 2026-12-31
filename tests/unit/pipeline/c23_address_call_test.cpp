@@ -12416,6 +12416,78 @@ void named_enum_call_results() {
         front.messages.front().offset == late.find("compute"), late);
 }
 
+// #4771. N3096 §§6.2.1, 6.2.3, 6.7.2.2–3 and 6.7.10.
+// An ordinary parameter called Result cannot hide the tag.
+void automatic_named_enums() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string tag = "enum Result { Failed = -1, Ready = 3 };\n";
+  const std::string api = "enum Result compute(int);\n";
+  const auto first = tag + api;
+  const auto moved = "\nenum Result { Failed = -3, Ready = 17 };\n" + api;
+  const auto root = std::string(field_include) +
+      "int inspect(int Result) { enum Result state = Ready; state = Failed; return state; }\n"
+      "int run(int n) { const enum Result saved = compute(n); return saved; }\n";
+  field_edits(root, first, moved,
+      {{"enum Result { Failed = -1, Other = 3 };\n" + api, "Ready"},
+       {"struct Result { int key; };\n", "Result state"},
+       {"typedef int Result;\n", "Result state"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& shapes = s.get<pl::TuFront>(tu).shapes.enums;
+    if (unit.front_failed || unit.functions.size() != 2 || shapes.size() != 1) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || (slots[1].flags & ast::local_flag::indeterminate) ||
+          !tree.is<ast::LocalVar>(slots[1].decl)) return false;
+      const auto type = in.canonical(slots[1].type);
+      const auto nominal = ast::without_cv(type);
+      if (ast::cv_of(type) != (i ? ast::Cv::const_ : ast::Cv::none) || !in.types.is<ast::TEnum>(nominal) ||
+          in.types.get<ast::TEnum>(nominal).entity != shapes.front().entity) return false;
+      const auto init = tree.get<ast::LocalVar>(slots[1].decl).init;
+      if (!i) {
+        if (!tree.is<ast::ImplicitConversion>(init.id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(init.id);
+        if (cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != nominal ||
+            !tree.is<ast::Literal>(cast.operand.id)) return false;
+        const auto value = tree.get<ast::Literal>(cast.operand.id).value;
+        if (ast::int_bits(in, value) != ast::Bits128{layout == first ? 3u : 17u, 0}) return false;
+      } else if (!tree.is<ast::Call>(init.id) || in.canonical(tree.get<ast::Call>(init.id).info.type) != nominal)
+        return false;
+      const auto pos = root.find(i ? "Result saved" : "Result state");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      if (!site || site->path != field_header || site->offset != layout.find("Result")) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      unsigned writes = 0;
+      for (auto node : g.nodes_of(ir::BlockId{0}))
+        if (g.node(node).op == ir::Op::store && g.value(g.operands_of(node).back()).type == ir::Ty::of(nominal))
+          ++writes;
+      if (writes != 2 - i || std::ranges::count(g.nodes, ir::Op::call, &ir::Node::op) != i) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto frozen = tag + "int f(void) { const enum Result state = Ready; state = Failed; return state; }";
+  source(s, field_file, frozen);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == frozen.find("state = Failed"), frozen);
+  // A visible fixed enum is a known tag even where its use is unsupported.
+  const auto fixed = [&](std::string text, std::string_view why) {
+    source(s, field_file, text);
+    const auto& result = s.get<pl::TuFront>(tu);
+    check(result.has_errors() && !s.get<pl::Tu>({tu}).object && !result.messages.empty() &&
+          result.messages.front().text == why, text);
+  };
+  fixed("enum Mode : int { A }; struct Entry { enum Mode field; };", "expected a supported C record member type");
+  fixed("enum Mode : int { A }; int test(void) { enum Mode x; return 0; }", "unsupported C local declarator");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -20818,6 +20890,7 @@ int main(int argc, char** argv) {
     callback_field_conditions();
     forward_enum_call_results();
     named_enum_call_results();
+    automatic_named_enums();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

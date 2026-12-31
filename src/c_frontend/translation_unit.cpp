@@ -807,6 +807,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (found == enum_integers.end()) return std::nullopt;
     return found->second.compatible;
   };
+  // N3096 §§6.2.3, 6.7.2.3. Fields, results and local declarations
+  // share tag lookup. Each context checks the compatible type separately.
+  const auto visible_enum = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto tag = file_tags.find(name_at(token));
+    if (tag == file_tags.end() || tag->second.key != kw_enum) return std::nullopt;
+    const auto type = types.enum_type(tag->second.entity);
+    result.enum_tag_uses.emplace_back(token, tag->second.first);
+    return type;
+  };
   const auto enum_call = [&](ast::NameId name, ast::QualType type) {
     const auto group = functions.lookup(name);
     const auto found = enum_integers.find(types.enum_of(type));
@@ -916,10 +925,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(keyword_at) == kw_enum) {
           // N3096 §§6.2.3, 6.7.2.3. conflicting_tag checked the kind.
           // An ordinary enum must already have its compatible integer.
-          const auto tag = file_tags.find(name_at(tag_token));
-          if (tag == file_tags.end()) return failure(tag_token, incomplete_record_member);
-          member_type = in.qualified(types.enum_type(tag->second.entity), specs.qualifiers());
-          result.enum_tag_uses.emplace_back(tag_token, tag->second.first);
+          const auto type = visible_enum(tag_token);
+          if (!type) return failure(tag_token, incomplete_record_member);
+          member_type = in.qualified(*type, specs.qualifiers());
           type_site = keyword_at;
         } else if (kind(pos) == star) {
           // Implicit tag links currently support structure pointers only.
@@ -1830,11 +1838,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              remaining_table_bytes, source_item, warn, declare_extern,
                                                              StaticLocalContext::Definition{begin, name_token}},
                                           members, LookupIntEnumerator{body_enumerator},
-                                          va_list_parameter, LookupLocalStruct{local_struct, nested_record},
+                                          va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum},
                                           LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
-            problem && *problem == IntReturnBodyProblem::unknown_local_struct_tag) {
+            problem && (*problem == IntReturnBodyProblem::unknown_local_struct_tag ||
+                        *problem == IntReturnBodyProblem::unknown_local_enum_tag)) {
           if (const auto prior = conflicting_tag(sema.error().token - 1))
             return failure(sema.error().token, conflicting_tag_kind, prior);
         }
@@ -2365,16 +2374,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // from the ordinary typedef namespace and the canonical type.
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto token = pos + 1;
-      const auto tag = file_tags.find(name_at(token));
-      if (tag == file_tags.end() || tag->second.key != kw_enum)
-        return failure(token, unsupported_enum_declarator);
-      const auto result_type = types.enum_type(tag->second.entity);
-      if (!enum_integer(result_type)) return failure(token, unsupported_enum_declarator);
+      const auto result_type = visible_enum(token);
+      if (!result_type || !enum_integer(*result_type)) return failure(token, unsupported_enum_declarator);
       pos += 2;
       if (specifiers.qualifiers() != ast::Cv::none || kind(pos) == kw_const || kind(pos) == kw_volatile)
-        return failure(token, unsupported_qualified_enum_result, ast::Loc{source_item, tag->second.first});
-      *type = result_type;
-      result.enum_tag_uses.emplace_back(token, tag->second.first);
+        return failure(token, unsupported_qualified_enum_result, ast::Loc{source_item, result.enum_tag_uses.back().second});
+      *type = *result_type;
     } else if (tag_specifier) {
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto keyword = pos++;
@@ -3072,6 +3077,7 @@ std::string describe(const TranslationUnitFailure& failure) {
   if (const auto* problem = std::get_if<IntReturnBodyProblem>(&body.problem)) {
     using enum IntReturnBodyProblem;
     switch (*problem) {
+      case unknown_local_enum_tag: return "C local declaration requires a prior visible enum tag";
       case unknown_local_struct_tag: return "C local declaration requires a prior visible struct tag";
       case incomplete_local_struct: return "C automatic struct object requires a complete type";
       case local_struct_storage_limit: return "C automatic struct storage exceeds the 1 MiB function limit";
