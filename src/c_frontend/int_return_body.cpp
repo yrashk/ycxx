@@ -965,9 +965,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return automatic_initializer(name, type, *range);
   };
   const auto simple_integer_record = [&](const LocalStructBinding& record) {
-    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    // N3096 §§6.3.1.1–3, 6.7.10. The ordinary automatic initializer
+    // converts each value to its own field type before aggregate storage.
     return !record.flexible && std::ranges::all_of(record.members, [&](const auto& field) {
-      return !field.bit_width && in.canonical(field.type) == integer;
+      return !field.bit_width && admitted_integer_value(in, in.canonical(field.type));
     });
   };
   // N3096 §6.7.10. Each brace pair owns its child offsets. Positional

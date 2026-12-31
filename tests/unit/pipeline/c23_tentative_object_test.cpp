@@ -9505,6 +9505,125 @@ void record_literal_typedefs(const ast::Target& target, ast::Compatibility mode)
   check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ continues to use its type conversion syntax");
 }
 
+// #4801. N3096 §§6.3.1.1–3, 6.5.2.5 and 6.7.10. Both
+// initializers narrow before the member is promoted for addition.
+void mixed_integer_record_literals(const ast::Target& target, ast::Compatibility mode) {
+  using Probe = c23_tentative_object_test::RecordLayoutProbe;
+  using K = ast::ConversionKind;
+  constexpr auto file = "/mixed-literal/use.c";
+  constexpr auto header = "/mixed-literal/fields.h";
+  const std::string clauses = "{.stamp = 5, .gap = {}, .ready = n, .code = 257U}";
+  const auto root = "#include \"fields.h\"\n"
+                    "int literal(int n) { return (struct Data)" + clauses + ".code + 1; }\n"
+                    "int declared(int n) { struct Data d = " + clauses + "; return d.code + 1; }\n";
+  const auto declaration = [](std::string code) {
+    return "struct Data { bool ready; " + code + "; short gap; long stamp; char tail; };\n";
+  };
+  const auto narrow = declaration("unsigned char code");
+  const auto wide = declaration("unsigned short code");
+  const auto invalid = declaration("const unsigned char code");
+  const auto inspect = [&](pl::Session& session, bool widened) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto layout = widened ? Probe::Value{24, 8, 0, 2, 4, 8, 16} : Probe::Value{24, 8, 0, 1, 2, 8, 16};
+    if (unit.front_failed || unit.functions.size() != 2 || session.get<Probe>(tu) != layout) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto code = ast::builtin(in, widened ? ast::Builtin::unsigned_short : ast::Builtin::unsigned_char);
+    const auto convert = [&](ast::NodeId node, K kind, ast::QualType type) {
+      if (node == ast::NodeId::none || !tree.is<ast::ImplicitConversion>(node)) return ast::NodeId::none;
+      const auto cast = tree.get<ast::ImplicitConversion>(node);
+      return cast.conversion == kind && cast.info.type == type ? cast.operand.id : ast::NodeId::none;
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || !tree.is<ast::LocalVar>(slots[1].decl) || !tree.is<ast::Compound>(fn.body.tree))
+        return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      const auto expr = tree.get<ast::Return>(body.back().id).value.id;
+      if (!tree.is<ast::Binary>(expr)) return false;
+      const auto add = tree.get<ast::Binary>(expr);
+      if (add.op != ast::BinaryOp::add || add.info.type != integer) return false;
+      const auto read = convert(add.lhs.id, K::integral, integer);
+      const auto field = convert(read, K::lvalue_to_rvalue, code);
+      if (field == ast::NodeId::none || !tree.is<ast::Member>(field)) return false;
+      const auto member = tree.get<ast::Member>(field);
+      if (member.field != 1 || member.info.type != code) return false;
+      auto init = tree.get<ast::LocalVar>(slots[1].decl).init.id;
+      if (!i) {
+        if (init != ast::NodeId::none || !tree.is<ast::Assign>(member.object.id)) return false;
+        init = tree.get<ast::Assign>(member.object.id).rhs.id;
+      }
+      if (!tree.is<ast::InitList>(init)) return false;
+      const auto fields = tree.children(tree.get<ast::InitList>(init).elems);
+      if (fields.size() != 5) return false;
+      const auto truth = convert(fields[0].id, K::boolean, ast::builtin(in, ast::Builtin::bool_));
+      const auto n = convert(truth, K::lvalue_to_rvalue, integer);
+      if (n == ast::NodeId::none || !tree.is<ast::LocalRef>(n) || tree.get<ast::LocalRef>(n).local != 0)
+        return false;
+      const auto value = convert(fields[1].id, K::integral, code);
+      const auto stamp = convert(fields[3].id, K::integral, ast::builtin(in, ast::Builtin::long_));
+      if (value == ast::NodeId::none || !tree.is<ast::Literal>(value) ||
+          tree.get<ast::Literal>(value).value != ast::int_value(in, target, word, 257) ||
+          stamp == ast::NodeId::none || !tree.is<ast::Literal>(stamp) ||
+          tree.get<ast::Literal>(stamp).value != ast::int_value(in, target, integer, 5)) return false;
+      const auto zero = [&](unsigned index, ast::Builtin type) {
+        const auto id = fields[index].id;
+        return tree.is<ast::ValueInit>(id) && tree.get<ast::ValueInit>(id).info.type == ast::builtin(in, type);
+      };
+      if (!zero(2, ast::Builtin::short_) || tree.width(fields[2].id) != 2 || !zero(4, ast::Builtin::char_))
+        return false;
+      const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lowered.body || !ycxx::ir::verify(*lowered.body)) return false;
+    }
+    return true;
+  };
+  pp::Config config;
+  config.target = &target;
+  config.compatibility = mode;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "use.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "use.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == invalid)
+        check(front.has_errors() && !front.messages.empty() && !session->get<pl::Tu>({tu}).object,
+              "a qualified field invalidates the previous literal");
+      else
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text == wide),
+              "declarations and literals convert to each destination and zero explicit and omitted fields");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "mixed integer literal edits match cold compilation");
+    return object;
+  };
+  const auto before = edit(narrow);
+  const auto after = edit(wide);
+  check(before && after && before != after, "257 wraps to one only in the byte field");
+  edit(invalid);
+  check(edit(narrow) == before, "repair restores the original conversions, layout and object");
+  for (const auto member : {"const int code", "volatile int code", "unsigned code : 5"}) {
+    const auto fields = declaration(member);
+    const auto prefix = fields + "int bad(void) { return ";
+    warm.set_source(tu, file, prefix + "(struct Data){}.gap; }", "use.o", {}, config);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset >= prefix.size() &&
+          !warm.get<pl::Tu>({tu}).object, "unsupported fields prevent materializing even an empty literal");
+  }
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "data.cpp", narrow + "int read() { return Data{true, 7, {}, 5, {}}.code + 1; }",
+                 "data.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts representable aggregate clauses and promotes the byte");
+}
+
 // #4796. N3096 §§6.5.2.1, 6.6 and 7.21. The stride includes
 // trailing padding between records, even when the leaf is a char.
 void indexed_record_offsets(const ast::Target& target, ast::Compatibility mode) {
@@ -10439,6 +10558,7 @@ int main() {
       positional_record_literals(*target, mode);
       automatic_record_designators(*target, mode);
       record_literal_typedefs(*target, mode);
+      mixed_integer_record_literals(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
