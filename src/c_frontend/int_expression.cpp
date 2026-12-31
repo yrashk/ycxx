@@ -2070,6 +2070,21 @@ private:
       }
       // N3096 §§6.3.2.1, 6.5.2.1. Preserve the row stride through
       // array decay. Only the final integer undergoes lvalue conversion.
+      // N3096 §§6.5.2.1, 6.5.3.4. The index has been checked, but
+      // sizeof consumes only the complete row type, without loading it.
+      // Do not admit a record inside an arithmetic operand or another
+      // subscript. Only grouping can separate the row from sizeof.
+      if (record && measured_row_ == begin && kind() != Tk::period) {
+        auto after = pos_;
+        for (auto open = begin; open && region_.tokens[open - 1].kind == Tk::l_paren; --open) {
+          if (after == end_ || region_.tokens[after].kind != Tk::r_paren)
+            return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+          ++after;
+        }
+        const auto next = after < end_ ? region_.tokens[after].kind : Tk::eof;
+        if (next != Tk::period && next != Tk::arrow && next != Tk::l_square && next != Tk::l_paren && !step(next))
+          return left;
+      }
       if (member_read) {
         // N3096 §§6.5.2.1, 6.5.2.3. Select directly on the qualified
         // element lvalue, without loading the record or replaying the index.
@@ -2416,7 +2431,12 @@ private:
     // N3096 §§6.3.2.1, 6.5.3.4. Only a whole record name can be
     // measured without a read. Nested arithmetic still requires values.
     const auto saved_measurement = measured_name_;
+    const auto saved_row = measured_row_;
     if (measured) {
+      auto row = at;
+      while (row < end_ && region_.tokens[row].kind == Tk::l_paren && row - at < max_depth) ++row;
+      if (row + 1 < end_ && region_.tokens[row].kind == Tk::identifier && region_.tokens[row + 1].kind == Tk::l_square)
+        measured_row_ = row;
       if (const auto name = direct_name()) {
         const auto next = name->after == end_ ? Tk::eof : region_.tokens[name->after].kind;
         if (next != Tk::l_square && next != Tk::l_paren && next != Tk::arrow && next != Tk::period && !step(next))
@@ -2427,6 +2447,7 @@ private:
                  : void_cast_before(at) ? with_void(VoidEnd::operand, primary_operand) : primary_operand();
     unevaluated_ = saved;
     measured_name_ = saved_measurement;
+    measured_row_ = saved_row;
     address_name_ = saved_name;
     negated_name_ = saved_negation;
     record_operand_site_ = saved_site;
@@ -3348,7 +3369,7 @@ private:
   u32 frames_ = 0;
   u32 root_ = 0;
   std::optional<u32> assignment_site_;
-  std::optional<u32> measured_name_;
+  std::optional<u32> measured_name_, measured_row_;
   std::optional<u32> address_name_;
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;

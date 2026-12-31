@@ -13005,6 +13005,66 @@ void callback_parameter_guards() {
   reject("if (!cb) return 1; { int cb = 0; cb(ctx); } return 0;", "cb(ctx)");
 }
 
+// #4779. N3096 §§6.5.2.1, 6.5.3.4 and 6.7.2.1. Check the
+// subscript semantically but never emit the index read or increment.
+void subscripted_record_sizes() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Row { int code; short kind; };\n";
+  const std::string moved = "struct Row { int code; unsigned long kind; };\n";
+  const std::string storage = "static struct Row rows[2] = {{1}}; return sizeof";
+  const auto root = field_include + std::string("int plain(void) { ") + storage + " rows[0]; }\n" +
+      "int measure(int i) { " + storage + "(rows[i++]); }\n" +
+      "int grouped(int i) { " + storage + "(((rows[i++]))); }\n";
+  field_edits(root, first, moved, {}, [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto size_type = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto expected = ast::Bits128{layout == first ? 8u : 16u, 0};
+    auto pos = root.find("sizeof");
+    for (const auto& fn : unit.functions) {
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      const auto result = tree.get<ast::Return>(body.back().id).value;
+      if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(result.id);
+      if (cast.conversion != ast::ConversionKind::integral || !tree.is<ast::Literal>(cast.operand.id)) return false;
+      const auto size = tree.get<ast::Literal>(cast.operand.id);
+      const auto at = fn.body_offset + body.back().at + result.at + cast.operand.at;
+      if (size.info.type != size_type || ast::int_bits(in, size.value) != expected ||
+          s.byte_offset(tu, {fn.item, at}) != pos ||
+          s.byte_offset(tu, {fn.item, at + tree.width(cast.operand.id) - 1}) != root.find(';', pos) - 1) return false;
+      pos = root.find("sizeof", pos + 1);
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::load) || count(ir::Op::add) || count(ir::Op::ptr_add) || count(ir::Op::ptr_member) ||
+          count(ir::Op::useq__begin) || count(ir::Op::store) > 1) return false;
+      const auto literal = std::ranges::find(g.nodes, ir::Op::const_, &ir::Node::op);
+      if (literal == g.nodes.end() || g.imms_of(ir::NodeId(literal - g.nodes.begin())).front() !=
+          std::to_underlying(size.value)) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (auto invalid : {"rows[0] + 1", "!rows[0]", "rows[rows[0]]", "(rows[0]) + 1", "(int)rows[0]"}) {
+    const auto text = first + "int f(void) { " + storage + "(" + invalid + "); }";
+    source(s, field_file, text);
+    check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, text);
+  }
+  for (auto index : {"missing", "bad"}) {
+    const auto text = first + "int f(void *bad) { " + storage + "(rows[" + index + "]); }";
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find(std::string_view(index) == "bad" ? "[bad]" : "missing"), text);
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21418,6 +21478,7 @@ int main(int argc, char** argv) {
     tagless_block_tables();
     static_table_enumerators();
     callback_parameter_guards();
+    subscripted_record_sizes();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
