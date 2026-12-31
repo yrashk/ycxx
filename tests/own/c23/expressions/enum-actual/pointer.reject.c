@@ -2,5 +2,8 @@
 #include "api.h"
 void receive(int *);
 void bad(int code) {
-    receive((Action)code); //! error:13
+    receive((Action)code);
+//! error[ycxx]@5:14
+//! error[gcc]@5:13
+//! error[clang]@5:13
 }
