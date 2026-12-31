@@ -864,7 +864,8 @@ private:
 
   enum class SlotAddress { none, local, field };
 
-  Expression call(u32& depth, DirectName designator, const IntExpression* indirect = nullptr) {
+  Expression call(u32& depth, DirectName designator, const IntExpression* indirect = nullptr,
+                  bool designator_effect = false) {
     using enum DirectIntCallProblem;
     std::optional<u32> callee_token;
     const auto fail = [&](u32 at, DirectIntCallProblem problem) {
@@ -878,7 +879,7 @@ private:
       return failure(constant_ && unevaluated_ ? IntExpressionProblem::unsupported_unevaluated_call
                                               : IntExpressionProblem::unsupported_nested_call);
     }
-    const auto name = in_.names.intern(region_.name(region_.tokens[designator.token]));
+    const auto name = indirect ? ast::NameId{} : in_.names.intern(region_.name(region_.tokens[designator.token]));
     const ast::DeclSema* decl = nullptr;
     // N3096 §§6.2.1, 6.3.2.1, 6.5.2.2. A local or parameter hides an outer
     // function. Preserve parentheses and load its pointer just once,
@@ -1271,8 +1272,8 @@ private:
     // A nested call, update or assignment can change a value read by
     // the indirect designator (even with one argument) or another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
-    // A factory can change even an otherwise pure argument's value.
-    const bool interleaved = (indirect && indirect->direct_call() && !args.empty()) ||
+    // A factory or index update can change even a pure argument read.
+    const bool interleaved = (indirect && (designator_effect || indirect->direct_call()) && !args.empty()) ||
                              ((indirect || args.size() > 1) && effects_ != prior_effects);
     if (!unevaluated_) ++effects_;
     const auto make = [&]<class Node>() {
@@ -1405,7 +1406,7 @@ private:
     const auto element = types.rec(type).inner;
     if (ast::is_array(in_, element))
       return admitted_integer_object(in_, types.innermost_array_element(element));
-    return admitted_array_element(in_, element);
+    return callback_pointer(element) || admitted_array_element(in_, element);
   }
 
   Expression array_identifier(ast::NodeId object, ast::QualType type) {
@@ -2198,6 +2199,8 @@ private:
   enum class PostfixUse { ordinary, prefix_update, copy_source, address };
 
   Expression postfix(u32& depth, PostfixUse context = PostfixUse::ordinary) {
+    // N3096 §6.5.2.1. Either operand can be the index in E1[E2].
+    const auto before_designator = effects_;
     const bool prefix_update = context == PostfixUse::prefix_update;
     const auto begin = pos_;
     // N3096 §§6.5.2.3–4, 6.5.3.1. Keep the field lvalue for the
@@ -2330,6 +2333,10 @@ private:
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
       const auto address = pointer_binary(*left, *right, ast::BinaryOp::add, begin, right_at);
       left = dereference(address, begin, 0);
+      // N3096 §§6.5.2.1–2. Keep the selected slot as the callee.
+      // The implicit load and the index expression each occur once.
+      if (callback_pointer(left->type) && kind() == Tk::l_paren)
+        return call(depth, {begin, pos_}, &*left, effects_ != before_designator);
       // N3096 §§6.5.2.4, 6.5.3.1. Both updates consume the same
       // element lvalue. Never reparse the index or update a decayed row.
       if (indexed_member && !record && !left->array_type) {

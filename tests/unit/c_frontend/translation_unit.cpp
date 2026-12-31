@@ -1860,6 +1860,17 @@ void direct_call_statements() {
   constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
   reject(value, unsupported_prototype, value.rfind("step"));
 
+  // #4835. N3096 §§6.5.2.1–2. The index can be either operand.
+  // Its update and the argument read belong to unsequenced children.
+  for (const auto text : {
+           "typedef int (*F)(int); int run(F f,int i,int x) { F a[]={f}; return a[i++](x); }",
+           "typedef int (*F)(int); int run(F f,int i,int x) { F a[]={f}; return i++[a](x); }"}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition &&
+          in.ast.is<ast::UnsequencedCall>(returned_expression(in, *tu->back().definition)), text);
+  }
+
   // #4833. N3096 §6.5.2.2. Even a plain argument read is not
   // sequenced after the call producing the function pointer.
   {

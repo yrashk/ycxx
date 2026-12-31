@@ -1305,6 +1305,11 @@ void callback_definition_edits(const ast::Target& target, ast::Compatibility mod
   recover("#include \"action.h\"\nint apply(int x) { return pick()(x); }\n",
           "typedef int (*Action)(int); Action pick(void);\n",
           "typedef int (*Action)(int,int); Action pick(void);\n");
+  // #4835. N3096 §§6.5.2.1–2 and 6.7.10. Only the second
+  // initializer changes its signature. The array extent is inferred.
+  recover("#include \"action.h\"\nint apply(Action fn, int x) { Action a[] = {fn, step}; return a[x++](7); }\n",
+          "typedef int (*Action)(int); int step(int);\n",
+          "typedef int (*Action)(int); int step(int,int);\n");
   // #4834. N3096 §§6.2.1 and 6.7.10. A pending slot hides the
   // function. YCXX does not support reading its indeterminate value.
   recover("#include \"action.h\"\nint apply(int x) { Action fn = step; return fn(x); }\n",

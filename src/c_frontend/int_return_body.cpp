@@ -736,7 +736,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{.type = type, .constant = complete_static_array(in, target, type, constants)};
     };
     if (kind(pos) == semi || kind(pos) == comma) {
-      if (!count) return failure(missing_local_initializer, pos);
+      if (!count || callback_object(element)) return failure(missing_local_initializer, pos);
       if (is_static) {
         std::vector<ast::ConstId> empty;
         return static_image(local.type, empty);
@@ -1471,7 +1471,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // and the slot's qualification through automatic initialization.
       const bool callback = callback_object(base);
       if (callback && (storage != eof || scope.switch_entry || sema::Types::is_volatile(base) ||
-                       kind(pos) != identifier || kind(pos + 1) != equal))
+                       kind(pos) != identifier || (kind(pos + 1) != equal && kind(pos + 1) != l_square)))
         return failure(unsupported_local_declarator, pos);
       if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !lookup_enum_integer ||
                           !(*lookup_enum_integer)(ast::without_cv(base)) || kind(pos) != identifier ||
