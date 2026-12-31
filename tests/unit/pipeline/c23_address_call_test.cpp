@@ -8430,6 +8430,111 @@ void grouped_callback_indirection() {
   }
 }
 
+// #4735. N3096 §§6.3.2.3, 6.5.2.2, 6.5.6 and 6.5.16.1. Scale
+// the full offset before conversion to void *. Narrow only the count.
+void displaced_callback_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  const std::string signature = "typedef int (*Write)(void *, int, void *);\n";
+  const auto first = signature + "typedef unsigned char Unit;\n";
+  const auto moved = signature + "typedef int Unit;\n";
+  const auto root = std::string(field_include) +
+      "int emit(Write cb, Unit *buffer, unsigned long offset, void *ctx) {\n"
+      "  return cb(buffer + offset, (int)offset, ctx); }\n"
+      "int send(Write cb, Unit *buffer, unsigned long offset, void *ctx) {\n"
+      "  return (*cb)(buffer + offset, (int)offset, ctx); }\n";
+  field_edits(root, first, moved,
+      {{signature + "typedef const unsigned char Unit;\n", "buffer +"},
+       {"typedef int (*Write)(int, int, void *); typedef unsigned char Unit;\n", "buffer +"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto context = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto pointer = ast::pointer_to(in, layout == first ? ast::builtin(in, ast::Builtin::unsigned_char) : integer);
+    const auto read = [&](ast::NodeId id, unsigned slot, ast::QualType type) {
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto value = tree.get<ast::ImplicitConversion>(id);
+      return value.conversion == ast::ConversionKind::lvalue_to_rvalue && in.canonical(value.info.type) == type &&
+             tree.is<ast::LocalRef>(value.operand.id) && tree.get<ast::LocalRef>(value.operand.id).local == slot;
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto expr = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::Call>(expr.id)) return false;
+      const auto call = tree.get<ast::Call>(expr.id);
+      const auto args = tree.children(call.args);
+      if (call.function != ast::EntityId::none || call.info.type != integer || args.size() != 3 ||
+          !tree.is<ast::ImplicitConversion>(args[0].id) || !tree.is<ast::ImplicitConversion>(args[1].id) ||
+          !read(args[2].id, 3, context)) return false;
+      const auto convert = tree.get<ast::ImplicitConversion>(args[0].id);
+      const auto narrow = tree.get<ast::ImplicitConversion>(args[1].id);
+      if (convert.conversion != ast::ConversionKind::pointer || convert.info.type != context ||
+          !tree.is<ast::Binary>(convert.operand.id) || narrow.conversion != ast::ConversionKind::integral ||
+          narrow.info.type != integer || narrow.operand.at != 3 || !read(narrow.operand.id, 2, wide)) return false;
+      const auto add = tree.get<ast::Binary>(convert.operand.id);
+      if (add.op != ast::BinaryOp::add || in.canonical(add.info.type) != pointer ||
+          !read(add.lhs.id, 1, pointer) || !read(add.rhs.id, 2, wide)) return false;
+      const auto base = fn.body_offset + body.front().at + expr.at;
+      const auto start = i ? root.rfind("buffer +") : root.find("buffer +");
+      if (s.byte_offset(tu, {fn.item, base + args[0].at}) != start ||
+          s.byte_offset(tu, {fn.item, base + args[1].at}) != root.find("(int)", start) ||
+          s.byte_offset(tu, {fn.item, base + args[1].at + narrow.operand.at}) != root.find("offset", root.find("(int)", start)))
+        return false;
+
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call_ind) != 1 || count(ir::Op::ptr_add) != 1 || count(ir::Op::load) != 5) return false;
+      const auto invoke = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call_ind, &ir::Node::op) - g.nodes.begin());
+      const auto inputs = g.operands_of(invoke);
+      if (inputs.size() != 5 || g.value(inputs[2]).type != ir::Ty::of(context) ||
+          g.value(inputs[3]).type != ir::Ty::of(integer) || g.value(inputs[4]).type != ir::Ty::of(context)) return false;
+      const auto cast = ir::NodeId(g.value(inputs[2]).def);
+      const auto truncate = ir::NodeId(g.value(inputs[3]).def);
+      if (g.node(cast).op != ir::Op::ptr_cast || g.node(truncate).op != ir::Op::iconv ||
+          g.value(g.operands_of(truncate).front()).type != ir::Ty::of(wide)) return false;
+      const auto displaced = g.operands_of(cast).front();
+      const auto step = ir::NodeId(g.value(displaced).def);
+      if (g.value(displaced).type != ir::Ty::of(pointer) || g.node(step).op != ir::Op::ptr_add ||
+          g.value(g.operands_of(step).back()).type != ir::Ty::of(wide)) return false;
+      const auto& lowered = s.get<pl::Lower>(key);
+      if (!lowered.body) return false;
+      const auto& native = lowered.body->f;
+      unsigned scaled = 0;
+      for (ast::u32 n = 0; n < native.nodes.size(); ++n) {
+        if (native.nodes[n].op != l2::Op::mul) continue;
+        for (auto operand : native.operands_of(ir::NodeId(n))) {
+          const auto value = native.value(operand);
+          if (value.param || native.nodes[value.def].op != l2::Op::const_) continue;
+          if (native.imms_of(ir::NodeId(value.def)).front() == 4) ++scaled;
+        }
+      }
+      if (scaled != (layout == first ? 0u : 1u)) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (const auto arg : {"buffer + ctx, (int)offset, ctx", "buffer + offset, ctx, ctx",
+                         "buffer + offset, (int)offset, cb"}) {
+    const auto text = first + std::format("int f(Write cb, Unit *buffer, unsigned long offset, void *ctx) "
+                                          "{{ return (*cb)({}); }}", arg);
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset >= text.find("buffer +") && front.messages.front().offset <= text.rfind(')'), text);
+  }
+}
+
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
 void integer_member_compound_assignments() {
   namespace ast = ycxx::ast;
@@ -17544,6 +17649,7 @@ int main(int argc, char** argv) {
     ordinary_integer_member_addresses();
     discarded_void_callbacks();
     grouped_callback_indirection();
+    displaced_callback_arguments();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();

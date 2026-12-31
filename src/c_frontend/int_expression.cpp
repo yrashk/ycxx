@@ -920,7 +920,11 @@ private:
         // argument boundaries, effect tracking and parameter conversion.
         // N3096 §§6.3.2.3, 6.5.2.2. Callback context pointers use
         // the same expression and assignment conversion as direct calls.
-        if (indirect && !pointer_field && !record && param != ulong_type && !context_pointer(param)) {
+        // N3096 §§6.5.2.2, 6.5.4. Let assignment() resolve a cast
+        // or grouped expression before converting to the integer formal.
+        const bool grouped_integer = kind() == Tk::l_paren && admitted_callback_integer(in_, param);
+        if (indirect && !pointer_field && !record && param != ulong_type &&
+            !context_pointer(param) && !grouped_integer) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
