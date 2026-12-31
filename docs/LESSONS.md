@@ -1479,6 +1479,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     iterate on link flags through CI.
   - Learned on #3742.
 
+- **Pin the cross assembler alongside GCC for metadata ingress tests.** AArch64 GCC 16.2
+  needs an assembler that accepts the build-attribute directives. GNU Binutils 2.44 stopped
+  before object creation, while 2.47.50.20261204 emitted the `.ARM.attributes` witness.
+  Keep the original object for the reader check and use `readelf -A` to identify its optional
+  feature values. [#3471](https://github.com/yrashk/ycxx/issues/3471)
+
 ## Data the front end needs
 
 - **Look up the tag behind a same-name typedef.** In C++,

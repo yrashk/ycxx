@@ -72,6 +72,163 @@ std::uint64_t shdr(std::span<const std::uint8_t> file, std::size_t index, std::s
   return field(file, field(file, 40, 8) + index * 64 + at, width);
 }
 
+void set_field(std::span<std::uint8_t> file, std::size_t offset, std::size_t width, std::uint64_t value) {
+  for (std::size_t i = 0; i < width; ++i) file[offset + i] = static_cast<std::uint8_t>(value >> (8 * i));
+}
+
+using Bytes = std::vector<std::uint8_t>;
+
+// BuildAttr64 2026Q3 uses a length that includes the word itself and the NUL in the name.
+void add_subsection(Bytes& attributes, std::string_view name, std::uint8_t optional, std::uint8_t encoding,
+                    std::initializer_list<std::uint8_t> entries) {
+  const auto start = attributes.size();
+  attributes.resize(start + 4);
+  attributes.insert(attributes.end(), name.begin(), name.end());
+  attributes.insert(attributes.end(), {0, optional, encoding});
+  attributes.insert(attributes.end(), entries);
+  set_field(attributes, start, 4, attributes.size() - start);
+}
+
+// Replace a section while keeping the writer's other offsets valid.
+void replace_section(Bytes& file, std::size_t index, std::string_view name, std::uint32_t type,
+                     std::span<const std::uint8_t> contents) {
+  const auto shoff = field(file, 40, 8);
+  const auto shstr = field(file, 62, 2);
+  const auto names_offset = shdr(file, shstr, 24, 8);
+  const auto names_size = shdr(file, shstr, 32, 8);
+  Bytes names(file.begin() + names_offset, file.begin() + names_offset + names_size);
+  names.insert(names.end(), name.begin(), name.end());
+  names.push_back(0);
+  const auto section_offset = file.size();
+  file.insert(file.end(), contents.begin(), contents.end());
+  set_field(file, shoff + shstr * 64 + 24, 8, file.size());
+  set_field(file, shoff + shstr * 64 + 32, 8, names.size());
+  file.insert(file.end(), names.begin(), names.end());
+  const auto section = shoff + index * 64;
+  set_field(file, section, 4, names_size);
+  set_field(file, section + 4, 4, type);
+  set_field(file, section + 8, 8, 0);
+  set_field(file, section + 24, 8, section_offset);
+  set_field(file, section + 32, 8, contents.size());
+  set_field(file, section + 40, 8, 0);
+  set_field(file, section + 48, 8, 1);
+  set_field(file, section + 56, 8, 0);
+}
+
+void read_build_attributes() {
+  constexpr std::string_view features = "aeabi_feature_and_bits";
+  constexpr std::string_view attrs_name = ".ARM.attributes";
+  constexpr std::uint32_t attrs_type = 0x70000003;
+  constexpr std::uint32_t relocation_index = 3, attrs_index = 4, symtab_index = 5;
+  obj::object o;
+  o.arch = obj::target::aarch64_linux;
+  const auto text = o.add_section(obj::standard_section::text);
+  const auto data = o.add_section(obj::standard_section::data);
+  o.define("local_placeholder", obj::binding::local, text);
+  const auto entry = o.define("entry", obj::binding::global, text);
+  o.sections[text].emit32(0xd65f03c0);  // RET
+  o.sections[data].emit64(0);
+  o.sections[data].relocate(reloc_kind::abs64, entry);
+  const auto written = obj::elf::write_object(o);
+  if (!written) return check(false, written.error());
+
+  auto fixture = [&](std::span<const std::uint8_t> attributes) {
+    auto file = *written;
+    replace_section(file, attrs_index, attrs_name, attrs_type, attributes);
+    const auto local = shdr(file, symtab_index, 24, 8) + 24;
+    set_field(file, local, 4, 0);
+    set_field(file, local + 4, 1, 3);  // STB_LOCAL, STT_SECTION
+    set_field(file, local + 6, 2, attrs_index);
+    return file;
+  };
+  auto accepts = [&](std::span<const std::uint8_t> attributes, std::string_view description) {
+    const auto result = obj::elf::read_object(fixture(attributes), "build-attributes.o");
+    check(result && result->sections.size() == 2 && result->symbols.size() == 1 &&
+              result->symbols.front().name_view() == "entry" && result->sections[1].relocs.size() == 1,
+          result ? description : result.error());
+  };
+  auto rejects = [](std::span<const std::uint8_t> file, std::string_view reason) {
+    const auto result = obj::elf::read_object(file, "build-attributes.o");
+    check(!result && result.error().contains(reason), reason);
+  };
+
+  Bytes zero_features{'A'};
+  add_subsection(zero_features, features, 1, 0, {2, 0, 0, 0, 0x80, 0, 0x80, 0, 1, 0});
+  accepts(zero_features, "zero features, reordered tags and an equivalent padded duplicate");
+  const Bytes omitted{'A'};
+  accepts(omitted, "an empty attributes section leaves public features omitted");
+  Bytes optional{'A'};
+  add_subsection(optional, features, 1, 0, {2, 0, 31, 0});
+  add_subsection(optional, "anon_strings", 1, 1, {1, 'x', 0, 1, 'x', 0, 2, 0});
+  add_subsection(optional, "anon_wide", 1, 0, {2, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1});
+  accepts(optional, "omitted and unknown zero feature tags, and optional private NTBS and wide ULEB128");
+
+  rejects(fixture(Bytes{'B'}), "format version");
+  rejects(fixture(Bytes{'A', 1}), "truncated AArch64 build attributes subsection length");
+  rejects(fixture(Bytes{'A', 20, 0, 0, 0, 'a', 0, 1, 0}), "invalid AArch64 build attributes subsection length");
+  rejects(fixture(Bytes{'A', 8, 0, 0, 0, 'a', 'b', 'c', 'd'}), "subsection name or header");
+  auto invalid_subsection = [&](std::string_view name, std::uint8_t optional, std::uint8_t encoding,
+                                std::initializer_list<std::uint8_t> entries, std::string_view reason) {
+    Bytes attributes{'A'};
+    add_subsection(attributes, name, optional, encoding, entries);
+    rejects(fixture(attributes), reason);
+  };
+  invalid_subsection(features, 1, 0, {0, 1}, "unsupported AArch64 build feature assertion");
+  invalid_subsection(features, 1, 0, {31, 2}, "unsupported AArch64 build feature assertion");
+  invalid_subsection(features, 1, 0, {31, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1},
+                     "unsupported AArch64 build feature assertion");
+  invalid_subsection(features, 1, 0, {2, 2}, "invalid AArch64 build feature value");
+  invalid_subsection(features, 1, 0, {1, 0, 1, 1}, "conflicting AArch64 build attributes values");
+  invalid_subsection(features, 0, 0, {}, "invalid AArch64 build attributes comprehension or encoding");
+  invalid_subsection(features, 1, 1, {}, "invalid AArch64 build attributes comprehension or encoding");
+  invalid_subsection("aeabi_pauthabi", 1, 0, {}, "invalid AArch64 build attributes comprehension or encoding");
+  invalid_subsection("aeabi_pauthabi", 0, 0, {1, 1, 2, 1}, "unsupported mandatory AArch64 build attributes");
+  invalid_subsection("anon_new", 0, 0, {}, "unsupported mandatory AArch64 build attributes");
+  invalid_subsection("anon_new", 2, 0, {}, "invalid AArch64 build attributes comprehension or encoding");
+  invalid_subsection("anon_new", 1, 2, {}, "invalid AArch64 build attributes comprehension or encoding");
+  invalid_subsection("anon_new", 1, 0, {0x80}, "incomplete AArch64 build attributes tag");
+  invalid_subsection("anon_new", 1, 0, {2, 0x80}, "incomplete AArch64 build attributes integer value");
+  invalid_subsection("anon_new", 1, 1, {2, 'x'}, "incomplete AArch64 build attributes string value");
+  invalid_subsection("anon_new", 1, 1, {1, 'x', 0, 1, 'y', 0}, "conflicting AArch64 build attributes values");
+
+  auto repeated = zero_features;
+  add_subsection(repeated, features, 1, 0, {});
+  rejects(fixture(repeated), "duplicate AArch64 build attributes subsection name");
+  auto file = fixture(zero_features);
+  replace_section(file, data + 1, attrs_name, attrs_type, omitted);
+  rejects(file, "multiple AArch64 build attributes sections");
+  file = fixture(zero_features);
+  const auto shoff = field(file, 40, 8);
+  const auto attrs_header = shoff + attrs_index * 64;
+  set_field(file, attrs_header + 48, 8, 2);
+  rejects(file, "invalid AArch64 build attributes section header");
+  file = fixture(zero_features);
+  set_field(file, attrs_header + 4, 4, 1);
+  rejects(file, "unexpected machine, name or type");
+  file = fixture(zero_features);
+  set_field(file, attrs_header, 4, 0);
+  rejects(file, "unexpected machine, name or type");
+  file = fixture(zero_features);
+  set_field(file, 18, 2, 62);  // EM_X86_64
+  rejects(file, "unexpected machine, name or type");
+  file = fixture(zero_features);
+  const auto local = shdr(file, symtab_index, 24, 8) + 24;
+  set_field(file, local + 4, 1, 0);  // an ordinary local symbol into discarded metadata
+  rejects(file, "unsupported section index");
+  file = fixture(zero_features);
+  set_field(file, local + 8, 8, 1);  // a section symbol must have zero value
+  rejects(file, "invalid ELF section symbol");
+  file = fixture(zero_features);
+  set_field(file, shdr(file, relocation_index, 24, 8) + 12, 4, 1);
+  rejects(file, "invalid ELF relocation symbol");
+  file = fixture(zero_features);
+  set_field(file, shoff + relocation_index * 64 + 44, 4, attrs_index);
+  rejects(file, "invalid ELF relocation section");
+  file = fixture(zero_features);
+  replace_section(file, data + 1, ".note.gnu.property", 7, {});
+  rejects(file, "unsupported AArch64 ELF GNU property section");
+}
+
 void written(std::span<const std::uint8_t> file) {
   check(field(file, 16, 2) == 1 && field(file, 18, 2) == 183, "ET_REL for EM_AARCH64");
   // Sections: null, .text, .data, .rela.text, .rela.data, .note.GNU-stack, .symtab, .strtab, .shstrtab.
@@ -156,6 +313,7 @@ void read_comment_mappings() {
 }  // namespace
 
 int main() {
+  read_build_attributes();
   const auto o = fixture();
   const auto file = obj::elf::write_object(o);
   check(file.has_value(), file ? "valid AArch64 ELF fixture" : file.error());
