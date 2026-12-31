@@ -1235,12 +1235,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Keep switch entry out until bypassed pointer initialization is modeled.
       if (*resolved || (storage != eof && !is_static) || scope.switch_entry || returns_record)
         return failure(unsupported_local_declarator, pos);
-      if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
-      const auto found = local_types ? local_types->named(begin + pos, alias) : std::nullopt;
-      if (!found) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
-      record_binding = *found;
+      if (!alias && is_static && kind(pos + 1) == l_brace && local_types) {
+        auto cursor = begin + pos;
+        const auto found = local_types->define(cursor);
+        if (!found) return failure(unsupported_local_declarator, pos);
+        record_binding = *found;
+        pos = cursor - begin;
+      } else {
+        if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
+        const auto found = local_types ? local_types->named(begin + pos, alias) : std::nullopt;
+        if (!found) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
+        record_binding = *found;
+        ++pos;
+      }
       tagged = &record_binding;
-      ++pos;
       while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
         specs.add(kind(pos), pos);
         ++pos;

@@ -12780,6 +12780,101 @@ void block_static_record_tables() {
   }
 }
 
+// #4776. N3096 §§6.2.1–4, 6.7.2.1, 6.7.2.3 and 6.7.10.
+// Equal field lists and local names do not make either the record
+// types or their backing objects interchangeable across functions.
+void tagless_block_tables() {
+  namespace ast = ycxx::ast;
+  const std::string first = "#define EXTRA\n";
+  const std::string moved = "#define EXTRA unsigned long flags;\n";
+  const auto root = std::string(field_include) +
+      "int left(void) { static struct { int code; const char *text; EXTRA } rows[] = "
+      "{{7, \"red\"}, {8}}; return rows[0].code + sizeof rows; }\n"
+      "int right(void) { static struct { int code; const char *text; } rows[] = "
+      "{{9, \"sky\"}, {10}}; return rows[0].code + sizeof rows; }\n";
+  field_edits(root, first, moved, {}, [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& object = s.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || !object || unit.functions.size() != 2 || unit.variables.size() != 2) return false;
+    auto& in = s.interners();
+    auto previous_type = ast::EntityId::none;
+    auto previous_object = ast::EntityId::none;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 1 || !in.ast.is<ast::StaticVar>(slots.front().decl)) return false;
+      const auto id = slots.front().entity;
+      const auto owner = std::ranges::find(unit.entities, id, &pl::Entity::id);
+      const auto var = std::ranges::find(unit.variables, id, &pl::Variable::entity);
+      if (id == ast::EntityId::none || id == previous_object || owner == unit.entities.end() ||
+          owner->local_function != fn.entity || var == unit.variables.end() || var->dynamic || var->guarded ||
+          var->type != slots.front().type || !in.types.is<ast::TArray>(var->type)) return false;
+      const auto array = in.types.get<ast::TArray>(var->type);
+      if (!in.types.is<ast::TClass>(array.elem) || array.bound == ast::ConstId::none ||
+          ast::int_bits(in, array.bound) != ast::Bits128{2, 0}) return false;
+      const auto record = in.types.get<ast::TClass>(array.elem).entity;
+      if (record == previous_type || record == ast::EntityId::none) return false;
+      previous_type = record;
+      previous_object = id;
+      const auto init = in.ast.get<ast::StaticVar>(slots.front().decl).value;
+      if (init != var->init || !in.values.is<ast::VAggregate>(init)) return false;
+      const auto rows = in.seqs.elements(in.values.get<ast::VAggregate>(init).elems);
+      if (rows.size() != 2) return false;
+      const bool expanded = !i && layout == moved;
+      const auto stride = expanded ? 24u : 16u;
+      for (unsigned j = 0; j < 2; ++j) {
+        if (!in.values.is<ast::VAggregate>(rows[j])) return false;
+        const auto row = in.values.get<ast::VAggregate>(rows[j]);
+        const auto fields = in.seqs.elements(row.elems);
+        if (row.type != array.elem || fields.size() != (expanded ? 3u : 2u) ||
+            ast::int_bits(in, fields[0]) != ast::Bits128{7 + 2 * i + j, 0} ||
+            (j ? !in.values.is<ast::VNullptr>(fields[1]) : !in.values.is<ast::VLvalue>(fields[1]))) return false;
+      }
+      const auto here = [&](std::string_view token) { return i ? root.rfind(token) : root.find(token); };
+      const auto use = here("rows[0].code");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file),
+          static_cast<ast::u32>(use + std::string_view("rows[0].").size())});
+      if (!site || site->path != field_file || site->offset != here("code;")) return false;
+      const auto& declared = s.get<pl::TuFront>(tu).declared;
+      const auto declaration = [&](ast::EntityId entity) {
+        return std::ranges::find(declared, entity, [](const auto& d) { return d.first; });
+      };
+      const auto tag = declaration(record);
+      const auto storage = declaration(id);
+      if (storage == declared.end() || tag >= storage || s.byte_offset(tu, storage->second) != here("rows[]"))
+        return false;
+      for (auto token : {"code;", "text;"}) {
+        const auto field = std::find_if(tag + 1, storage, [&](const auto& d) {
+          return s.byte_offset(tu, d.second) == here(token);
+        });
+        if (field == storage) return false;
+      }
+      const std::string_view name = i ? "right.rows" : "left.rows";
+      const auto table = std::ranges::find_if(object->symbols, [&](const auto& sym) {
+        std::string_view spelled = sym.name_view();
+        if (spelled.starts_with('_')) spelled.remove_prefix(1);
+        return spelled == name;
+      });
+      if (table == object->symbols.end() || table->bind != obj::binding::local || !table->section ||
+          *table->section >= object->sections.size()) return false;
+      const auto& data = object->sections[*table->section];
+      if (table->offset + 2 * stride > data.bytes.size() || data.bytes[table->offset] != 7 + 2 * i ||
+          data.bytes[table->offset + stride] != 8 + 2 * i) return false;
+      const auto reloc = std::ranges::find_if(data.relocs, [&](const auto& r) { return r.offset == table->offset + 8; });
+      if (reloc == data.relocs.end() || reloc->kind != obj::reloc_kind::abs64 || reloc->addend ||
+          reloc->symbol >= object->symbols.size()) return false;
+      const auto& literal = object->symbols[reloc->symbol];
+      if (!literal.section || *literal.section >= object->sections.size()) return false;
+      const auto& bytes = object->sections[*literal.section].bytes;
+      const std::string_view expected = i ? "sky" : "red";
+      if (literal.offset + 4 > bytes.size() || bytes[literal.offset + 3] ||
+          !std::equal(expected.begin(), expected.end(), bytes.begin() + static_cast<std::ptrdiff_t>(literal.offset)))
+        return false;
+    }
+    return true;
+  });
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21190,6 +21285,7 @@ int main(int argc, char** argv) {
     enum_provider_callback_parameters();
     long_member_chains();
     block_static_record_tables();
+    tagless_block_tables();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

@@ -842,7 +842,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
-                                     const auto& function_type)
+                                     const auto& function_type, bool block = false)
       -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
@@ -870,7 +870,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // only until the type is known. The member can reuse that spelling.
       auto type_site = start;
       bool explicit_signed = false;
-      while (specs.add(kind(pos), pos, LookupTypedef{declared_typedef})) {
+      while (block ? specs.add(kind(pos), pos) : specs.add(kind(pos), pos, LookupTypedef{declared_typedef})) {
         if (kind(pos) == identifier) type_site = pos;
         if (kind(pos) == kw_signed) explicit_signed = true;
         ++pos;
@@ -878,6 +878,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
       std::optional<ast::Placed> placement;
+      // Block definitions start with builtin members only. Never bind
+      // a block tag or a shadowed typedef in the file scope.
+      if (block && (!*type || kind(pos) == kw_struct || kind(pos) == kw_union || kind(pos) == kw_enum))
+        return failure(pos, unsupported_record_member);
       std::optional<ImplicitTag> introduced_tag;
       std::optional<ast::Loc> record_declaration;
       ast::QualType member_type;
@@ -1044,7 +1048,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // has its own parameter scope (N3096 §§6.2.1, 6.2.3, 6.7.2.1).
         u32 token = pos;
         if (const auto group = grouped_function_pointer(tokens, pos)) {
-          if (!group->name || is_union || after_comma || placement || (!builtin && !ast::is_pointer(in, member_type)))
+          if (block || !group->name || is_union || after_comma || placement || (!builtin && !ast::is_pointer(in, member_type)))
             return failure(pos, unsupported_member_declarator);
           token = *group->name;
           const auto bound = function_type(pos, field_type, token, group, unsupported_member_declarator);
@@ -1831,6 +1835,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!definition) return LocalStructBinding{type, 0, 0};
         return positional_record(type, *definition);
       };
+      // N3096 §§6.2.1, 6.7.2.3. Each definition is distinct, even
+      // for identical names and fields. Keep layout out of its identity.
+      const auto scope = ast::mix(ast::mix(ast::seed("ycxx.c23.block_record"), owner), in.names.fp(name));
+      u32 definitions = 0;
+      std::optional<TranslationUnitError> record_error;
+      const auto define = [&](u32& cursor) -> std::optional<LocalStructBinding> {
+        const auto keyword = cursor;
+        if (const auto parsed = record_definition(cursor, keyword, result.records, ast::mix(scope, definitions++),
+                                                  bind_function_type, true); !parsed) {
+          record_error = parsed.error();
+          return std::nullopt;
+        }
+        return nested_record(result.records.back().type);
+      };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
@@ -1838,8 +1856,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              remaining_table_bytes, source_item, warn, declare_extern,
                                                              StaticLocalContext::Definition{begin, name_token}},
                                           members, LookupIntEnumerator{body_enumerator},
-                                          va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum},
+                                          va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define},
                                           LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});
+      if (record_error) return std::unexpected(*record_error);
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
             problem && (*problem == IntReturnBodyProblem::unknown_local_struct_tag ||
