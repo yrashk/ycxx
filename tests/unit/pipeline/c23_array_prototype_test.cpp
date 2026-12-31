@@ -1841,6 +1841,116 @@ void enum_cast_selection(const ast::Target& target, ast::Compatibility mode) {
   check(before == edit(initial, true), "restoring the tag recovers the original selection");
 }
 
+// #4853. N3096 §§6.2.7, 6.7.3, 6.7.6.2 and 6.7.6.3.
+// Compare an adjusted declaration with the pointer spelling in the same session.
+void record_array_prototype_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/record-array/use.c";
+  constexpr auto header = "/record-array/sample.h";
+  const std::string complete = "struct Sample { int key; };\ntypedef struct Sample Reading;\n";
+  const std::string root = "#include \"sample.h\"\n";
+  const std::string pointer = root + "int inspect(const struct Sample *);\n";
+  const auto array = [&](std::string_view bound) {
+    return root + "int inspect(const struct Sample values[" + std::string(bound) + "]);\n"
+                  "int inspect(const Reading []);\n";
+  };
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto install = [&](pl::Session& s, const std::string& text, const std::string& declarations) {
+    s.set_source(c, file, text, "array.o", {}, config);
+    s.db().set<pp::FileContent>(pp::path_id(header), declarations);
+  };
+  pl::Session warm;
+  install(warm, pointer, complete);
+  const auto expected = signature(warm, c);
+  const auto adjusted = [&](pl::Session& s) -> std::optional<ast::Fp128> {
+    const auto type = signature(s, c);
+    auto& in = s.interners();
+    if (!type || !in.types.is<ast::TFunction>(*type)) return std::nullopt;
+    const auto function = in.types.get<ast::TFunction>(*type);
+    const auto params = in.seqs.elements(function.params);
+    if (params.size() != 1 || !ast::is_pointer(in, params.front()) ||
+        ast::cv_of(params.front()) != ast::Cv::none) return std::nullopt;
+    const auto element = in.canonical(ast::pointee_of(in, params.front()));
+    if (!in.types.is<ast::TClass>(element) || ast::cv_of(element) != ast::Cv::const_) return std::nullopt;
+    return in.types.fp(*type);
+  };
+  const auto valid = [&](std::string_view bound, const std::string& declarations) {
+    const auto text = array(bound);
+    pl::Session cold;
+    for (auto* s : {&warm, &cold}) {
+      install(*s, text, declarations);
+      const auto& front = s->get<pl::TuFront>(c);
+      const auto& native = s->get<pl::Tu>({c});
+      const auto tag = definition(*s, c, file, text.find("Sample"));
+      const auto alias = definition(*s, c, file, text.find("Reading"));
+      const auto& trace = front.source_declaration_trace;
+      check(!front.has_errors() && native.object && native.object->symbols.empty() &&
+            std::ranges::none_of(native.object->sections, [](const auto& section) { return !section.relocs.empty(); }) &&
+            tag && tag->path == header && tag->offset == declarations.find("Sample") &&
+            alias && alias->path == header && alias->offset == declarations.find("Reading") &&
+            trace.contains(std::format("C prototype inspect [{}] at {}:2:", bound, file)) &&
+            trace.contains(std::format("C prototype inspect [] at {}:3:", file)),
+            "both array spellings retain their own sites and emit no symbols or references");
+    }
+    check(expected && signature(warm, c) == expected && adjusted(warm) && adjusted(warm) == adjusted(cold) &&
+          warm.get<pl::TuFront>(c).source_declaration_trace == cold.get<pl::TuFront>(c).source_declaration_trace &&
+          warm.get<pl::Tu>({c}).object == cold.get<pl::Tu>({c}).object,
+          "changing the written bound preserves the pointer signature and agrees with a cold build");
+  };
+  const auto invalid = [&](const std::string& text, const std::string& declarations, std::size_t site) {
+    pl::Session cold;
+    for (auto* s : {&warm, &cold}) {
+      install(*s, text, declarations);
+      const auto& front = s->get<pl::TuFront>(c);
+      check(front.has_errors() && !front.messages.empty() && !s->get<pl::Tu>({c}).object &&
+            (site == std::string::npos ? front.messages.front().source && front.messages.front().source->first.line == 2
+                                      : front.messages.front().offset == site),
+            "an invalid array declaration withdraws the previous object at the offending source site");
+    }
+  };
+  valid("2", complete);
+  valid("19", "\n" + complete);
+  valid("", complete);
+  const auto zero = array("0");
+  invalid(zero, complete, zero.find('0'));
+  invalid(array("2"), "struct Sample;\ntypedef struct Sample Reading;\n", std::string::npos);
+  const auto conflict = pointer + "int inspect(Reading values[2]);\n";
+  invalid(conflict, complete, conflict.rfind("inspect"));
+
+  // N3096 6.7.2.1/3. Even an omitted bound must check the element
+  // before adjustment. An ordinary pointer to this type remains legal.
+  const std::string flexible = "struct Sample { int key; char data[]; };\ntypedef struct Sample Reading;\n";
+  install(warm, pointer, flexible);
+  check(warm.get<pl::Tu>({c}).object.has_value(), "a pointer to a structure with a flexible member is permitted");
+  const auto omitted = root + "int inspect(const Reading values[]);\n";
+  invalid(omitted, flexible, omitted.find('['));
+
+  // These declarations are valid C. #4853 covers fixed or omitted
+  // bounds on prototypes only, so check the current implementation
+  // limits separately from the language constraint cases.
+  const auto unsupported = [&](const std::string& text, std::size_t at, std::string_view reason) {
+    pl::Session cold;
+    for (auto* session : {&warm, &cold}) {
+      install(*session, text, complete);
+      const auto& front = session->get<pl::TuFront>(c);
+      check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == at &&
+            front.messages.front().text == reason && !session->get<pl::Tu>({c}).object,
+            "the unsupported record array form fails at its own declarator in both sessions");
+    }
+  };
+  for (const auto* formal : {"const struct Sample values[2]", "const Reading values[]"}) {
+    const auto body = root + "int inspect(" + formal + ") { return 7; }\n";
+    unsupported(body, body.find('['), "unsupported array parameter in C function definition");
+  }
+  for (const auto* formal : {"int count, struct Sample values[count]", "Reading values[*]"}) {
+    const auto variable = root + "int inspect(" + formal + ");\n";
+    unsupported(variable, variable.find('[') + 1, "unsupported C prototype array bound or qualifier");
+  }
+  valid("2", complete);
+}
+
 // #4851. N3096 §§6.5.1.1, 6.5.2.3 and 6.5.3.2. The address is unevaluated.
 // A change to the pointee qualification selects a different integer.
 void enum_member_address_selection(const ast::Target& target, ast::Compatibility mode) {
@@ -1983,6 +2093,7 @@ int main() {
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       volatile_local_accesses(*target, mode);
       enum_cast_selection(*target, mode);
+      record_array_prototype_edits(*target, mode);
       enum_member_address_selection(*target, mode);
       enum_typedef_record_members(*target, mode);
       tagless_pointer_result_identity_and_navigation(*target, mode);

@@ -1560,6 +1560,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!r.bound || ++rank > max_fixed_array_rank)
             return reject(dimensions.back().open, unsupported_parameter_declarator);
       }
+      // N3096 §§6.7.2.1, 6.7.6.2/1, 6.7.6.3. Check even an
+      // omitted bound before adjustment loses the array. A later
+      // completion cannot supply this declaration's element type.
+      std::optional<ast::Placed> record_layout;
+      if (types.is_class(element)) {
+        const auto* record = visible_record(element);
+        const auto& outer = dimensions.front();
+        if (!record || record->copy_limits.flexible)
+          return reject(outer.open, invalid_array_element_type);
+        if (outer.bound_parameter || kind(outer.bound_token) == star)
+          return reject(outer.bound_token, unsupported_array_bound);
+        record_layout = record->placement;
+      }
       for (const auto& dimension : std::views::reverse(dimensions)) {
         const auto at = dimension.bound_token;
         const auto end = dimension.close;
@@ -1586,7 +1599,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         scope.lookup_object = visible_object;
         const auto bound = evaluate_scalar(std::nullopt, at, end, scope);
         if (!bound) return reject(at, unsupported_array_bound);
-        const auto layout = types.fixed_scalar_placement(element);
+        const auto layout = record_layout ? record_layout : types.fixed_scalar_placement(element);
         if (!layout) return reject(at, unsupported_array_bound);
         const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
         if (!count) return reject(at, count.error() == ArrayBoundProblem::nonpositive
@@ -1908,6 +1921,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          ast::Loc{source_item, alias->declaration_token});
         }
         const auto& record = parameter.struct_tag ? parameter.struct_tag : parameter.record_typedef;
+        if (record && parameter.array) {
+          const auto open = parameter.array->open;
+          return failure(open, PrototypeError{open, PrototypeProblem::unsupported_array_parameter_definition, {}});
+        }
         if (record && types.is_class(parameter.object_type) && !admits_record(parameter.object_type)) {
           // N3096 §6.7.6.3/3. A later completion cannot repair the
           // definition. Keep this constraint separate from ABI limits.

@@ -303,7 +303,12 @@ private:
         return parameter;
       }
     }
-    if (record && !value && kind() != Tk::star)
+    // N3096 §§6.7.6.2–3. A direct declaration can adjust a
+    // structure array once the row resolver checks completeness.
+    const bool record_array = record && context_ == PrototypeContext::direct_declaration && resolve_rows_ &&
+                              (kind() == Tk::l_square || (kind() == Tk::identifier && pos_ + 1 < tokens_.size() &&
+                                                         tokens_[pos_ + 1].kind == Tk::l_square));
+    if (record && !value && !record_array && kind() != Tk::star)
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
     // N3096 §§6.7.6.1–3, 6.7.7. In (*p)[n] and (*)[n], bind
     // the same pointer layers around the completed row instead of
@@ -352,7 +357,7 @@ private:
     if (enum_typedef && (kind() == Tk::l_square || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, ast::is_pointer(in_, type) ? declarator : token(),
                      enum_typedef->declaration_token);
-    if (record && (kind() == Tk::l_square || kind() == Tk::l_paren))
+    if (record && ((!record_array && kind() == Tk::l_square) || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
     if (kind() == Tk::l_square) {
       if (context_ == PrototypeContext::callback)
@@ -360,7 +365,7 @@ private:
       if (ast::is_array(in_, **base) && ast::is_pointer(in_, type))
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       const auto element = ast::builtin_of(in_, type);
-      if (!element && !(resolve_rows_ && ast::is_array(in_, type)) &&
+      if (!element && !record_array && !(resolve_rows_ && ast::is_array(in_, type)) &&
           (!ast::is_pointer(in_, type) || pointer_depth(in_, type) >= max_pointer_depth))
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       if (element == ast::Builtin::void_) return failure(PrototypeProblem::invalid_array_element_type, token());
@@ -405,7 +410,8 @@ private:
       // Adjustment uses the canonical array. Keep the written element
       // alias on the parameter object just as for a pointer declarator.
       if (in_.canonical(type) != type) adjusted = ast::pointer_to(in_, type);
-      return Result(std::in_place, ast::with_cv(adjusted, qualifiers), begin, token(), name, outer);
+      return Result(std::in_place, ast::with_cv(adjusted, qualifiers), begin, token(), name, outer,
+                    struct_tag, std::move(restrict_tokens), record_typedef);
     }
     // A pointer alias can supply the inner star. Preserve its own
     // declaration anchor without requiring another written star.
