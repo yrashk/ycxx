@@ -11087,6 +11087,100 @@ void fixed_member_element_updates() {
         front.messages.front().offset == frozen.find("++"), frozen);
 }
 
+// #4753. N3096 §§6.5.2.1, 6.5.7 and 6.5.16.2. Shift counts
+// promote separately. The narrow matrix cell is written after conversion.
+void fixed_member_element_compounds() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Grid { unsigned line[4]; unsigned char cells[2][3]; };\n";
+  const std::string moved = "struct Grid { unsigned char cells[2][7]; unsigned line[4]; };\n";
+  const auto root = std::string(field_include) +
+      "void blend(struct Grid *p, int i, int j, int k) {\n"
+      "  p->cells[i++][j++] -= 2; p->line[k++] *= 3U;\n"
+      "  p->cells[0][0] /= 2; p->line[0] %= 7U;\n"
+      "  p->cells[0][1] &= 15; p->line[1] ^= 4U;\n"
+      "  p->cells[0][2] |= 128; p->line[2] += 1U;\n"
+      "  p->cells[1][0] <<= 1UL; p->line[3] >>= 2UL;\n}\n";
+  field_edits(root, first, moved,
+      {{"struct Grid { unsigned line[4]; const unsigned char cells[2][3]; };\n", "-="},
+       {"struct Grid { const unsigned line[4]; unsigned char cells[2][3]; };\n", "*="},
+       {"struct Grid { unsigned line[4]; volatile unsigned char cells[2][3]; };\n", "cells"},
+       {"struct Grid { unsigned other[4]; unsigned char cells[2][3]; };\n", "line"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+    const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+    using enum ast::AssignOp;
+    constexpr std::array ops{sub, mul, div, rem, bit_and, bit_xor, bit_or, add, shl, shr};
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != ops.size()) return false;
+    std::size_t pos = 0;
+    for (unsigned i = 0; i < ops.size(); ++i) {
+      const auto element = i % 2 ? word : byte;
+      const auto computation = i % 2 ? word : integer;
+      if (!tree.is<ast::ExprStmt>(body[i].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(body[i].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto step = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (step.op != ops[i] || step.info.category != ast::ValueCategory::prvalue || step.info.type != element ||
+          step.computation != computation || !tree.is<ast::Unary>(step.lhs.id) || !tree.is<ast::Literal>(step.rhs.id))
+        return false;
+      const auto cell = tree.get<ast::Unary>(step.lhs.id);
+      if (cell.op != ast::UnaryOp::deref || cell.info.type != element || cell.info.category != ast::ValueCategory::lvalue ||
+          tree.get<ast::Literal>(step.rhs.id).info.type != (i >= 8 ? wide : computation)) return false;
+      const auto name = i % 2 ? "line" : "cells";
+      pos = root.find(name, pos + 1);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      const auto at = fn.body_offset + body[i].at + expr.at + discard.operand.at + step.lhs.at;
+      if (!site || site->path != field_header || site->offset != layout.find(name) ||
+          s.byte_offset(tu, {fn.item, at + 2}) != pos) return false;
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::ptr_member) != 25 || count(ir::Op::ptr_add) != 15 || count(ir::Op::copy)) return false;
+    unsigned writes = 0, indices = 0;
+    std::optional<ir::ValueId> address;
+    for (auto node : g.nodes_of(ir::BlockId{0})) {
+      const auto op = g.node(node).op;
+      if (op != ir::Op::load && op != ir::Op::store) continue;
+      const auto args = g.operands_of(node);
+      const auto target = g.value(args[1]);
+      if (target.param || g.node(ir::NodeId(target.def)).op != ir::Op::ptr_add) {
+        if (op == ir::Op::store && !g.value(args.back()).param &&
+            g.node(ir::NodeId(g.value(args.back()).def)).op == ir::Op::add) ++indices;
+        continue;
+      }
+      const auto element = writes % 2 ? word : byte;
+      if (op == ir::Op::load) {
+        if (address || g.value(g.results_of(node).back()).type != ir::Ty::of(element)) return false;
+        address = args[1];
+      } else {
+        if (!address || args[1] != *address || g.value(args.back()).type != ir::Ty::of(element)) return false;
+        if (element == byte) {
+          const auto narrow = ir::NodeId(g.value(args.back()).def);
+          if (g.node(narrow).op != ir::Op::iconv || g.value(g.operands_of(narrow).front()).type != ir::Ty::of(integer))
+            return false;
+        }
+        ++writes;
+        address.reset();
+      }
+    }
+    return indices == 3 && writes == ops.size() && !address;
+  });
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19467,6 +19561,7 @@ int main(int argc, char** argv) {
     embedded_record_arguments();
     grouped_embedded_record_stores();
     fixed_member_element_updates();
+    fixed_member_element_compounds();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

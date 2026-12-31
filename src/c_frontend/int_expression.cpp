@@ -2047,7 +2047,7 @@ private:
           if (kind() == Tk::l_square) continue;
           return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
         }
-        if (discarded_root_ == begin && (kind() == Tk::equal || kind() == Tk::plusequal)) return left;
+        if (discarded_root_ == begin && sema::assignment_operator(kind())) return left;
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
       if (record) {
