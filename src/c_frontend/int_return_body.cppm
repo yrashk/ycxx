@@ -176,6 +176,11 @@ bool prepare_static_element(std::vector<ast::ConstId>& values, ast::u32 index, a
 // N3096 §6.7.10/11. Default and empty initialization of static scalars.
 ast::ConstId static_scalar_zero(ast::Interners& in, const ast::Target& target, ast::QualType type);
 
+// After assignment conversion, keep the stored field value in the
+// semantic aggregate. The common object writer packs it at its bit offset.
+ast::ConstId static_member_value(ast::Interners& in, const ast::Target& target,
+                                 const sema::FieldRec& field, ast::ConstId value);
+
 // Complete a checked positional prefix with typed zeros after list validation.
 ast::ConstId complete_static_array(ast::Interners& in, const ast::Target& target, ast::QualType type,
                                            std::vector<ast::ConstId>& elements);

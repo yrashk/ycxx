@@ -3750,6 +3750,29 @@ void named_int_bit_fields(const ast::Target& target, ast::Compatibility mode) {
         warm.get<RecordBitFieldProbe>(tu) == first_fields && warm.get<pl::Tu>({tu}).object == object,
         "restoring the width restores the original resident shape");
 
+  // #4822. Widths and array bounds share the ordinary enumerator
+  // namespace, even when the field has the very same spelling.
+  const std::string computed = "#include \"bit-field-width.h\"\n"
+      "struct Computed { unsigned Width : Width + 1; };\n";
+  bit_field_source(warm, computed, target, mode);
+  for (const auto n : {3, 19, 32, 3}) {
+    const auto text = std::format("enum {{ Width = {} }};\n", n);
+    warm.db().set<pp::FileContent>(pp::path_id(header), text);
+    pl::Session fresh;
+    bit_field_source(fresh, computed, target, mode);
+    fresh.db().set<pp::FileContent>(pp::path_id(header), text);
+    const auto emitted = warm.get<pl::Tu>({tu}).object;
+    check(emitted == fresh.get<pl::Tu>({tu}).object && emitted.has_value() == (n < 32),
+          "computed widths agree after a header edit, rejection and repair");
+    if (!emitted) continue;
+    const auto ref = warm.get<pl::DefinitionAt>({tu, pp::path_id("/c23-named-int-bit-fields/status.c"),
+                                                static_cast<ast::u32>(computed.rfind("Width"))});
+    const auto* shape = bit_field_shape(warm, tu);
+    check(shape && shape->bit_widths == std::vector<ast::u8>{ast::u8(n + 1)} &&
+          ref && ref->path == header && ref->offset == text.find("Width"),
+          "the computed width links to the header enumerator and updates its field layout");
+  }
+
   bit_field_source(warm, "struct Groups { unsigned first:3; signed int second:5; unsigned int next:24; "
                    "int spill:7; int last:1; char tail; };\n", target, mode);
   check(warm.get<RecordLayoutProbe>(tu) == RecordLayoutProbe::Value{8, 4, 0, 0, 1, 4, 4, 5} &&
@@ -4198,17 +4221,18 @@ void named_int_bit_field_constraints() {
           session.get<pl::UnitShapes>(tu).classes.empty() && !session.get<pl::Tu>({tu}).object, spelling);
   };
   constexpr auto invalid = "named C bit-field width must be positive and not exceed its declared type width";
-  constexpr auto deferred = "C bit-field width currently requires one ordinary integer literal";
+  constexpr auto deferred = "C bit-field width requires a supported integer constant expression";
   reject("struct Bad { int field:0; };\n", "0", invalid);
   reject("struct Bad { unsigned int field:33; };\n", "33", invalid);
-  reject("struct Bad { int field:-1; };\n", "-", deferred);
-  reject("struct Bad { int field:1+2; };\n", "+", deferred);
+  reject("struct Bad { int field:-1; };\n", "-", invalid);
+  reject("struct Bad { int field:1+32; };\n", "1", invalid);
+  reject("struct Bad { int field:missing; };\n", "missing", deferred);
   reject("struct Bad { int : 3; };\n", ":", "C structure with only unnamed bit-fields is not supported");
-  reject("typedef union { int field:3; } Bad;\n", ":", "C union bit-fields are not supported");
-  reject("struct Bad { _Bool field:1; };\n", ":",
-         "C bit-fields currently require a directly written signed, unsigned or plain int base");
+  reject("typedef union { int :3; int other; } Bad;\n", ":", "unnamed C union bit-fields are not supported");
+  reject("struct Bad { _Bool field:2; };\n", "2", invalid);
+  reject("struct Bad { bool :2; int ok; };\n", "2", "unnamed C bit-field width exceeds its declared type width");
   reject("typedef int Word; struct Bad { Word field:3; };\n", ":",
-         "C bit-fields currently require a directly written signed, unsigned or plain int base");
+         "C bit-fields currently require a directly written bool, signed int, unsigned int or plain int base");
   reject("struct Bad { int field:3; };\n", ":", "C bit-field layout is unavailable on this target", ast::wasm32_unknown);
 }
 
@@ -6081,6 +6105,97 @@ void published_record_reads(const ast::Target& target, ast::Compatibility mode) 
   cpp.db().set<pp::FileContent>(pp::path_id(header), moved);
   check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts the same integer and pointer field reads");
 }
+
+// #4824. N3096 §§6.3.1.3, 6.7.10. The semantic value and the
+// physical image must both reflect the final field width.
+void static_bit_field_edits(const ast::Target& target, ast::Compatibility mode) {
+  pl::Session warm;
+  const auto root = "#include \"bits.h\"\nstruct Bits global = { .hi = 1, .lo = 13, .hi = 29 };\n";
+  const auto path = pp::path_id("/c23-named-int-bit-fields/bits.h");
+  const auto inspect = [&](pl::Session& session, bool moved) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.variables.size() != 1 || !object || object->symbols.size() != 1) return false;
+    auto& in = session.interners();
+    const auto init = unit.variables.front().init;
+    if (init == ast::ConstId::none || !in.values.is<ast::VAggregate>(init)) return false;
+    const auto elems = in.values.get<ast::VAggregate>(init).elems;
+    if (in.seqs.size(elems) != 2 ||
+        in.seqs.at(elems, 0) != ast::int_value(in, target, ast::Builtin::unsigned_int, moved ? 13 : 5) ||
+        in.seqs.at(elems, 1) != ast::int_value(in, target, ast::Builtin::int_, -3)) return false;
+    const auto& symbol = object->symbols.front();
+    if (!symbol.section || *symbol.section >= object->sections.size()) return false;
+    const auto& bytes = object->sections[*symbol.section].bytes;
+    // Only the low byte is occupied by named fields in both layouts.
+    return symbol.offset < bytes.size() && bytes[symbol.offset] == (moved ? 0xdd : 0xed);
+  };
+  bit_field_source(warm, root, target, mode);
+  for (bool moved : {false, true, false}) {
+    pl::Session cold;
+    bit_field_source(cold, root, target, mode);
+    const std::string text = moved ? "struct Bits { unsigned lo:4; signed int hi:4; };\n"
+                                   : "struct Bits { unsigned lo:3; signed int hi:5; };\n";
+    for (auto* s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(path, text);
+      check(inspect(*s, moved), "store the converted adjacent fields without clobbering the preceding bits");
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, "cold and resident bit images agree");
+  }
+}
+
+// #4825. N3096 §6.7.2.1. Unnamed fields occupy layout space only.
+void bit_field_list_edits(const ast::Target& target, ast::Compatibility mode) {
+  using c23_tentative_object_test::RecordBitFieldProbe;
+  pl::Session warm;
+  const auto root = "#include \"bits.h\"\n";
+  const auto path = pp::path_id("/c23-named-int-bit-fields/bits.h");
+  bit_field_source(warm, root, target, mode);
+  for (bool moved : {false, true, false}) {
+    pl::Session cold;
+    bit_field_source(cold, root, target, mode);
+    const std::string text = moved ? "struct Bits { unsigned lo:3, :0, hi:5, end; };\n"
+                                   : "struct Bits { unsigned lo:3, :2, hi:5, end; };\n";
+    const auto expected = moved ? RecordBitFieldProbe::Value{{0, 0, 3}, {4, 0, 5}, {8, 0, 0}}
+                                : RecordBitFieldProbe::Value{{0, 0, 3}, {0, 5, 5}, {4, 0, 0}};
+    for (auto* s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(path, text);
+      check(s->get<RecordBitFieldProbe>(tu) == expected, "a separator moves later fields without consuming a name");
+    }
+  }
+}
+
+// #4826. N3096 §§6.3.1.2, 6.7.2.1. A nonzero even initializer
+// converts to true before the one-bit store.
+void bool_bit_field_edits(const ast::Target& target, ast::Compatibility mode) {
+  using c23_tentative_object_test::RecordBitFieldProbe;
+  pl::Session warm;
+  const auto root = "#include \"bits.h\"\nstruct Flags flags = { .a = 0, .b = 2 };\n";
+  const auto path = pp::path_id("/c23-named-int-bit-fields/bits.h");
+  bit_field_source(warm, root, target, mode);
+  for (bool moved : {false, true, false}) {
+    pl::Session cold;
+    bit_field_source(cold, root, target, mode);
+    const std::string text = moved ? "struct Flags { bool a:1, :0; _Bool b:1; };\n"
+                                   : "struct Flags { bool a:1; _Bool b:1; };\n";
+    const auto expected = moved ? RecordBitFieldProbe::Value{{0, 0, 1}, {1, 0, 1}}
+                                : RecordBitFieldProbe::Value{{0, 0, 1}, {0, 1, 1}};
+    for (auto* s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(path, text);
+      check(s->get<RecordBitFieldProbe>(tu) == expected, "bool separator starts the next byte");
+      const auto& object = s->get<pl::Tu>({tu}).object;
+      const auto converted = [&] {
+        if (!object || object->symbols.size() != 1) return false;
+        const auto& symbol = object->symbols.front();
+        if (!symbol.section || *symbol.section >= object->sections.size()) return false;
+        const auto& bytes = object->sections[*symbol.section].bytes;
+        const auto offset = symbol.offset + moved;
+        return offset < bytes.size() && !(bytes[symbol.offset] & 1) && (bytes[offset] & (moved ? 1 : 2));
+      };
+      check(converted(), "normalize a nonzero initializer before packing the bool field");
+    }
+  }
+}
+
 
 // #4500. N3096 §§6.6, 6.7.10 and 6.9.2. A designator resets the
 // cursor. An override changes just that field, not the preceding clauses.
@@ -10257,7 +10372,12 @@ void mixed_integer_record_literals(const ast::Target& target, ast::Compatibility
   check(before && after && before != after, "257 wraps to one only in the byte field");
   edit(invalid);
   check(edit(narrow) == before, "repair restores the original conversions, layout and object");
-  for (const auto member : {"const int code", "volatile int code", "unsigned code : 5"}) {
+  // #4823. An empty literal initializes even a narrowed integer field.
+  const auto bits = declaration("unsigned code : 5");
+  warm.set_source(tu, file, bits + "int read(void) { return (struct Data){}.gap; }", "use.o", {}, config);
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object,
+        "an empty literal containing a bit-field materializes a zeroed object");
+  for (const auto member : {"const int code", "volatile int code"}) {
     const auto fields = declaration(member);
     const auto prefix = fields + "int bad(void) { return ";
     warm.set_source(tu, file, prefix + "(struct Data){}.gap; }", "use.o", {}, config);
@@ -11743,6 +11863,9 @@ int main() {
       static_block_uint_arrays(*target, mode);
       extern_record_edits(*target, mode);
       static_record_edits(*target, mode);
+      static_bit_field_edits(*target, mode);
+      bit_field_list_edits(*target, mode);
+      bool_bit_field_edits(*target, mode);
       published_record_reads(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);

@@ -236,7 +236,8 @@ ast::NodeId scalar_conversion(ast::Builder& builder, IntExpression from, ast::Qu
   if (from.category == ast::ValueCategory::lvalue) {
     // The read drops top-level qualifiers (both drafts §6.3.2.1/2).
     from.type = ast::without_cv(from.type);
-    value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type), width);
+    value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type,
+                                                ast::ValueCategory::prvalue, from.bit_width), width);
   }
   if (!prefix && from.type == to && conversion == ast::ConversionKind::integral) return value;
   auto node = ast::builtin_conversion(value, conversion, to);
@@ -1122,6 +1123,7 @@ private:
             case E::unsupported_sizeof_operand:
             case E::incomplete_subscript_element:
             case E::unsupported_scalar_member_base:
+            case E::invalid_bit_field_operand:
             case E::unsupported_scalar_member_type:
             case E::unsupported_comparison_member_base:
             case E::unsupported_comparison_member_type:
@@ -1302,6 +1304,20 @@ private:
     const auto type = ast::without_cv(in_.canonical(controller->type));
     if (!admitted_integer_value(in_, type)) return failure_at(controller_at, unsupported_generic_controller);
 
+    // N3096 §§6.3.2.1, 6.5.1.1, 6.7.2.1. Use the declared
+    // type without promotion. GCC instead matches a restricted field
+    // against the standard signed or unsigned type of its exact width.
+    // A three-bit field has no such association (#4816).
+    const auto matches = [&](ast::QualType association) {
+      if (!controller->bit_width || boolean_destination(type) || !calls_ ||
+          calls_->compatibility != ast::Compatibility::gcc)
+        return association == type;
+      const auto candidate = *ast::builtin_of(in_, association);
+      return candidate != ast::Builtin::bool_ && candidate != ast::Builtin::char_ &&
+             ast::width_of(target_, candidate) == controller->bit_width &&
+             ast::is_signed(target_, candidate) == ast::is_signed(target_, *ast::builtin_of(in_, type));
+    };
+
     struct Choice {
       IntExpression value;
       u32 at;
@@ -1324,7 +1340,7 @@ private:
         // Canonical equality is compatibility for the admitted integer types.
         if (std::ranges::contains(types, *association)) return failure_at(association_at, duplicate_generic_type);
         types.push_back(*association);
-        choose = *association == type;
+        choose = matches(*association);
       }
       if (kind() != Tk::colon) return failure(expected_generic_colon);
       const u32 result_at = ++pos_;
@@ -1359,7 +1375,7 @@ private:
   IntExpression grouped(IntExpression value, u32 begin, u32 offset, ast::GroupingForm form) {
     const bool array = value.array_type.has_value();
     value = before_decay(value);
-    const ast::ExprInfo info{value.type, value.category, 0};
+    const ast::ExprInfo info{value.type, value.category, 0, value.bit_width};
     value.node = builder_.add(ast::Paren{info, {value.node, offset}, form}, pos_ - begin);
     return array ? array_decay(value.node, value.type) : value;
   }
@@ -1835,7 +1851,7 @@ private:
     const auto operand = [&](IntExpression expr) {
       if (difference) return expr.node;
       return ast::is_pointer(in_, expr.type) ? convert_pointer(expr, pointer_type)
-                                             : convert_int_expression(builder_, expr, ast::promoted(in_, target_, expr.type));
+                                             : convert_int_expression(builder_, expr, promote(expr));
     };
     const auto result = difference ? ast::builtin(in_, target_.ptrdiff_type)
                       : comparison ? ast::builtin(in_, ast::Builtin::bool_) : pointer_type;
@@ -1885,7 +1901,13 @@ private:
     const auto op = prefix ? (increment ? U::pre_inc : U::pre_dec) : (increment ? U::post_inc : U::post_dec);
     const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
     const ast::Unary node{info, op, {object.node, u32(prefix)}};
-    return IntExpression{builder_.add(node, pos_ - begin), type};
+    IntExpression result{builder_.add(node, pos_ - begin), type};
+    // N3096 §§6.5.2.4, 6.5.3.1. Prefix is equivalent to compound
+    // assignment. Clang drops the restricted range of the old value
+    // only after computing a postfix update (#4818).
+    if (prefix || !calls_ || calls_->compatibility != ast::Compatibility::clang)
+      result.bit_width = object.bit_width;
+    return result;
   }
 
   bool callback_pointer(ast::QualType type) const {
@@ -1894,9 +1916,10 @@ private:
 
   // N3096 §§6.3.1.1, 6.5.16.2. Keep the declared lvalue.
   // ScalarAssign promotes the old value and narrows only on store.
-  bool integer_field_store(ast::QualType type) const {
+  bool integer_field_store(ast::QualType type, bool bit_field) const {
     const auto b = ast::builtin_of(in_, type);
-    return b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int || b == ast::Builtin::unsigned_char ||
+    return (bit_field && b == ast::Builtin::bool_) ||
+           b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int || b == ast::Builtin::unsigned_char ||
            b == ast::Builtin::unsigned_long || b == ast::Builtin::short_ || b == ast::Builtin::unsigned_short;
   }
 
@@ -1950,7 +1973,7 @@ private:
       return failure(expected_member_assignment_operator);
     auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
-    const auto member = calls_->lookup_member->find(record, name, nested && !arrow);
+    const auto member = calls_->lookup_member->find(record, name, nested || arrow);
     if (!member) {
       if (member.error() != unknown_assignment_member) return failure_at(base, bad_base);
       return failure_at(member_at, use == FieldUse::store || use == FieldUse::link ? unknown_assignment_member : unknown_callback_member);
@@ -1976,7 +1999,7 @@ private:
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
     // for both reads and stores. The consuming operation promotes a
     // read, and simple assignment converts to the destination type.
-    const bool integer_store = member->enum_integer || integer_field_store(type);
+    const bool integer_store = member->enum_integer || integer_field_store(type, member->field.bit_width != 0);
     // Classify the field before diagnosing volatile access in the scalar path.
     const bool integer = member->enum_integer || admitted_integer_value(in_, ast::without_cv(type));
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
@@ -2019,7 +2042,7 @@ private:
     } else if (use == FieldUse::update) {
       // N3096 §6.5.2.4. Keep the pointer lvalue for update().
       // Postfix yields the old pointer to any enclosing dereference.
-      if (member->field.bit_width || (!admitted_integer_value(in_, type) && !integer_pointer_field(type)))
+      if (!admitted_integer_value(in_, type) && !integer_pointer_field(type))
         return reject(invalid_update_target);
     } else if (payload) {
       if (member->field.bit_width || sema::Types::is_volatile(type)) {
@@ -2035,7 +2058,7 @@ private:
         return reject(unsupported_context_member_type);
     } else if (scalar) {
       if ((!integer && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type)) ||
-          member->field.bit_width || sema::Types::is_volatile(type))
+          sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
       // N3096 §§6.3.2.1/2, 6.5.3.3. Logical negation reads the
@@ -2057,7 +2080,7 @@ private:
         return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_assignment_member_type);
     } else {
       const bool displacement = pointer_field_step(type, begin, kind());
-      if (kind() != Tk::equal && !integer_field_store(type) && !displacement)
+      if (kind() != Tk::equal && !integer_field_store(type, member->field.bit_width != 0) && !displacement)
         return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       if (displacement && context_pointer(type)) return failure(invalid_pointer_compound);
@@ -2065,16 +2088,17 @@ private:
         return reject(unsupported_assignment_member_type);
       // N3096 §6.5.16.1. Keep the qualified pointee for the same
       // assignment conversion as a pointer slot of the declared type.
-      if (member->field.bit_width || sema::Types::is_volatile(type) ||
+      if (sema::Types::is_volatile(type) ||
           (!integer_store && !displacement && !integer_pointer_field(type) && !context_pointer(type) &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
     if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
-    const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0};
+    const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0, member->field.bit_width};
     const auto node = sema::field_access_node(info, member->field, member->ordinal, arrow, false,
                                               {arrow ? pointer_value(receiver).node : receiver.node, 0});
-    const IntExpression field{builder_.add(node, pos_ - begin), type, info.category, {}, {}, member->declaration_token};
+    const IntExpression field{builder_.add(node, pos_ - begin), type, info.category, {}, {},
+                              member->declaration_token, info.bit_width, member_at};
     if (array) {
       // before_decay recovers this same lvalue under unary & and
       // sizeof uses its full type without evaluating the receiver.
@@ -2087,6 +2111,10 @@ private:
     // Unevaluated arithmetic needs the same promoted operand type.
     // N3096 §§6.3.2.1, 6.5.8. Keep a pointer designator for
     // pointer_value and the same operand checks as a named pointer.
+    if (scalar && info.bit_width && assignment_site_ == begin && kind() == Tk::equal) {
+      if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
+      return field;
+    }
     if (!scalar || ast::is_pointer(in_, type) ||
         (member->enum_integer && assignment_site_ == begin && kind() == Tk::equal) ||
         ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
@@ -2095,7 +2123,10 @@ private:
 
   IntExpression integer_object_value(IntExpression object, std::optional<ast::QualType> underlying = {}) {
     const auto type = underlying.value_or(ast::without_cv(object.type));
-    return {convert_int_expression(builder_, object, type), type};
+    IntExpression value{convert_int_expression(builder_, object, type), type};
+    value.bit_width = object.bit_width;
+    value.bit_token = object.bit_token;
+    return value;
   }
 
   // N3096 §§6.3.2.1/2, 6.5.2.3/4. Each arrow reads its receiver
@@ -2467,12 +2498,12 @@ private:
   // N3096 §§6.5.3.4, 6.5.4, 6.7.2.3. A cast and sizeof
   // resolve the same visible tag, independently of ordinary names.
   std::optional<ast::QualType> type_name_base(BuiltinSpecifiers& specs, u32& cursor,
-                                              std::optional<ast::QualType> base, bool alignment = false) {
+                                              std::optional<ast::QualType> base, bool layout = false) {
     const auto token = [&] { return cursor < end_ ? region_.tokens[cursor].kind : Tk::eof; };
-    if (!base && (token() == Tk::kw_struct || (alignment && token() == Tk::kw_union))) {
+    if (!base && (token() == Tk::kw_struct || (layout && token() == Tk::kw_union))) {
       ++cursor;
       if (!calls_ || token() != Tk::identifier) return std::nullopt;
-      const auto tag = alignment && calls_->lookup_member ? calls_->lookup_member->layout_type(cursor, std::nullopt)
+      const auto tag = layout && calls_->lookup_member ? calls_->lookup_member->layout_type(cursor, std::nullopt)
                      : calls_->lookup_tag ? (*calls_->lookup_tag)(cursor) : std::nullopt;
       if (!tag) return std::nullopt;
       ++cursor;
@@ -2500,7 +2531,10 @@ private:
     const u32 type_at = begin + 2;
     // A struct tag still needs lookup. Other initial specifiers
     // were consumed by the type-name lookahead.
-    if (!alignment) pos_ = type_at + (region_.tokens[type_at].kind != Tk::kw_struct);
+    if (!alignment) {
+      const auto first = region_.tokens[type_at].kind;
+      pos_ = type_at + (first != Tk::kw_struct && first != Tk::kw_union);
+    }
     type_specifiers(specs, pos_);
     const bool tag = kind() == Tk::kw_struct || kind() == Tk::kw_union;
     if (alignment && pos_ == type_at && !tag) return failure(unsupported);
@@ -2516,7 +2550,7 @@ private:
         break;
       }
     }
-    const auto resolved = type_name_base(specs, pos_, *type, alignment);
+    const auto resolved = type_name_base(specs, pos_, *type, alignment || kind() == Tk::kw_union);
     if (!resolved) return failure(invalid);
     auto operand = in_.canonical(*resolved);
     const auto tokens = std::span(region_.tokens).first(end_);
@@ -2587,7 +2621,7 @@ private:
         // N3220 §§6.7.8, 6.7.9/3). A nearer object leaves the parentheses
         // for ordinary expression parsing, including postfix operators.
         if (end_ - pos_ > 2 && region_.tokens[pos_ + 1].kind == Tk::l_paren &&
-            (region_.tokens[pos_ + 2].kind == Tk::kw_struct ||
+            (region_.tokens[pos_ + 2].kind == Tk::kw_struct || region_.tokens[pos_ + 2].kind == Tk::kw_union ||
              size_specs.add(region_.tokens[pos_ + 2].kind, pos_ + 2, calls_ ? calls_->lookup_typedef : std::nullopt)))
           break;
         first_sizeof = std::min(first_sizeof, pos_);
@@ -2768,6 +2802,12 @@ private:
         if (!operand) return operand;
         continue;
       }
+      // A nonzero token identifies the field designator. A C
+      // assignment keeps only its width for later promotions.
+      if (!cast && operand->bit_width && operand->bit_token &&
+          (region_.tokens[at].kind == Tk::amp || region_.tokens[at].kind == Tk::kw_sizeof))
+        return Expression(std::unexpect, operand->bit_token, IntExpressionProblem::invalid_bit_field_operand,
+                          std::nullopt, std::nullopt, operand->member_declaration);
       if (!cast && region_.tokens[at].kind == Tk::amp) {
         // N3096 §6.5.3.2/1,3. Keep the qualified lvalue under &. Shared
         // address lowering of *p returns p, so neither &*p nor &a[i]
@@ -2837,7 +2877,17 @@ private:
       if (is_nullptr(*operand) && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
         return failure_at(*operand->constant_token, IntExpressionProblem::unsupported_literal_type);
       if (!cast && region_.tokens[at].kind == Tk::kw_sizeof) {
-        operand = measure_value(operand->array_type.value_or(operand->type), at, operand_at);
+        auto type = operand->array_type.value_or(operand->type);
+        // GCC sizes a restricted assignment result in the smallest
+        // supported integer container. No store occurs inside sizeof.
+        if (operand->bit_width && calls_ && calls_->compatibility == ast::Compatibility::gcc) {
+          for (const auto candidate : {ast::Builtin::unsigned_char, ast::Builtin::unsigned_short, ast::Builtin::unsigned_int}) {
+            if (ast::width_of(target_, candidate) < operand->bit_width) continue;
+            type = ast::builtin(in_, candidate);
+            break;
+          }
+        }
+        operand = measure_value(type, at, operand_at);
         if (!operand) return operand;
         continue;
       }
@@ -2870,7 +2920,7 @@ private:
       const auto op = *sema::arithmetic_prefix_operator(region_.tokens[at].kind);
       const bool logical = op == ast::UnaryOp::not_;
       const auto type = logical ? ast::builtin(in_, ast::Builtin::bool_)
-                                : ast::promoted(in_, target_, operand->type);
+                                : promote(*operand);
       const auto value = logical ? scalar_truth_value(builder_, *operand, type)
                                  : convert_int_expression(builder_, *operand, type);
       const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
@@ -2880,10 +2930,16 @@ private:
     return operand;
   }
 
+  ast::QualType promote(const IntExpression& value) {
+    return ast::promoted(in_, target_, value.type, value.bit_width);
+  }
+
   // N3096 §§6.3.1.8, 6.5.7. Binary and compound operators apply the
   // same conversions. Shift counts promote independently of the left.
-  std::pair<ast::QualType, ast::QualType> arithmetic_types(ast::QualType left, ast::QualType right, bool shift) {
-    if (shift) return {ast::promoted(in_, target_, left), ast::promoted(in_, target_, right)};
+  std::pair<ast::QualType, ast::QualType> arithmetic_types(const IntExpression& lhs, const IntExpression& rhs, bool shift) {
+    const auto left = promote(lhs);
+    const auto right = promote(rhs);
+    if (shift) return {left, right};
     const auto common = *ast::usual_arithmetic(in_, target_, left, right);
     return {common, common};
   }
@@ -3149,6 +3205,17 @@ private:
     return IntExpression{convert_pointer(*value, destination, operand - start), destination};
   }
 
+  // Distinct names establish disjoint destinations only for direct
+  // fields of a structure. A promoted name can hide a union arm.
+  bool direct_struct_field(ast::NodeId id) const {
+    const auto field = builder_.get<ast::Member>(id);
+    if (!field.arrow || ast::kind_of(field.object.id) != ast::Nodes::index_of<ast::ImplicitConversion>())
+      return false;
+    const auto pointer = builder_.get<ast::ImplicitConversion>(field.object.id).info.type;
+    return calls_ && calls_->lookup_member && record_pointer(in_, pointer) &&
+           calls_->lookup_member->complete(ast::pointee_of(in_, pointer));
+  }
+
   // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
   // iteratively. Each store consumes the converted result of the inner
   // assignment, including when the outermost result is discarded.
@@ -3185,7 +3252,8 @@ private:
       // N3096 §§6.5.9, 6.5.16. Compare the converted pointer result
       // directly. ScalarAssign already evaluates and stores it once.
       const bool buffer_field = condition_projection_ && member && integer_pointer_field(type);
-      const bool simple = (discarded_root_ == start || enum_field || buffer_field) && op == A::assign &&
+      const bool bit_field = member && value->bit_width != 0;
+      const bool simple = (discarded_root_ == start || enum_field || bit_field || buffer_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool field_store = member && (simple || chained_fields);
       // Both lookups checked the compatible integer type. Keep the
@@ -3200,7 +3268,7 @@ private:
       const bool field_compound = op != A::assign &&
           (type == ast::builtin(in_, ast::Builtin::int_) ||
            (member && ast::cv_of(type) == ast::Cv::none &&
-            (integer_field_store(type) || pointer_field_step(type, start, kind()))));
+            (integer_field_store(type, bit_field) || pointer_field_step(type, start, kind()))));
       if ((value->member_declaration && !field_store && !field_compound) ||
           (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
@@ -3275,9 +3343,12 @@ private:
             if (slot.op != A::assign || ast::kind_of(slot.object.node) != ast::Nodes::index_of<ast::LocalRef>() ||
                 !admitted_integer_value(in_, slot.object.type)) return failure(unsupported_member_chain);
         }
+        if (member && !direct_struct_field(stores.back().object.node)) return failure(unsupported_member_chain);
         value = field_path(depth, FieldUse::store);
         if (!value) return value;
         if (!admitted_integer_value(in_, value->type)) return failure_at(start + 2, unsupported_member_chain);
+        if (member && (ast::kind_of(value->node) != ast::Nodes::index_of<ast::Member>() ||
+                       !direct_struct_field(value->node))) return failure_at(start, unsupported_member_chain);
         chained_fields = true;
         continue;
       }
@@ -3333,6 +3404,14 @@ private:
         row_assignment_site_ = start;
       value = expression(depth);
       row_assignment_site_ = outer_row;
+      if (value && member && !direct_struct_field(stores.back().object.node)) {
+        auto rhs = value->node;
+        while (ast::kind_of(rhs) == ast::Nodes::index_of<ast::Paren>())
+          rhs = builder_.get<ast::Paren>(rhs).operand.id;
+        if (ast::kind_of(rhs) == ast::Nodes::index_of<ast::ScalarAssign>() &&
+            ast::kind_of(builder_.get<ast::ScalarAssign>(rhs).lhs.id) == ast::Nodes::index_of<ast::Member>())
+          return failure_at(start, unsupported_member_chain);
+      }
       enum_guard_start_ = outer_guard;
       assigned_guard_ = outer_assigned;
       enum_result_site_ = outer_result;
@@ -3379,10 +3458,10 @@ private:
           converted = integer_store_value(in_, builder_, *value, type);
         } else if (pointer) {
           // The shared pointer operation scales the promoted offset.
-          converted = convert_int_expression(builder_, *value, ast::promoted(in_, target_, value->type));
+          converted = convert_int_expression(builder_, *value, promote(*value));
         } else {
           const bool shift = target.op == A::shl || target.op == A::shr;
-          const auto [result, operand] = arithmetic_types(type, value->type, shift);
+          const auto [result, operand] = arithmetic_types(target.object, *value, shift);
           computation = result;
           converted = convert_int_expression(builder_, *value, operand);
         }
@@ -3393,6 +3472,9 @@ private:
       const ast::ScalarAssign store{info, {target.object.node, 0}, {converted, rhs - target.start},
                                     target.op, computation};
       value = IntExpression{builder_.add(store, pos_ - target.start), type};
+      // N3096 §§6.3.1.1, 6.5.16. The result is no longer an
+      // lvalue. Both peers still promote it using the field width.
+      value->bit_width = target.object.bit_width;
       // Preserve the enum on ScalarAssign itself. When its value
       // escapes, expose the compatible integer just as for a field
       // read, before the usual arithmetic conversions (N3096 §6.3.1.8).
@@ -3511,7 +3593,7 @@ private:
     }
     const auto type = no_value ? ast::builtin(in_, ast::Builtin::void_)
                     : pointers ? conditional_pointer(then_expr->type, else_expr->type, question)
-                               : *ast::usual_arithmetic(in_, target_, then_expr->type, else_expr->type);
+                               : *ast::usual_arithmetic(in_, target_, promote(*then_expr), promote(*else_expr));
     const auto arm = [&](IntExpression value) {
       if (no_value) return value.node;
       return pointers ? convert_pointer(value, type) : convert_int_expression(builder_, value, type);
@@ -3678,7 +3760,7 @@ private:
       }
       const bool comparison = op->precedence == BinaryPrecedence::equality ||
                               op->precedence == BinaryPrecedence::relational;
-      const auto [type, operand] = arithmetic_types(left->type, right->type, op->precedence == BinaryPrecedence::shift);
+      const auto [type, operand] = arithmetic_types(*left, *right, op->precedence == BinaryPrecedence::shift);
       const auto lhs = convert_int_expression(builder_, *left, type);
       const auto rhs = convert_int_expression(builder_, *right, operand);
       const auto result_type = comparison ? ast::builtin(in_, ast::Builtin::bool_) : type;

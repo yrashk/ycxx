@@ -214,7 +214,8 @@ private:
     // N3096 §§6.2.1/4, 6.2.3/1, 6.7.2.3/12–13. Ordinary names do
     // not hide tags. A first use here would introduce a prototype-scope
     // tag, so only look up tags already visible at this declaration.
-    if (kind() == Tk::kw_struct) {
+    if (kind() == Tk::kw_struct || kind() == Tk::kw_union) {
+      const bool union_tag = kind() == Tk::kw_union;
       if (context_ == PrototypeContext::callback)
         return failure(PrototypeProblem::unsupported_callback_signature, token());
       if (*base)
@@ -223,6 +224,7 @@ private:
       const auto use = token();
       if (!take(Tk::identifier)) return failure(PrototypeProblem::unsupported_parameter_type, use);
       const auto tag = lookup_struct_ ? (*lookup_struct_)(use) : std::nullopt;
+      if (!tag && union_tag) return failure(PrototypeProblem::unsupported_parameter_type, use - 1);
       if (!tag) return failure(PrototypeProblem::unknown_parameter_struct_tag, use);
       while (kind() == Tk::kw_const || kind() == Tk::kw_volatile) {
         specifiers.add(kind(), token());
@@ -231,6 +233,10 @@ private:
       if (restrict_qualifier(kind())) return failure(PrototypeProblem::unsupported_parameter_restrict, token());
       if (specifiers.add(kind(), token()))
         return Result(std::unexpect, BuiltinSpecifierError{token(), BuiltinSpecifierProblem::incompatible});
+      // A pointer needs only the visible union identity. Passing the
+      // union itself would require separate ABI classification.
+      if (union_tag && kind() != Tk::star)
+        return failure(PrototypeProblem::unsupported_parameter_declarator, token(), tag->declaration_token);
       *base = in_.qualified(tag->type, specifiers.qualifiers());
       struct_tag = PrototypeStructTagUse{use, tag->declaration_token};
     }

@@ -441,13 +441,22 @@ void unsupported_bit_fields() {
            "using I = const int; struct F { I a : 1; };",
            "struct F { static int a : 1; };",
            "struct F { unsigned a : 1 = 1; };",
-           "union F { unsigned a : 1; };",
+           "union F { unsigned a : 33; };",
+           "union F { long a : 1; };",
+           "typedef union { unsigned a : 1; } F;",
+           "struct Outer { union { unsigned a : 1; } value; };",
            "struct B {}; struct F : B { unsigned a : 1; };",
            "template<class T> struct F { unsigned a : 1; };",
            "struct F { template<class T> unsigned a : 1; };",
            "struct __attribute__((packed)) F { unsigned a : 1; };"}) {
     check(!Analysed(source).diags().empty(), source);
   }
+  check(Analysed("union F { unsigned a : 1; };").diags().empty(), "named union bit-field (#4850)");
+  // [class.union.general], [expr.const]. Read only the initialized variant.
+  check(Analysed("union F { int a : 3; unsigned b : 3; }; constexpr F f{-1}; static_assert(f.a == -1);").diags().empty(),
+        "active signed union bit-field");
+  check(!Analysed("union F { int a : 3; unsigned b : 3; }; constexpr F f{-1}; constexpr unsigned n = f.b;").diags().empty(),
+        "inactive union bit-field is not a constant expression");
   check(Analysed("struct F { unsigned a : 33; };").diags().empty(), "an over-width unsigned bit-field");
   check(Analysed("struct F { long a : 1; };").diags().empty(), "a long bit-field");
   check(Analysed("struct F { unsigned : 1, : 0; char c; };").diags().empty(), "unnamed bit-fields (#307)");

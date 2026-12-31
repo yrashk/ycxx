@@ -2937,7 +2937,7 @@ void integer_member_reads() {
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
           front.messages.front().text ==
               "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
-              "complete nonfixed enum, integer pointer, void pointer or function pointer field without a bit width" &&
+              "complete nonfixed enum, integer pointer, void pointer or function pointer field" &&
           front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
           front.messages.front().notes.front().source->first.line == 1 &&
           front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
@@ -2965,7 +2965,7 @@ void integer_member_reads() {
                   front.messages.front().offset == root.find("key") &&
                   (layout == &missing || front.messages.front().text ==
                       "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
-                      "complete nonfixed enum, integer pointer, void pointer or function pointer field without a bit width"),
+                      "complete nonfixed enum, integer pointer, void pointer or function pointer field"),
                   "the first missing or volatile member is diagnosed at its use");
           } else {
             const auto use = static_cast<ast::u32>(root.rfind("key"));
@@ -3095,6 +3095,16 @@ void nested_union_reads() {
                       "int nested(struct Expr *e) { return e->value.operands.number; }";
     source(s, "payload.c", text);
     const auto& front = s.get<pl::TuFront>(tu);
+    if (!std::string_view(field).starts_with("volatile")) {
+      const auto& unit = s.get<pl::TuUnit>(tu);
+      check(!front.has_errors() && s.get<pl::Tu>({tu}).object && unit.functions.size() == 1, text);
+      if (unit.functions.size() == 1) {
+        const auto& ir_body = s.get<pl::FunctionIr>({tu, unit.functions.front().entity}).body;
+        check(ir_body && std::ranges::count(ir_body->nodes, ir::Op::bit_field_load, &ir::Node::op) == 1,
+              "the nested payload ends in one signed bit-field read");
+      }
+      continue;
+    }
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
           front.messages.front().offset == text.rfind("number"), text);
   }
@@ -3224,6 +3234,11 @@ void nested_payload_stores() {
                       "int f(struct Expr *p) { p->value.operands.left = 0; return 0; }";
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
+    if (!std::string_view(field).starts_with("volatile")) {
+      check(!front.has_errors() && s.get<pl::Tu>({tu}).object,
+            "an integer bit-field in a nested payload accepts a simple store");
+      continue;
+    }
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
           front.messages.front().offset == text.rfind("left"), text);
   }
@@ -4460,7 +4475,7 @@ void short_member_stores() {
   const auto& front = s.get<pl::TuFront>(tu);
   check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
         front.messages.front().offset == bad.rfind("key") &&
-        front.messages.front().text == "C assignment requires a modifiable struct member",
+        front.messages.front().text == "C assignment requires a modifiable record member",
         "const from the indexed receiver prevents a short store");
 }
 
@@ -7226,7 +7241,11 @@ void integer_member_updates() {
   const auto& bad = s.get<pl::TuFront>(tu);
   check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset == frozen.rfind("runs") &&
         !s.get<pl::Tu>({tu}).object, "the receiver's const qualification forbids an update at the field name");
-  for (auto field : {"const unsigned int runs", "volatile unsigned short runs", "unsigned int runs : 3"}) {
+  // #4818. A narrow field can now supply the old value of a postfix update.
+  source(s, file, "struct Meter { unsigned int runs : 3; }; int f(struct Meter *m) { return m->runs--; }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "postfix decrement through a pointer preserves the field width");
+  for (auto field : {"const unsigned int runs", "volatile unsigned short runs"}) {
     const auto text = std::format("struct Meter {{ {}; }}; int f(struct Meter *m) {{ return m->runs--; }}", field);
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
@@ -7408,7 +7427,8 @@ void indexed_integer_member_updates() {
       verify(local(""), first);
       verify(local("const "), first, true);
       verify(include + "int bump(int i) { struct Cell a[2] = {}; a[i].bucket--; return ++a[i].bucket; }", first);
-      for (auto field : {"int missing", "const int bucket", "volatile int bucket", "unsigned int bucket : 3"})
+      verify(local(""), "struct Cell { unsigned int bucket : 3; };\n");
+      for (auto field : {"int missing", "const int bucket", "volatile int bucket"})
         verify(local(""), std::format("struct Cell {{ {}; }};\n", field), true);
       verify(root, first);
       check(before && before == object(warm), "repair restores all four indexed prefix and postfix results");
@@ -7485,6 +7505,345 @@ void field_edits(const std::string& root, const std::string& first, const std::s
   }
 }
 
+// #4815. N3096 §§6.3.1.1, 6.3.1.8, 6.5.2.3, 6.5.3.2 and 6.5.3.4.
+// An unsigned field narrower than int promotes to int. A full-width
+// field instead converts the negative comparison operand to unsigned.
+void integer_bit_field_reads() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  const auto root = std::string(field_include) +
+      "int compare(const struct Bits *p) { return p->bits < -1; }\n"
+      "int extract(const struct Bits *p) { return p->sign; }\n"
+      "void fill(struct Bits *p);\n"
+      "int local(void) { struct Bits b; fill(&b); return b.bits < -1; }\n"
+      "unsigned long promoted(struct Bits *p) { return sizeof(+p->bits); }\n";
+  const std::string first = "struct Bits { unsigned bits : 3; signed int sign : 5; };\n";
+  const std::string moved = "\nstruct Bits { unsigned bits : 32; unsigned spare : 2; unsigned : 0; signed int sign : 7; };\n";
+  field_edits(root, first, moved,
+      {{"struct Bits { volatile unsigned bits : 3; signed int sign : 5; };\n", "bits"},
+       {"struct Bits { unsigned bits : 3; signed int other : 5; };\n", "sign;"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 4) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto natural = ast::builtin(in, ast::Builtin::unsigned_int);
+    for (unsigned i = 0; i < 4; ++i) {
+      const auto& fn = unit.functions[i];
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto loads = std::ranges::count(graph.nodes, ir::Op::bit_field_load, &ir::Node::op);
+      if (i == 3) {
+        if (loads != 0) return false;
+        continue;
+      }
+      const bool sign = i == 1;
+      const auto ordinal = sign ? (layout == first ? 1u : 2u) : 0u;
+      const auto width = sign ? (layout == first ? 5u : 7u) : (layout == first ? 3u : 32u);
+      const auto load = std::ranges::find(graph.nodes, ir::Op::bit_field_load, &ir::Node::op);
+      if (loads != 1 || graph.imms_of(ir::NodeId(load - graph.nodes.begin())).front() != ordinal)
+        return false;
+      if (sign) {
+        const auto& lower = s.get<pl::Lower>(key);
+        if (!lower.body || std::ranges::find(lower.body->f.nodes, l2::Op::ashr, &l2::Node::op) ==
+                           lower.body->f.nodes.end()) return false;
+      }
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      auto id = tree.get<ast::Return>(body.back().id).value.id;
+      if (!sign) {
+        if (tree.is<ast::ImplicitConversion>(id)) id = tree.get<ast::ImplicitConversion>(id).operand.id;
+        if (!tree.is<ast::Binary>(id)) return false;
+        const auto cmp = tree.get<ast::Binary>(id);
+        if (cmp.op != ast::BinaryOp::lt) return false;
+        id = cmp.lhs.id;
+        if (width < 32) {
+          if (!tree.is<ast::ImplicitConversion>(id)) return false;
+          const auto promotion = tree.get<ast::ImplicitConversion>(id);
+          if (promotion.conversion != ast::ConversionKind::integral || promotion.info.type != integer ||
+              promotion.info.bit_width) return false;
+          id = promotion.operand.id;
+        } else {
+          if (!tree.is<ast::ImplicitConversion>(cmp.rhs.id) ||
+              tree.get<ast::ImplicitConversion>(cmp.rhs.id).info.type != natural) return false;
+        }
+      }
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(id);
+      const auto type = sign ? integer : natural;
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.bit_width != width ||
+          read.info.type != type || !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto member = tree.get<ast::Member>(read.operand.id);
+      if (member.info.category != ast::ValueCategory::lvalue || member.info.bit_width != width ||
+          member.info.type != (i == 2 ? type : ast::with_cv(type, ast::Cv::const_)) ||
+          member.arrow != (i != 2) || member.field != ordinal) return false;
+      const auto use = i == 2 ? root.find("bits < -1", root.find("local(")) : root.find(sign ? "sign;" : "bits");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), ast::u32(use)});
+      if (!site || site->path != field_header || site->offset != layout.find(sign ? "sign :" : "bits :")) return false;
+    }
+    return true;
+  });
+  pl::Session session;
+  for (const auto expr : {"sizeof(p->bits)", "sizeof((p->bits))", "&p->bits", "&((p->bits))"}) {
+    const auto text = first + (std::string_view(expr).starts_with("&") ? "unsigned int *" : "unsigned long ") +
+                      "bad(struct Bits *p) { return " + expr + "; }";
+    source(session, field_file, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind("bits") &&
+          front.messages.front().text == "a C bit-field cannot be the operand of unary & or sizeof" &&
+          !session.get<pl::Tu>({tu}).object, text);
+  }
+}
+
+// #4816. N3096 §§6.3.2.1, 6.5.1.1 and 6.7.2.1. A profile edit
+// changes the unpromoted controller type without changing a source byte.
+void generic_bit_field_profiles() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  struct Case {
+    const char* field;
+    unsigned declared;
+    unsigned gcc;
+    unsigned promoted;
+  };
+  constexpr std::array cases{
+      Case{"s3", 1, 7, 1}, Case{"u3", 2, 7, 1}, Case{"s8", 1, 3, 1}, Case{"u8", 2, 4, 1},
+      Case{"s16", 1, 5, 1}, Case{"u16", 2, 6, 1}, Case{"s32", 1, 1, 1}, Case{"u32", 2, 2, 2}};
+  std::string text =
+      "struct Bits { signed int s3 : 3; unsigned u3 : 3; signed int s8 : 8; unsigned u8 : 8; "
+      "signed int s16 : 16; unsigned u16 : 16; signed int s32 : 32; unsigned u32 : 32; };\n";
+  for (const auto& test : cases) {
+    const auto member = std::format("p->{}", test.field);
+    unsigned form = 0;
+    for (const auto& control : {member, "((" + member + "))", "+" + member})
+      text += std::format("int pick_{}_{}(struct Bits *p) {{ return _Generic({}, int: 1, unsigned int: 2, "
+                          "signed char: 3, unsigned char: 4, short: 5, unsigned short: 6, default: 7); }}\n",
+                          test.field, form++, control);
+  }
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    const auto inspect = [&](pl::Session& session, ast::Compatibility mode) {
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      if (unit.front_failed || unit.functions.size() != 3 * cases.size()) return false;
+      auto& in = session.interners();
+      const auto& tree = in.ast;
+      unsigned index = 0;
+      for (const auto& test : cases) {
+        const auto direct = mode == ast::Compatibility::gcc ? test.gcc : test.declared;
+        for (const auto expected : {direct, direct, test.promoted}) {
+          const auto& fn = unit.functions[index++];
+          if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+          const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+          if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+          const auto result = tree.get<ast::Return>(body.front().id).value.id;
+          if (!tree.is<ast::Paren>(result)) return false;
+          const auto selection = tree.get<ast::Paren>(result);
+          if (selection.form != ast::GroupingForm::generic_selection ||
+              !tree.is<ast::Literal>(selection.operand.id) ||
+              tree.get<ast::Literal>(selection.operand.id).value !=
+                  ast::int_value(in, *target, ast::Builtin::int_, expected)) return false;
+          const auto& generated = session.get<pl::FunctionIr>({tu, fn.entity});
+          if (!generated.body || !ir::verify(*generated.body) ||
+              std::ranges::any_of(generated.body->nodes, [](const auto& node) {
+                return node.op == ir::Op::bit_field_load;
+              })) return false;
+        }
+      }
+      return true;
+    };
+    pl::Session warm;
+    const auto change = [&](ast::Compatibility mode) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session cold;
+      for (auto* session : {&warm, &cold}) {
+        session->set_source(tu, "/bit-field/generic.c", text, "generic.o", {}, config);
+        check(session->get<pl::Tu>({tu}).object && inspect(*session, mode),
+              "retain only the selected association and never load an unevaluated bit-field controller");
+      }
+      const auto object = warm.get<pl::Tu>({tu}).object;
+      check(object == cold.get<pl::Tu>({tu}).object, "a profile-only edit matches a cold generic selection");
+      return object;
+    };
+    const auto original = change(ast::Compatibility::spec);
+    const auto gcc = change(ast::Compatibility::gcc);
+    const auto clang = change(ast::Compatibility::clang);
+    const auto restored = change(ast::Compatibility::spec);
+    check(original && gcc && clang && original != gcc && gcc != clang && restored == original,
+          "switching profiles selects the narrow GCC associations and restores the original object");
+  }
+}
+
+// #4817. N3096 §§6.3.1.3, 6.5.16, 6.5.16.1. C consumes the
+// width-converted value directly in a return or another assignment.
+void integer_bit_field_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int put(struct Slot *p, int n) { return p->bits = n; }\n"
+      "int chain(struct Slot *p, int n) { p->mirror = p->bits = n; return 0; }\n";
+  const std::string first = "struct Slot { unsigned pad : 2; unsigned bits : 3; unsigned mirror; };\n";
+  const std::string moved = "struct Slot { unsigned pad : 2; signed int bits : 5; int mirror; };\n";
+  field_edits(root, first, moved,
+      {{"struct Slot { const unsigned bits : 3; unsigned mirror; };\n", "bits"},
+       {"struct Slot { volatile unsigned bits : 3; unsigned mirror; };\n", "bits"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const bool sign = layout == moved;
+    const auto type = ast::builtin(in, sign ? ast::Builtin::int_ : ast::Builtin::unsigned_int);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != i + 1 || !tree.is<ast::Return>(body.back().id)) return false;
+      auto id = tree.get<ast::Return>(body.back().id).value.id;
+      if (i) {
+        if (!tree.is<ast::ExprStmt>(body.front().id)) return false;
+        id = tree.get<ast::ExprStmt>(body.front().id).expr.id;
+      }
+      while (tree.is<ast::ImplicitConversion>(id)) id = tree.get<ast::ImplicitConversion>(id).operand.id;
+      if (i) {
+        if (!tree.is<ast::ScalarAssign>(id)) return false;
+        id = tree.get<ast::ScalarAssign>(id).rhs.id;
+        while (tree.is<ast::ImplicitConversion>(id)) id = tree.get<ast::ImplicitConversion>(id).operand.id;
+      }
+      if (!tree.is<ast::ScalarAssign>(id)) return false;
+      const auto assign = tree.get<ast::ScalarAssign>(id);
+      if (assign.op != ast::AssignOp::assign || assign.info.category != ast::ValueCategory::prvalue ||
+          assign.info.type != type || !tree.is<ast::Member>(assign.lhs.id)) return false;
+      const auto field = tree.get<ast::Member>(assign.lhs.id);
+      if (field.field != 1 || field.info.bit_width != (sign ? 5 : 3) || field.info.type != type ||
+          field.info.category != ast::ValueCategory::lvalue) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2) return false;
+      unsigned receivers = 0;
+      std::optional<ir::NodeId> packed, mirror;
+      for (const auto n : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(n).op;
+        if (op == ir::Op::bit_field_load) return false;
+        if (op == ir::Op::load && g.value(g.results_of(n).back()).type == ir::Ty::of(slots[0].type)) ++receivers;
+        if (op == ir::Op::bit_field_store) {
+          if (packed || g.imms_of(n).front() != 1) return false;
+          packed = n;
+        }
+        if (op == ir::Op::store) {
+          const auto& addr = g.value(g.operands_of(n)[1]);
+          if (!addr.param && g.node(ir::NodeId(addr.def)).op == ir::Op::ptr_member) {
+            if (!packed || mirror) return false;
+            mirror = n;
+          }
+        }
+      }
+      if (receivers != i + 1 || !packed || mirror.has_value() != (i != 0)) return false;
+      const auto stored = g.operands_of(*packed).back();
+      const auto shift = ir::NodeId(g.value(stored).def);
+      if (g.node(shift).op != (sign ? ir::Op::ashr : ir::Op::lshr)) return false;
+      const auto left = ir::NodeId(g.value(g.operands_of(shift).front()).def);
+      if (g.node(left).op != ir::Op::shl) return false;
+      const auto consumer = mirror.value_or(g.terminator(ir::BlockId{0}));
+      auto result = g.operands_of(consumer).back();
+      while (result != stored && !g.value(result).param) {
+        const auto step = ir::NodeId(g.value(result).def);
+        if (g.node(step).op != ir::Op::iconv) return false;
+        result = g.operands_of(step).front();
+      }
+      if (result != stored) return false;
+    }
+    return true;
+  });
+}
+
+// #4818. N3096 §§6.5.2.4, 6.5.3.1 and 6.5.16.2. A single
+// evaluation supplies both the read and the write under layout edits.
+void integer_bit_field_updates() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto inspect = [&](pl::Session& s, const std::string&) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    for (const auto& fn : unit.functions) {
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto slots = s.interners().seqs.elements(fn.body.locals);
+      if (slots.size() != 1) return false;
+      unsigned receivers = 0, reads = 0, writes = 0;
+      for (const auto n : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(n).op;
+        if (op == ir::Op::load && g.value(g.results_of(n).back()).type == ir::Ty::of(slots[0].type)) ++receivers;
+        if (op == ir::Op::bit_field_load) ++reads;
+        if (op == ir::Op::bit_field_store) ++writes;
+      }
+      if (receivers != 1 || reads != 1 || writes != 1) return false;
+    }
+    return true;
+  };
+  // #4819. All union arms start at the same address. Moving the
+  // selected field to ordinal one must still access the low bits.
+  for (const std::string key : {"struct Slot", "union Slot"}) {
+    const auto root = std::string(field_include) +
+        "int add(" + key + " *p) { return p->bits += 1; }\n"
+        "int pre(" + key + " *p) { return ++p->bits; }\n"
+        "int post(" + key + " *p) { return p->bits--; }\n";
+    field_edits(root, key + " { unsigned bits : 3; };\n",
+        key + " { unsigned long other; signed int bits : 5; };\n",
+        {{key + " { const unsigned bits : 3; };\n", "bits"}}, inspect);
+  }
+}
+
+// #4821. N3096 §§6.5.2.2, 6.7.2.1, 6.9.1. The incoming object
+// changes from one to two register units when the header changes.
+void value_bit_fields() {
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int extract(struct Word value) { return value.code; }\n"
+      "struct Word echo(struct Word value) { return value; }\n";
+  field_edits(root, "struct Word { unsigned code : 6; };\n",
+      "struct Word { int a; int b; signed int code : 17; };\n",
+      {{"struct Word { volatile unsigned code : 6; };\n", "Word"}},
+      [&](pl::Session& s, const std::string&) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    for (const auto& fn : unit.functions) {
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+    }
+    const auto& extract = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    return std::ranges::count(extract.body->nodes, ir::Op::bit_field_load, &ir::Node::op) == 1;
+  });
+}
+
+// #4823. N3096 §6.7.10. Unnamed fields affect layout only.
+void initialized_bit_fields() {
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int read(unsigned int n) { struct Item v = {.code = n, .bias = -2}; return v.code + v.bias; }\n";
+  field_edits(root, "struct Item { unsigned code:3; signed int bias:5; };\n",
+      "struct Item { signed int bias:7; unsigned : 0; unsigned code:11; };\n",
+      {{"struct Item { unsigned code:3; signed int other:5; };\n", "bias"}},
+      [&](pl::Session& s, const std::string&) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& nodes = generated.body->nodes;
+    return std::ranges::count(nodes, ir::Op::bit_field_store, &ir::Node::op) == 2 &&
+           std::ranges::count(nodes, ir::Op::bit_field_load, &ir::Node::op) == 2;
+  });
+}
+
 // #4722. N3096 §§6.3.1.1, 6.3.1.8, 6.5.7 and 6.5.16.2.
 void unsigned_member_compounds() {
   namespace ast = ycxx::ast;
@@ -7498,7 +7857,7 @@ void unsigned_member_compounds() {
   field_edits(root, first, moved,
       {{"struct Bits { const unsigned short small; unsigned flags; unsigned long wide; };\n", "small"},
        {"struct Bits { unsigned short small; volatile unsigned flags; unsigned long wide; };\n", "flags"},
-       {"struct Bits { unsigned short small; unsigned flags : 5; unsigned long wide; };\n", "flags"}},
+       {"struct Bits { unsigned short small; const unsigned flags : 5; unsigned long wide; };\n", "flags"}},
       [&](pl::Session& s, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     if (unit.front_failed || unit.functions.size() != 1) return false;
@@ -8872,10 +9231,12 @@ void integer_member_compound_assignments() {
   const auto& front = s.get<pl::TuFront>(tu);
   check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
         front.messages.front().offset == frozen.rfind("total"), "readonly compound target diagnosed at field name");
-  // Valid C outside this subset. Do not silently omit volatile effects,
-  // treat a bit-field as a full int, or evaluate an effectful base twice.
+  source(s, file, "struct M { signed int n : 4; }; int f(struct M *m) { return m->n += 1; }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "signed bit-field compound assignment returns the narrowed result");
+  // Valid C outside this subset. Do not silently omit volatile effects
+  // or evaluate an effectful base twice.
   for (const auto& text : {std::string("struct M { volatile int n; }; int f(struct M *m) { return m->n += 1; }"),
-                           std::string("struct M { signed int n : 4; }; int f(struct M *m) { return m->n += 1; }"),
                            initial + "int f(struct Meter *m) { return (m++)->total += 1; }"}) {
     source(s, file, text);
     check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, text);
@@ -14633,7 +14994,7 @@ void null_pointer_member_stores() {
         return error.notes.size() == 1 && error.notes.front().source && error.notes.front().source->file == header &&
             error.notes.front().source->first.line == line && error.notes.front().source->first.column == column;
       };
-      constexpr auto immutable = "C assignment requires a modifiable struct member";
+      constexpr auto immutable = "C assignment requires a modifiable record member";
       check(rejected("ReadEntryRef", "box->memo = 0;", "memo", immutable, layout, "memo;") &&
             rejected("EntryRef", "box->memo = nullptr;", "memo", immutable, locked, "memo;"),
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
@@ -14891,7 +15252,7 @@ void integer_member_store_sequences() {
         return error.notes.size() == 1 && error.notes.front().source && error.notes.front().source->file == header &&
             error.notes.front().source->first.line == line && error.notes.front().source->first.column == column;
       };
-      constexpr auto immutable = "C assignment requires a modifiable struct member";
+      constexpr auto immutable = "C assignment requires a modifiable record member";
       constexpr auto wrong_field =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
           "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
@@ -14900,8 +15261,10 @@ void integer_member_store_sequences() {
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
       check(reject("PacketRef", "box->monitor = 3U;", "monitor", wrong_field, "monitor;") &&
             reject("PacketRef", "box->raw = 3;", "raw", wrong_field, "raw;") &&
-            reject("PacketRef", "box->packed = 3U;", "packed", wrong_field, "packed :"),
-            "volatile, signed-long and bit-field targets retain their exact declaration notes");
+            reject("ReadPacketRef", "box->packed = 3U;", "packed", immutable, "packed :"),
+            "volatile, signed-long and readonly bit-field targets retain their exact declaration notes");
+      install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->packed = 3U; return 29; }");
+      check(object(warm).has_value(), "a nonvolatile bit-field accepts a simple store");
       check(reject("PacketRef", "box->rank = 3; box->missing = 1;", "missing", "no such C struct member in assignment"),
             "an invalid later field prevents emission at the written source token");
       install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->flags += 2; return 29; }");
@@ -15105,7 +15468,8 @@ void chained_member_stores() {
       reject("state->small = state->small = 1;", "small");
       reject("state->wide = state->locked = 1;", "locked");
       reject("state->wide = state->watched = 1;", "watched");
-      reject("state->wide = state->packed = 1;", "packed");
+      install(warm, program("state->wide = state->packed = 1;"));
+      check(object(warm).has_value(), "an outer wide field consumes the bit-field assignment result");
       reject("state->wide = state->label = 0;", "label");
       install(warm, program("state->wide = state->small = state->third = 1;"));
       check(object(warm).has_value(), "three distinct integer members accept a chained assignment");
@@ -15121,8 +15485,25 @@ void chained_member_stores() {
       install(warm, overlap);
       const auto& union_diagnostic = warm.get<pl::TuFront>(tu);
       check(union_diagnostic.has_errors() && !union_diagnostic.messages.empty() &&
-            union_diagnostic.messages.front().offset == overlap.rfind("union Overlap") && !object(warm),
-            "overlapping union members remain outside the accepted receiver declaration");
+            union_diagnostic.messages.front().offset == overlap.rfind("state->small") && !object(warm),
+            "a union receiver cannot establish disjoint destinations for chained assignment");
+
+      install(warm, "struct S { int a; }; int f(int n) { struct S s; s.a = (n = 5); return s.a; }");
+      check(object(warm).has_value(), "a grouped assignment to a local does not overlap a field");
+      // #4819. Different names alone cannot prove that union storage
+      // is disjoint. Grouping and anonymous members must not bypass this.
+      for (const std::string definition : {"union U { unsigned a:3; unsigned b:5; };",
+                                           "struct U { union { unsigned a:3; unsigned b:5; }; };",
+                                           "struct U { union { unsigned a; unsigned b; }; };"}) {
+        const std::string key = definition.starts_with("union") ? "union U" : "struct U";
+        const auto prefix = definition + "\nvoid f(" + key + " *p) { p->a = ";
+        const auto text = prefix + (definition.starts_with("union") ? "(p->b = 1); }" : "p->b = 1; }");
+        install(warm, text);
+        const auto& diagnostic = warm.get<pl::TuFront>(tu);
+        check(diagnostic.has_errors() && !diagnostic.messages.empty() &&
+              diagnostic.messages.front().offset == prefix.size() && !object(warm),
+              "overlapping union stores stop at the inner assignment");
+      }
 
       const auto excluded = [&](const std::string& fields, std::string_view statement, std::string_view member) {
         const auto text = program(statement);
@@ -15341,7 +15722,7 @@ void guarded_member_stores() {
       definitions(warm, locked);
       const auto& front = warm.get<pl::TuFront>(tu);
       const bool immutable = front.has_errors() && front.messages.size() == 1 && !object(warm) &&
-          front.messages.front().text == "C assignment requires a modifiable struct member" &&
+          front.messages.front().text == "C assignment requires a modifiable record member" &&
           front.messages.front().offset == program.find("serial =");
       check(immutable, "qualifying a guarded field diagnoses that assignment and prevents object emission");
       if (immutable) {
@@ -15532,7 +15913,7 @@ void callback_member_stores() {
                    "default_alloc;", needs_name) &&
             reject(replace(original, "= default_alloc", "= &default_alloc"), layout, "&default_alloc", needs_name),
             "late declarations, local shadows and explicit address expressions do not bind the original name");
-      constexpr auto immutable = "C assignment requires a modifiable struct member";
+      constexpr auto immutable = "C assignment requires a modifiable record member";
       check(reject(replace(original, "SlotRef const", "ReadSlotRef"), layout, "alloc =", immutable) &&
             reject(original, replace(layout, "StoreCallback alloc", "StoreCallback const alloc"), "alloc =", immutable),
             "a const receiver or field diagnoses the guarded assignment at the selected member");
@@ -20186,7 +20567,7 @@ void record_link_edits() {
           if (text == &locked) {
             const auto& bad = session->get<pl::TuFront>(tu);
             check(bad.has_errors() && bad.messages.size() == 1 && !object(*session) &&
-                  bad.messages.front().text == "C assignment requires a modifiable struct member" &&
+                  bad.messages.front().text == "C assignment requires a modifiable record member" &&
                   bad.messages.front().offset == root.find("next =") && bad.messages.front().notes.size() == 1 &&
                   bad.messages.front().notes.front().source &&
                   bad.messages.front().notes.front().source->first.column == locked.find("next;") + 1,
@@ -22485,6 +22866,12 @@ int main(int argc, char** argv) {
     record_link_truth();
     integer_member_reads();
     nested_union_reads();
+    integer_bit_field_reads();
+    generic_bit_field_profiles();
+    integer_bit_field_stores();
+    integer_bit_field_updates();
+    value_bit_fields();
+    initialized_bit_fields();
     nested_payload_stores();
     nested_link_arguments();
     automatic_enum_objects();

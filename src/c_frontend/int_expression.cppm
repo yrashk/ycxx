@@ -71,6 +71,7 @@ enum class IntExpressionProblem {
   unsupported_flexible_structure_copy,
   unsupported_scalar_member_base,
   unsupported_scalar_member_type,
+  invalid_bit_field_operand,
   unsupported_indirect_store_member,
   unsupported_context_member_type,
   context_discards_qualifiers,
@@ -202,6 +203,11 @@ struct IntExpression {
 
   // Keep the field declaration for callback comparison and assignment notes.
   std::optional<ast::u32> member_declaration = std::nullopt;
+
+  // N3096 §§6.3.1.1, 6.5.3.2, 6.5.3.4. A field's declared
+  // type alone determines neither promotion nor addressability.
+  ast::u8 bit_width = 0;
+  ast::u32 bit_token = 0;
 
   bool direct_call() const {
     return ast::kind_of(node) == ast::Nodes::index_of<ast::Call>() ||

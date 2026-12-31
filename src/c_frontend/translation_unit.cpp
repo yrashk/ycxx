@@ -1053,6 +1053,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const bool record_links = kind(pos) == star && !record_declaration && struct_referent(member_type, true);
       const bool ordinary_list = !is_union && !parent &&
                                  (scalar_base || ast::is_pointer(in, member_type) || record_links);
+      // N3096 §6.7.2.1. Only the specifiers are shared. Derive each
+      // field's pointer, width and plain-int signedness independently.
+      const bool bit_field_list = ordinary_list && !block;
       for (bool after_comma = false; ; after_comma = true) {
         auto field_type = member_type;
         const auto declarator = pos;
@@ -1089,28 +1092,35 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         auto field = *layout;
         const bool pointer_array = kind(pos) == l_square && ast::is_pointer(in, field_type);
         if (kind(pos) == colon) {
-          if (after_comma) return failure(pos, unsupported_member_declarator);
+          if (after_comma && !bit_field_list) return failure(pos, unsupported_member_declarator);
           const auto colon_at = pos++;
-          if (is_union) return failure(colon_at, unsupported_union_bit_field);
+          if (is_union && unnamed) return failure(colon_at, unsupported_union_bit_field);
           if (!native_layout) return failure(colon_at, unsupported_bit_field_target);
           if (kind(type_site) == identifier || !in.types.is<ast::TBuiltin>(field_type) ||
-              (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int))
+              (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int && builtin != ast::Builtin::bool_))
             return failure(colon_at, unsupported_bit_field_type);
 
-          // N3096 §6.7.2.1/4–5. A named field has a positive width no
-          // greater than its base width. Only literal widths are admitted.
-          if (kind(pos) != int_lit) return failure(pos, unsupported_bit_field_width);
-          const auto& literal = region.literal(tokens[pos]);
-          const auto invalid_width = unnamed ? invalid_padding_width : invalid_bit_field_width;
-          if (literal.bad || literal.overflow) return failure(pos, invalid_width);
-          if (literal.ud_suffix != lex::no_name ||
-              sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10).empty())
-            return failure(pos, unsupported_bit_field_width);
-          if ((!literal.value && !unnamed) || literal.value > ast::width_of(target, *builtin))
-            return failure(pos, invalid_width);
-          ++pos;
-          if (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace)
-            return failure(pos, unsupported_bit_field_width);
+          // N3096 §§6.6, 6.7.2.1/4–5. Use the same checked constant
+          // evaluator and enumerator bindings as a member array bound.
+          // A block may hide those bindings, so keep its literal subset.
+          const auto start = pos;
+          const auto end = initializer_end(tokens, start, semi);
+          if (kind(end) == comma && !bit_field_list) return failure(end, unsupported_bit_field_width);
+          if (end == start || end - start > ast::max_node_index / 8 ||
+              (block && (end != start + 1 || kind(start) != int_lit)))
+            return failure(start, unsupported_bit_field_width);
+          auto scope = file_scope;
+          scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
+          const auto value = evaluate_scalar(std::nullopt, start, end, scope);
+          if (!value) return failure(value.error().token, unsupported_bit_field_width);
+          // Test the full constant before narrowing to the layout width.
+          const auto bits = in.values.get<ast::VInt>(*value).bits;
+          // N3096 §6.7.2.1/4. bool has one value bit even when its
+          // addressable representation occupies an entire byte.
+          if (bits.hi || bits.lo > ast::width_of(target, *builtin) || (!bits.lo && !unnamed))
+            return failure(start, unnamed ? invalid_padding_width : invalid_bit_field_width);
+          const auto width = ast::u8(bits.lo);
+          pos = end;
           // N3096 §6.7.2/7. Only plain int follows the implementation
           // choice. AMD64 psABI Bit-Field Ranges specifies unsigned.
           // The pinned peers and AArch64 use signed plain int.
@@ -1121,14 +1131,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // placement but never consume a member or initializer ordinal.
           if (unnamed) {
             if (!first_padding) first_padding = colon_at;
-            const auto width = ast::u8(literal.value);
             padding.push_back({u32(members.size()), field_type, width});
             placements.push_back(ast::unnamed_bit_field_placed(field, target, compatibility, width, 0));
+            if (kind(pos) == comma && bit_field_list) {
+              ++pos;
+              continue;
+            }
             if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
             ++pos;
             break;
           }
-          field.bit_width = ast::u8(literal.value);
+          field.bit_width = width;
         } else if (kind(pos) == l_square) {
           if (!allows_array || (after_comma && pointer_array)) return failure(pos, unsupported_member_declarator);
           // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
@@ -1261,8 +1274,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Bound this subset to four integer fields or one fixed array of
     // up to eight ints. The shared ABI classifier chooses the transport.
     const auto integer = ast::builtin(in, ast::Builtin::int_);
-    const auto parameter_field = [&](ast::QualType field) {
-      if (field == integer) return true;
+    const auto parameter_field = [&](ast::QualType field, bool bit_field) {
+      // Named bit-fields travel in their containing record. The ABI
+      // classifier uses their occupied bits, not a promoted argument.
+      if (field == integer || (bit_field && field == ast::builtin(in, ast::Builtin::unsigned_int))) return true;
       if (members.size() != 1 || !types.is_array(field) || ast::cv_of(field) != ast::Cv::none) return false;
       const auto array = types.rec(field);
       return array.bound > 0 && array.bound <= 8 && in.canonical(array.inner) == integer;
@@ -1270,7 +1285,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     limits.integer_parameter_shape = native_layout && tagged && !is_union && !flexible && padding.empty() && members.size() <= 4;
     for (const auto& member : members) {
       const auto field = in.canonical(member.type);
-      if (member.bit_width || !parameter_field(field)) limits.integer_parameter_shape = false;
+      if (!parameter_field(field, member.bit_width != 0)) limits.integer_parameter_shape = false;
       const auto element = types.innermost_array_element(field);
       if (!limits.const_member && (types.is_const(field) || types.is_const(element)))
         limits.const_member = member.name_token;
@@ -1502,9 +1517,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       result.callback_parameter_typedefs.push_back({token, typedefs.at(name_at(token)).at.offset});
     return type;
   };
-  const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
+  const auto prototype_struct = [&](u32 token, lex::Tk key = kw_struct) -> std::optional<PrototypeStructBinding> {
     const auto tag = file_tags.find(name_at(token));
-    if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
+    if (tag == file_tags.end() || tag->second.key != key) return std::nullopt;
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
   const auto parse_prototype = [&](u32& cursor, ast::QualType return_type, ast::NameId owner_name,
@@ -1590,9 +1605,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!enum_integer(type) && !struct_referent(base, allow_grouped_callback)) return std::nullopt;
       return alias->second.at.offset;
     };
+    const auto parameter_tag = [&](u32 token) {
+      return prototype_struct(token, kind(token - 1));
+    };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
                                             LookupPrototypeTypedef{prototype_typedef}, ResolveParameterRows{resolve_rows},
-                                            LookupPrototypeStruct{prototype_struct}, allow_grouped_callback,
+                                            LookupPrototypeStruct{parameter_tag}, allow_grouped_callback,
                                             NominalTypedefSite{nominal_typedef_site}, prototype_va_list);
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
@@ -2115,7 +2133,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         values.push_back(complete_static_array(in, target, leaf, empty));
         continue;
       }
-      if (field.bit_width || !static_scalar_field(leaf))
+      if (!static_scalar_field(leaf))
         return failure(at, unsupported_object_initializer, ast::Loc{source_item, field.name_token});
       values.push_back(static_scalar_zero(in, target, leaf));
     }
@@ -2149,7 +2167,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         values.push_back(*zero);
         continue;
       }
-      if (member.bit_width || !static_scalar_field(field))
+      if (!static_scalar_field(field))
         return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
       values.push_back(static_scalar_zero(in, target, field));
     }
@@ -2245,7 +2263,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             const auto& leaf = result.records[rows->record->index].members[cursor.field];
             const auto value = leaf_value(in.canonical(leaf.type), rows->zero[cursor.field]);
             if (!value) return std::unexpected(value.error());
-            rows->writes[first + cursor.field] = *value;
+            rows->writes[first + cursor.field] = static_member_value(in, target, leaf, *value);
             if (++cursor.field == width && start.level != Level::field) {
               cursor.field = 0;
               ++cursor.element;
@@ -2257,7 +2275,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } else {
           const auto value = leaf_value(field, values[cursor.member]);
           if (!value) return std::unexpected(value.error());
-          values[cursor.member] = *value;
+          values[cursor.member] = static_member_value(in, target, members[cursor.member], *value);
           ++cursor.member;
         }
         if (kind(next) == r_brace) break;
@@ -3084,11 +3102,11 @@ std::string describe(const TranslationUnitFailure& failure) {
       case record_nesting_too_deep: return "C structure nesting by value exceeds 64 levels";
       case unsupported_unnamed_bit_field: return "C structure with only unnamed bit-fields is not supported";
       case invalid_padding_width: return "unnamed C bit-field width exceeds its declared type width";
-      case unsupported_union_bit_field: return "C union bit-fields are not supported";
+      case unsupported_union_bit_field: return "unnamed C union bit-fields are not supported";
       case unsupported_bit_field_target: return "C bit-field layout is unavailable on this target";
       case unsupported_bit_field_type:
-        return "C bit-fields currently require a directly written signed, unsigned or plain int base";
-      case unsupported_bit_field_width: return "C bit-field width currently requires one ordinary integer literal";
+        return "C bit-fields currently require a directly written bool, signed int, unsigned int or plain int base";
+      case unsupported_bit_field_width: return "C bit-field width requires a supported integer constant expression";
       case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
       case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
       case unsupported_flexible_member: return "expected a final flexible array after a named C structure member";
@@ -3426,16 +3444,17 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_indirect_store_member:
         return "C indirect member store supports only simple assignment through a nonvolatile pointer "
                "to a nonvolatile integer";
+      case invalid_bit_field_operand: return "a C bit-field cannot be the operand of unary & or sizeof";
       case unsupported_scalar_member_type:
         return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
-               "complete nonfixed enum, integer pointer, void pointer or function pointer field without a bit width";
+               "complete nonfixed enum, integer pointer, void pointer or function pointer field";
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
         return "C member assignment requires a complete tagged struct via a pointer parameter or automatic object";
       case expected_assignment_member: return "expected a C member name after '.' or '->'";
       case unknown_assignment_member: return "no such C struct member in assignment";
-      case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
+      case unmodifiable_assignment_member: return "C assignment requires a modifiable record member";
       case unsupported_indexed_member:
         return "C indexed member access requires a fixed array of structures or supported integers, or a pointer to a supported integer";
       case unsupported_assignment_member_type:

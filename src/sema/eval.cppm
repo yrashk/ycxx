@@ -763,7 +763,7 @@ private:
     for (std::size_t i = 0; i < fields; ++i) {
       const FieldRec& field = record->fields[i];
       const bool unsupported_bitfield =
-          field.bit_width && (record->union_ || field.entity == EntityId::none || field.bit_width > 64);
+          field.bit_width && (field.entity == EntityId::none || field.bit_width > 64);
       if (unsupported_bitfield || field.no_unique_address || !constant_record_field(field.type))
         return std::nullopt;
       // Preserve the enum type in the field path. The interpreter decodes its underlying value.

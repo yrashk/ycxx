@@ -51,6 +51,16 @@ bool prepare_static_row(ast::Interners& in, const ast::Target& target, ast::Comp
   return true;
 }
 
+// N3096 §§6.3.1.3, 6.7.10. Integer fields reach this
+// step after scalar conversion. Width zero never has a member or initializer ordinal.
+ast::ConstId static_member_value(ast::Interners& in, const ast::Target& target,
+                                 const sema::FieldRec& field, ast::ConstId value) {
+  if (!field.bit_width) return value;
+  const auto type = in.canonical(field.type);
+  const bool sign = ast::is_signed(target, *ast::builtin_of(in, type));
+  return ast::int_value(in, target, type, ast::wrap(ast::int_bits(in, value), field.bit_width, sign));
+}
+
 ast::ConstId static_scalar_zero(ast::Interners& in, const ast::Target& target, ast::QualType type) {
   type = ast::without_cv(type);
   if (!ast::is_pointer(in, type)) return ast::int_value(in, target, type, 0);
@@ -972,7 +982,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // converts each value to its own field type before aggregate storage.
     return !record.flexible && std::ranges::all_of(record.members, [&](const auto& field) {
       const auto type = in.canonical(field.type);
-      if (field.bit_width || ast::cv_of(type) != ast::Cv::none) return false;
+      if (ast::cv_of(type) != ast::Cv::none) return false;
       if (nested && local_types && in.types.is<ast::TClass>(type)) {
         const auto child = local_types->nested(type);
         return child && check(*child, false);
@@ -1036,7 +1046,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto type = in.canonical(member.type);
       const bool pointer = ast::is_pointer(in, type);
       const bool callback = pointer && ast::is_function(in, ast::pointee_of(in, type));
-      if (member.bit_width || ast::cv_of(type) != ast::Cv::none)
+      if (ast::cv_of(type) != ast::Cv::none)
         return failure(unsupported_local_initializer, pos);
       // The record declaration checked the nonfixed enum's compatible
       // integer. Keep its nominal type through assignment conversion.
@@ -1085,7 +1095,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!range) return failure(unsupported_local_initializer, range.error());
         const auto value = static_initializer(type, *range);
         if (!value) return std::unexpected(value.error());
-        constants[i] = *value;
+        constants[i] = static_member_value(in, target, member, *value);
         pos = range->next;
       } else if (array || child) {
         if (kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
@@ -1198,7 +1208,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (record.members.empty()) return failure(unsupported_local_declarator, bound_at);
       for (const auto& field : record.members) {
         const auto type = in.canonical(field.type);
-        if (field.bit_width || ast::cv_of(type) != ast::Cv::none || !admitted_scalar_object(in, type))
+        if (ast::cv_of(type) != ast::Cv::none || !admitted_scalar_object(in, type))
           return failure(unsupported_local_initializer, name_token);
         zero_fields.push_back(static_scalar_zero(in, target, type));
       }
@@ -2136,7 +2146,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto test = analyze_int_expression(in, builder, target, region, begin + at + 2, begin + close,
                                                ResolveIntLocal{resolve}, &calls);
       if (!test) return std::unexpected(expression_error(test.error()));
-      Selection selection{ast::promoted(in, target, test->type), active_elements, {}};
+      Selection selection{ast::promoted(in, target, test->type, test->bit_width), active_elements, {}};
       const auto promoted = convert_int_expression(builder, *test, selection.type);
       Control context{&selection, enclosing && enclosing->in_loop};
       const auto body = parse(close + 1, nesting + 1, &context);
