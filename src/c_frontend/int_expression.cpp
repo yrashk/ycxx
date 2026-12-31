@@ -1800,7 +1800,7 @@ private:
     // Unevaluated arithmetic needs the same promoted operand type.
     // N3096 §§6.3.2.1, 6.5.8. Keep a pointer designator for
     // pointer_value and the same operand checks as a named pointer.
-    if (!scalar || ast::is_pointer(in_, type) ||
+    if (!scalar || ast::is_pointer(in_, type) || (member->enum_integer && kind() == Tk::equal) ||
         ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
     return integer_object_value(field, member->enum_integer);
   }
@@ -2729,7 +2729,10 @@ private:
         return structure_copy(*value, start, depth);
       const bool offset = op != A::assign && ast::is_pointer(in_, type);
       const bool member = ast::kind_of(value->node) == ast::Nodes::index_of<ast::Member>();
-      const bool simple = discarded_root_ == start && op == A::assign &&
+      // N3096 §6.5.16. A checked enum field can supply the value
+      // after conversion to its nominal type, including in a return.
+      const bool enum_field = member && in_.types.is<ast::TEnum>(type);
+      const bool simple = (discarded_root_ == start || enum_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool field_store = member && (simple || chained_fields != 0);
       // Both lookups checked the compatible integer type. Keep the
@@ -2895,6 +2898,17 @@ private:
       const ast::ScalarAssign store{info, {target.object.node, 0}, {converted, rhs - target.start},
                                     target.op, computation};
       value = IntExpression{builder_.add(store, pos_ - target.start), type};
+      // Preserve the enum on ScalarAssign itself. When its value
+      // escapes, expose the compatible integer just as for a field
+      // read, before the usual arithmetic conversions (N3096 §6.3.1.8).
+      if (discarded_root_ != target.start && in_.types.is<ast::TEnum>(type)) {
+        if (calls_ && calls_->lookup_enum_integer)
+          if (const auto integer = (*calls_->lookup_enum_integer)(type)) {
+            value = integer_object_value(*value, integer);
+            continue;
+          }
+        return failure_at(target.start, unsupported_assignment_member_type);
+      }
     }
     return value;
   }

@@ -10275,6 +10275,165 @@ void grouped_callback_fields() {
   });
 }
 
+// #4747. N3096 §§6.5.16, 6.5.16.1 and 6.8.6.4. Assignment
+// yields the converted value, without another read of the field.
+void returned_enum_field_assignments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  static_assert(ast::relation<ast::ScalarAssign>(0, 1) == ast::Relation::unsequenced &&
+                ast::relation<ast::ScalarAssign>(1, 0) == ast::Relation::unsequenced);
+  const auto root = std::string(field_include) +
+      "enum Result set(struct Box *p) { return (p->status = Ready); }\n"
+      "int next(struct Box *p) { return (p->status = Ready) + 1; }\n"
+      "int select_status(struct Box *p, int n) { return n ? (p->status = Ready) : 0; }\n";
+  const std::string values = "enum Result { Failed = -1, Ready = 3 };\n";
+  const std::string fields = "struct Box { enum Result status; int pad; };\n";
+  const auto first = values + fields;
+  const std::string moved = "\nenum Result { Failed = -1, Ready = 17 };\n"
+                            "struct Box { int pad; enum Result status; };\n";
+  field_edits(root, first, moved,
+      {{values + "struct Box { const enum Result status; };\n", "="},
+       {values + "struct Box { volatile enum Result status; };\n", "status"},
+       {values + "struct Box { enum Result other; };\n", "status"},
+       {"enum Result { Failed = -1, Other = 3 };\n" + fields, "Ready"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    const auto& fn = unit.functions.front();
+    const auto entity = std::ranges::find(unit.entities, fn.entity, &pl::Entity::id);
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (entity == unit.entities.end() || !in.types.is<ast::TFunction>(in.canonical(entity->type)) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto nominal = in.canonical(in.types.get<ast::TFunction>(in.canonical(entity->type)).ret);
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (!in.types.is<ast::TEnum>(nominal) || body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+    const auto result = tree.get<ast::Return>(body.front().id).value;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    // A group may enclose the conversion or its operand, but neither
+    // grouping nor promotion can change the assignment's nominal type.
+    const auto normalized = [&](ast::Child expr) -> std::optional<ast::Child> {
+      auto at = expr.at;
+      const bool outer = tree.is<ast::Paren>(expr.id);
+      const auto strip_group = [&](ast::QualType expected) {
+        if (!tree.is<ast::Paren>(expr.id)) return false;
+        const auto group = tree.get<ast::Paren>(expr.id);
+        if (in.canonical(group.info.type) != expected || group.info.category != ast::ValueCategory::prvalue)
+          return false;
+        expr = group.operand;
+        at += expr.at;
+        return true;
+      };
+      if (outer && !strip_group(integer)) return std::nullopt;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return std::nullopt;
+      const auto promotion = tree.get<ast::ImplicitConversion>(expr.id);
+      if (promotion.conversion != ast::ConversionKind::integral || promotion.info.type != integer) return std::nullopt;
+      expr = promotion.operand;
+      at += expr.at;
+      if (!outer && !strip_group(nominal)) return std::nullopt;
+      if (!tree.is<ast::ScalarAssign>(expr.id)) return std::nullopt;
+      const auto store = tree.get<ast::ScalarAssign>(expr.id);
+      if (in.canonical(store.info.type) != nominal || store.info.category != ast::ValueCategory::prvalue)
+        return std::nullopt;
+      return ast::Child{expr.id, at};
+    };
+    if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+    const auto returned = tree.get<ast::ImplicitConversion>(result.id);
+    if (returned.conversion != ast::ConversionKind::integral || in.canonical(returned.info.type) != nominal)
+      return false;
+    const auto assignment = normalized(returned.operand);
+    if (!assignment) return false;
+    const auto assign = tree.get<ast::ScalarAssign>(assignment->id);
+    if (assign.op != ast::AssignOp::assign || assign.info.category != ast::ValueCategory::prvalue ||
+        in.canonical(assign.info.type) != nominal || in.canonical(assign.computation) != nominal ||
+        !tree.is<ast::Member>(assign.lhs.id) || !tree.is<ast::ImplicitConversion>(assign.rhs.id)) return false;
+    const auto field = tree.get<ast::Member>(assign.lhs.id);
+    const auto ordinal = layout == first ? 0u : 1u;
+    if (!field.arrow || field.field != ordinal || field.info.category != ast::ValueCategory::lvalue ||
+        in.canonical(field.info.type) != nominal || !tree.is<ast::ImplicitConversion>(field.object.id)) return false;
+    const auto receiver = tree.get<ast::ImplicitConversion>(field.object.id);
+    if (receiver.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(receiver.operand.id) ||
+        tree.get<ast::LocalRef>(receiver.operand.id).local != 0) return false;
+    const auto cast = tree.get<ast::ImplicitConversion>(assign.rhs.id);
+    if (cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != nominal ||
+        !tree.is<ast::Literal>(cast.operand.id)) return false;
+    const auto value = tree.get<ast::Literal>(cast.operand.id);
+    if (value.info.type != ast::builtin(in, ast::Builtin::int_) ||
+        ast::int_bits(in, value.value) != ast::Bits128{layout == first ? 3u : 17u, 0}) return false;
+    const auto base = fn.body_offset + body.front().at + result.at + assignment->at;
+    if (s.byte_offset(tu, {fn.item, base + assign.lhs.at + 2}) != root.find("status") ||
+        s.byte_offset(tu, {fn.item, base + assign.rhs.at + cast.operand.at}) != root.find("Ready")) return false;
+    for (auto name : {"status", "Ready"}) {
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find(name))});
+      if (!site || site->path != field_header || site->offset != layout.find(name)) return false;
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::ptr_member) != 1 || count(ir::Op::load) != 1) return false;
+    const auto member = ir::NodeId(std::ranges::find(g.nodes, ir::Op::ptr_member, &ir::Node::op) - g.nodes.begin());
+    if (g.imms_of(member).back() != ir::encode({ir::Step::field, ordinal})) return false;
+    const auto address = g.results_of(member).front();
+    std::optional<ir::ValueId> written;
+    for (auto node : g.nodes_of(ir::BlockId{0})) {
+      const auto args = g.operands_of(node);
+      if (g.node(node).op != ir::Op::store || args[1] != address) continue;
+      if (written || g.value(args.back()).type != ir::Ty::of(nominal)) return false;
+      written = args.back();
+    }
+    const auto ret = g.terminator(ir::BlockId{0});
+    if (!written || g.node(ret).op != ir::Op::ret) return false;
+    auto operand = g.operands_of(ret).back();
+    if (g.value(operand).type != ir::Ty::of(nominal)) return false;
+    while (operand != *written) {
+      const auto def = g.value(operand);
+      if (def.param || g.node(ir::NodeId(def.def)).op != ir::Op::iconv) return false;
+      operand = g.operands_of(ir::NodeId(def.def)).front();
+    }
+    for (unsigned i = 1; i < 3; ++i) {
+      const auto& helper = unit.functions[i];
+      if (!tree.is<ast::Compound>(helper.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(helper.body.tree).stmts);
+      if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+      const auto expr = tree.get<ast::Return>(stmts.front().id).value;
+      if (i == 1) {
+        if (!tree.is<ast::Binary>(expr.id)) return false;
+        const auto add = tree.get<ast::Binary>(expr.id);
+        if (add.op != ast::BinaryOp::add || add.info.type != integer || !normalized(add.lhs)) return false;
+      } else {
+        if (!tree.is<ast::Conditional>(expr.id)) return false;
+        const auto choice = tree.get<ast::Conditional>(expr.id);
+        if (choice.info.type != integer || !normalized(choice.then_.)) return false;
+      }
+      const auto& lowered = s.get<pl::FunctionIr>({tu, helper.entity});
+      if (!lowered.body || !ir::verify(*lowered.body)) return false;
+      const auto& graph = *lowered.body;
+      if (std::ranges::count(graph.nodes, ir::Op::ptr_member, &ir::Node::op) != 1 ||
+          std::ranges::count(graph.nodes, ir::Op::load, &ir::Node::op) != i) return false;
+      ir::BlockId block{0};
+      if (i == 2) {
+        const auto branch = graph.terminator(block);
+        if (graph.node(branch).op != ir::Op::cond_br || graph.succs_of(branch).size() != 2) return false;
+        block = graph.succs_of(branch).front().target;
+      }
+      unsigned writes = 0;
+      for (auto node : graph.nodes_of(block)) {
+        if (graph.node(node).op != ir::Op::store) continue;
+        if (graph.value(graph.operands_of(node).back()).type == ir::Ty::of(nominal)) ++writes;
+      }
+      if (writes != 1) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto frozen = first + "enum Result set(const struct Box *p) { return (p->status = Ready); }";
+  source(s, field_file, frozen);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == frozen.rfind("="), frozen);
+}
+
 // #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
 // to the current pointer slots, direct result references and return path.
 void tagless_pointer_results() {
@@ -18833,6 +18992,7 @@ int main(int argc, char** argv) {
     grouped_pointer_member_stores();
     automatic_record_context_arguments();
     grouped_callback_fields();
+    returned_enum_field_assignments();
     tagless_pointer_results();
     record_result_locals();
     null_pointer_member_stores();
