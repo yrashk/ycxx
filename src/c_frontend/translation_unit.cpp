@@ -3250,7 +3250,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::record_store_operator)
       return "C record pointer first assignment requires '='";
     if (*problem == IntExpressionProblem::unsupported_enum_call_result)
-      return "C enum call requires an unqualified tagless enum result compatible with int";
+      return "C enum call requires an unqualified result compatible with int and a matching destination for a tagged result";
     if (*problem == IntExpressionProblem::mixed_enum_call_prototypes)
       return "C enum call requires identical adjusted prototypes";
     if (*problem == IntExpressionProblem::expected_enum_guard_equality)

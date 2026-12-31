@@ -886,7 +886,12 @@ private:
       if (result.distinct)
         return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                           std::nullopt, std::nullopt, result.distinct);
-      if (result.tagless_integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
+      // N3096 §§6.7.2.2, 6.8.6.4. An identical destination supplies
+      // the nominal type even when the enum has a tag. Retain the
+      // narrower admission for discarded calls and comparison guards.
+      const auto integer = enum_result && calls_->lookup_enum_integer && ast::cv_of(fn.ret) == ast::Cv::none
+          ? (*calls_->lookup_enum_integer)(fn.ret) : result.tagless_integer;
+      if (integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
     // this store can return a record pointer. Argument calls have
