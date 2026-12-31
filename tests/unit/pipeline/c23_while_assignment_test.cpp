@@ -1077,6 +1077,93 @@ void returning_guards_after_null_store() {
         "diagnose the second post-store condition at its missing name without publishing a partial body");
 }
 
+// #4865. N3096 §§6.5.16.1 and 6.7.2.1/20. Assignment uses the
+// enclosing record type. No bound or element access is needed for the tail.
+void flexible_record_assignment() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/packet/copy.c";
+  constexpr auto header = "/packet/packet.h";
+  const std::string text =
+      "#include \"packet.h\"\n"
+      "int transfer(struct Packet *dst, const struct Packet *src) { *dst = *src; return 0; }\n";
+  const std::string plain = "struct Packet { int id; unsigned char data[]; };\n";
+  const std::string fixed = "struct Packet { int id; unsigned char data[12]; };\n";
+  const std::string locked = "struct Packet { const int id; unsigned char data[]; };\n";
+  const std::string observed = "struct Packet { volatile int id; unsigned char data[]; };\n";
+  const auto inspect = [&](pl::Session& s, bool bounded) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& records = s.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 1 || records.size() != 1 || records.front().fields.size() != 2)
+      return false;
+    auto& in = s.interners();
+    const auto type = in.intern_type(ast::TClass{records.front().entity});
+    const auto tail = records.front().fields.back();
+    if (!in.types.is<ast::TArray>(tail)) return false;
+    const auto array = in.types.get<ast::TArray>(tail);
+    if ((array.bound != ast::ConstId::none) != bounded || (bounded && ast::int_bits(in, array.bound).lo != 12))
+      return false;
+    const auto& fn = unit.functions.front();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 2 || !tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto copy = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (copy.op != ast::AssignOp::trivial_class_copy || copy.info.category != ast::ValueCategory::prvalue ||
+        copy.info.type != type || !tree.is<ast::ImplicitConversion>(copy.rhs.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(copy.rhs.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != type ||
+        !tree.is<ast::Unary>(read.operand.id) || !tree.is<ast::Unary>(copy.lhs.id)) return false;
+    const auto src = tree.get<ast::Unary>(read.operand.id);
+    const auto dst = tree.get<ast::Unary>(copy.lhs.id);
+    if (src.op != ast::UnaryOp::deref || src.info.type != ast::with_cv(type, ast::Cv::const_) ||
+        dst.op != ast::UnaryOp::deref || dst.info.type != type) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& nodes = generated.body->nodes;
+    return std::ranges::count(nodes, ir::Op::copy, &ir::Node::op) == 1 &&
+           std::ranges::count(nodes, ir::Op::ptr_add, &ir::Node::op) == 0;
+  };
+
+  pl::Session warm;
+  source(warm, file, text);
+  const auto edit = [&](const std::string& layout) {
+    pl::Session cold;
+    source(cold, file, text);
+    for (auto* s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(pp::path_id(header), layout);
+      const auto& front = s->get<pl::TuFront>(tu);
+      const auto& native = s->get<pl::Tu>({tu});
+      if (layout == locked || layout == observed) {
+        const auto message = layout == locked ? "C structure assignment requires a modifiable destination"
+                                              : "volatile C structure assignment is not supported";
+        check(front.has_errors() && !native.object && front.messages.size() == 1 &&
+              front.messages.front().text == message && front.messages.front().offset == text.find('=') &&
+              front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+              front.messages.front().notes.front().source->file == header &&
+              front.messages.front().notes.front().source->first.column == layout.find("id") + 1,
+              "a qualified prefix member prevents the store and is identified in the header");
+      } else {
+        check(!front.has_errors() && native.object && inspect(*s, layout == fixed),
+              "a typed record assignment uses one shared copy for either array form");
+      }
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "changing only the tail bound agrees with a cold compile");
+    return object;
+  };
+  const auto before = edit(plain);
+  check(edit(fixed) != before, "a bounded array contributes its elements to the assignment");
+  edit(locked);
+  edit(observed);
+  check(edit(plain) == before, "repair restores the original flexible prefix copy");
+}
+
 void write_fixture(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -1136,6 +1223,7 @@ int main(int argc, char** argv) {
     block_enumerator_navigation();
     enum_call_returning_guards();
     returning_guards_after_null_store();
+    flexible_record_assignment();
     discarded_enum_calls();
     cpp_specialization_definition();
     resident_cases();

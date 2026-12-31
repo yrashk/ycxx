@@ -3986,9 +3986,12 @@ void flexible_record_edits(const ast::Target& target, ast::Compatibility mode) {
   reject(bytes + one, "Packet");
   reject(bytes + "struct Holder { struct Packet value; };", "struct Packet");
   reject(bytes + "struct Holder { struct Packet values[2]; };", "struct Packet");
-  // Reject forbidden arrays even in abstract operands. Whole-record copy,
-  // initialized storage and tail accesses still need separate lowering.
-  reject(bytes + "int f(struct Packet *d, struct Packet *s) { d[0] = s[0]; return 0; }", "=");
+  const auto accept = [&](const std::string& text) {
+    source(text);
+    check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object, text);
+  };
+  accept(bytes + "int f(struct Packet *d, struct Packet *s) { d[0] = s[0]; return 0; }");
+  // Reject forbidden arrays even in abstract operands.
   reject(bytes + "int f(void) { struct Packet a[2]; return 0; }", "a[");
   reject(bytes + "struct Packet global = { 1 };", "{");
   reject(bytes + "unsigned long f(void) { return sizeof(struct Packet[2]); }", "struct Packet");
