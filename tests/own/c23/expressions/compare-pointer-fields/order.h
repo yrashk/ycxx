@@ -16,3 +16,11 @@ int at_most(const struct Range *p) {
 int at_least(const struct Range *p) {
     return p->cursor >= p->end;
 }
+
+long span(const struct Range *p) {
+    return p->end - p->cursor;
+}
+
+unsigned char has_room(const struct Range *p) {
+    return p->cursor < p->end;
+}

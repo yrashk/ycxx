@@ -141,10 +141,10 @@ static bool plain_void_pointer(const ast::Interners& in, ast::QualType type) {
 // declared type. Forwarding an opaque pointer needs no pointee layout.
 bool admits_record_forwarding(const ast::Interners& in, ast::QualType result) {
   result = in.canonical(result);
-  const auto builtin = ast::builtin_of(in, result);
+  // The return conversion is independent of the record pointer
+  // parameter, including a ptrdiff_t result from two pointer members.
   return ast::cv_of(result) == ast::Cv::none &&
-         (ast::is_void(in, result) || builtin == ast::Builtin::int_ || builtin == ast::Builtin::unsigned_long ||
-          plain_void_pointer(in, result) ||
+         (ast::is_void(in, result) || admitted_integer_value(in, result) || plain_void_pointer(in, result) ||
           (ast::is_pointer(in, result) && admitted_integer_object(in, ast::pointee_of(in, result))));
 }
 

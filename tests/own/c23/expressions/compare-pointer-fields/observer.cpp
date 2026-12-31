@@ -12,6 +12,8 @@ int main() {
             if (at_most(&r) != (i <= j)) return 3;
             if (at_least(&r) != (i >= j)) return 4;
             if (r.cursor != data + i || r.end != data + j || r.guard != 29) return 5;
+            if (span(&r) != j - i) return 6;
+            if (has_room(&r) != (i < j)) return 7;
         }
     }
     return 0;
