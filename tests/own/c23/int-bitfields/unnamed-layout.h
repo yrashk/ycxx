@@ -8,6 +8,15 @@ int boundary_offset(void) { return BoundaryNext; }
 int padding_offset(void) { return PaddingNext; }
 int divided_offset(void) { return DividedNext; }
 
-unsigned long boundary_size(void) { return sizeof(struct Boundary); }
-unsigned long padding_size(void) { return sizeof(struct Padding); }
+// #4791, #307. GCC on arm64 Darwin follows AAPCS64 here.
+// Choose expectations in the provider, which can differ from the
+// compiler building the observer. Check exact sizes on both ABIs.
+#if defined(__aarch64__) && (defined(__linux__) || (!defined(__clang__) && !defined(__ycxx__)))
+#define EXPECT_SIZE(other, aapcs) aapcs
+#else
+#define EXPECT_SIZE(other, aapcs) other
+#endif
+
+int boundary_size_ok(void) { return sizeof(struct Boundary) == EXPECT_SIZE(5, 8); }
+int padding_size_ok(void) { return sizeof(struct Padding) == EXPECT_SIZE(3, 4); }
 unsigned long divided_size(void) { return sizeof(struct Divided); }

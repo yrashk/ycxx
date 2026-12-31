@@ -20,6 +20,6 @@ struct Divided {
 int boundary_offset(void);
 int padding_offset(void);
 int divided_offset(void);
-unsigned long boundary_size(void);
-unsigned long padding_size(void);
+int boundary_size_ok(void);
+int padding_size_ok(void);
 unsigned long divided_size(void);

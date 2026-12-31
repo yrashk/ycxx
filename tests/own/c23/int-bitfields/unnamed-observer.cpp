@@ -10,10 +10,10 @@ static_assert(__builtin_offsetof(Divided, next) == 5);
 
 int main() {
     if (boundary_offset() != __builtin_offsetof(Boundary, next) ||
-        boundary_size() != sizeof(Boundary))
+        !boundary_size_ok())
         return 1;
     if (padding_offset() != __builtin_offsetof(Padding, next) ||
-        padding_size() != sizeof(Padding))
+        !padding_size_ok())
         return 2;
     if (divided_offset() != __builtin_offsetof(Divided, next) ||
         divided_size() != sizeof(Divided))
