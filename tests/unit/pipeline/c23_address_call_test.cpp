@@ -4543,12 +4543,7 @@ void record_slot_copies() {
   const std::string matrix = "struct Shelf { short nums[3][2]; }; "
                              "int f(struct Shelf *q, int i, int v) { q->nums[i][0] = v; return v; }";
   source(s, file, matrix);
-  const auto& rejected = s.get<pl::TuFront>(tu);
-  check(rejected.has_errors() && !s.get<pl::Tu>({tu}).object && !rejected.messages.empty() &&
-        rejected.messages.front().offset == matrix.rfind("nums") &&
-        rejected.messages.front().text ==
-            "C indexed member access currently requires a fixed array of structures or supported integers",
-        "a matrix store remains unsupported at the selected member");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "two indices select a short element for assignment");
   for (const auto& params : {"const struct Shelf *q", "volatile struct Shelf *q"}) {
     const auto text = initial + std::format("int f({}) {{ struct Item v = {{7}}; q->slots[0] = v; return 0; }}", params);
     source(s, file, text);
@@ -5337,6 +5332,8 @@ void integer_array_member_reads() {
   check(s.get<pl::Tu>({tu}).object.has_value(), "dot reads a narrow integer array element");
   source(s, file, initial + "int read(const struct Grid *p) { return (p->keys[1][2]); }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "parenthesizing the fully indexed element preserves the read");
+  source(s, file, "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { p->keys[1][2] = 9; return 0; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "an ungrouped double subscript selects a writable int");
   // Row decay on a pointer assignment RHS does not extend grouped element access.
   // Grouping an intermediate row must not bypass the restrictions on matrix writes.
   for (const auto text : {
@@ -5344,7 +5341,6 @@ void integer_array_member_reads() {
            "struct Grid { unsigned char keys[2][3]; }; int f(volatile struct Grid *p) { return p->keys[1][2]; }",
            "struct Grid { volatile unsigned char keys[2][3]; }; int f(struct Grid *p) { return p->keys[1][2]; }",
            "struct Grid { int keys[2][3]; }; int f(volatile struct Grid *p) { return (p->keys[1])[2]; }",
-           "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { p->keys[1][2] = 9; return 0; }",
            "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { (p->keys[1])[2] = 9; return 0; }",
            "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { (p->keys[1])[2]++; return 0; }",
            "struct Grid { int keys[2][3]; }; int f(struct Grid *p) { (p->keys[1])[2] += 9; return 0; }"}) {
@@ -5356,6 +5352,168 @@ void integer_array_member_reads() {
   source(s, file, "struct Grid { int keys[2][]; }; int f(struct Grid *p) { return p->keys[1][2]; }");
   check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
         "a matrix with an incomplete row cannot supply an element");
+}
+
+// #4713. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.16.1–2.
+void integer_matrix_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  constexpr auto file = "/matrix-store/use.c";
+  constexpr auto header = "/matrix-store/grid.h";
+  const std::string include = "#include \"grid.h\"\n";
+  const auto root = include +
+      "void put(struct Grid *p, int i, int j, int v) { p->cells[i++][--j] = (unsigned char)v; }\n"
+      "void add(struct Grid *p, int i, int j, int v) { p->cells[i++][--j] += v; }\n";
+  const std::string first = "struct Grid { unsigned char cells[5][5]; };\n";
+  const std::string moved = "struct Grid { int pad; unsigned char cells[5][9]; };\n";
+  const auto frozen = include + "void f(const struct Grid *p) { p->cells[0][0] += 1; }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& layout, bool cpp) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto cols = layout == first ? 5u : 9u;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!cpp) {
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 1 || !tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+          return false;
+        const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+        if (store.op != (i ? ast::AssignOp::add : ast::AssignOp::assign) || store.info.type != byte ||
+            store.info.category != ast::ValueCategory::prvalue || store.computation != (i ? integer : byte) ||
+            !tree.is<ast::Unary>(store.lhs.id)) return false;
+        const auto cell = tree.get<ast::Unary>(store.lhs.id);
+        if (cell.op != ast::UnaryOp::deref || cell.info.type != byte ||
+            cell.info.category != ast::ValueCategory::lvalue || !tree.is<ast::Binary>(cell.operand.id)) return false;
+        const auto column = tree.get<ast::Binary>(cell.operand.id);
+        if (column.op != ast::BinaryOp::add || !tree.is<ast::Unary>(column.rhs.id) ||
+            tree.get<ast::Unary>(column.rhs.id).op != ast::UnaryOp::pre_dec ||
+            !tree.is<ast::ImplicitConversion>(column.lhs.id)) return false;
+        const auto decay = tree.get<ast::ImplicitConversion>(column.lhs.id);
+        if (decay.conversion != ast::ConversionKind::array_to_pointer || decay.info.type != ast::pointer_to(in, byte) ||
+            !tree.is<ast::Unary>(decay.operand.id)) return false;
+        const auto row = tree.get<ast::Unary>(decay.operand.id);
+        if (row.op != ast::UnaryOp::deref || !in.types.is<ast::TArray>(row.info.type) ||
+            !tree.is<ast::Binary>(row.operand.id)) return false;
+        const auto array = in.types.get<ast::TArray>(row.info.type);
+        const auto select = tree.get<ast::Binary>(row.operand.id);
+        if (array.elem != byte || ast::int_bits(in, array.bound) != ast::Bits128{cols, 0} ||
+            select.op != ast::BinaryOp::add || !tree.is<ast::Unary>(select.rhs.id) ||
+            tree.get<ast::Unary>(select.rhs.id).op != ast::UnaryOp::post_inc ||
+            !tree.is<ast::ImplicitConversion>(select.lhs.id)) return false;
+        const auto matrix = tree.get<ast::ImplicitConversion>(select.lhs.id);
+        if (matrix.conversion != ast::ConversionKind::array_to_pointer || !tree.is<ast::Member>(matrix.operand.id) ||
+            tree.get<ast::Member>(matrix.operand.id).field != (layout == first ? 0u : 1u)) return false;
+        const auto written = i ? root.rfind("p->cells") : root.find("p->cells");
+        const auto at = fn.body_offset + stmts.front().at + expr.at + discard.operand.at + store.lhs.at;
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(written + 3)});
+        if (!site || site->path != header || site->offset != layout.find("cells") ||
+            s.byte_offset(tu, {fn.item, at}) != written ||
+            s.byte_offset(tu, {fn.item, at + tree.width(store.lhs.id) - 1}) != root.find("j]", written) + 1)
+          return false;
+      }
+
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(graph.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::ptr_add) != 2 || count(ir::Op::copy) || count(ir::Op::add) != 1 + i ||
+          count(ir::Op::sub) != 1) return false;
+      const auto groups = count(ir::Op::useq__begin);
+      if ((cpp ? groups != 0 : groups == 0) || groups != count(ir::Op::useq__next) ||
+          groups != count(ir::Op::useq__end)) return false;
+      unsigned reads = 0, writes = 0;
+      std::optional<ir::ValueId> address;
+      for (auto node : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(node).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto operands = graph.operands_of(node);
+        const auto destination = graph.value(operands[1]);
+        if (destination.param || graph.node(ir::NodeId(destination.def)).op != ir::Op::ptr_add) continue;
+        if (destination.type != ir::Ty::of(ast::pointer_to(in, byte))) return false;
+        if (op == ir::Op::load) {
+          if (writes || graph.value(graph.results_of(node).back()).type != ir::Ty::of(byte)) return false;
+          address = operands[1];
+          ++reads;
+        } else {
+          if (reads != i || (address && *address != operands[1]) ||
+              graph.value(operands.back()).type != ir::Ty::of(byte)) return false;
+          ++writes;
+        }
+      }
+      if (reads != i || writes != 1) return false;
+      const auto& lowered = s.get<pl::Lower>(key);
+      if (!lowered.body) return false;
+      const auto& native = lowered.body->f;
+      bool scaled = false, narrowed = false;
+      for (ast::u32 n = 0; n < native.nodes.size(); ++n) {
+        const auto node = ir::NodeId(n);
+        if (native.node(node).op == l2::Op::store) {
+          const auto value = native.operands_of(node).back();
+          if (native.type(value) != l2::Type::i8 || native.value(value).param) continue;
+          const auto cast = ir::NodeId(native.value(value).def);
+          narrowed = native.node(cast).op == l2::Op::trunc &&
+              native.type(native.operands_of(cast).front()) == l2::Type::i32;
+        }
+        if (native.node(node).op != l2::Op::mul) continue;
+        for (auto operand : native.operands_of(node)) {
+          const auto value = native.value(operand);
+          if (value.param || native.nodes[value.def].op != l2::Op::const_) continue;
+          const auto imms = native.imms_of(ir::NodeId(value.def));
+          if (!imms.empty() && imms.front() == cols) scaled = true;
+        }
+      }
+      if (!scaled || !narrowed) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, std::string_view error = {}) {
+        pl::Session fresh;
+        for (auto* s : {&warm, &fresh}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (error.empty()) check(object(*s) && inspect(*s, layout, false), layout);
+          else check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                     front.messages.front().offset == text.find(error), text);
+        }
+        check(object(warm) == object(fresh), "matrix stores agree cold and resident across layout edits");
+      };
+      verify(root, first);
+      const auto before = object(warm);
+      verify(root, moved);
+      check(before && before != object(warm), "the byte matrix shifts and its row stride changes");
+      verify(root, "struct Grid { unsigned char other[5][5]; };\n", "cells");
+      verify(root, "struct Grid { const unsigned char cells[5][5]; };\n", "=");
+      verify(root, "struct Grid { volatile unsigned char cells[5][5]; };\n", "cells");
+      verify(frozen, first, "+=");
+      verify(root, first);
+      check(before && before == object(warm), "repair restores both matrix element stores");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), first);
+      cpp.set_source(tu, "/matrix-store/use.cpp", root, "use.o", {}, config);
+      check(object(cpp) && inspect(cpp, first, true), "C++ updates both indices once with sequenced subscripts");
+    }
+  }
 }
 
 // #4689. N3096 §§6.3.2.1, 6.5.2.1, 6.5.2.3 and 6.5.16.1.
@@ -15483,6 +15641,7 @@ int main(int argc, char** argv) {
     indexed_pointer_field_stores();
     indexed_member_addresses();
     integer_array_member_reads();
+    integer_matrix_stores();
     integer_matrix_row_assignment();
     matrix_row_size_arguments();
     matrix_row_call_arguments();

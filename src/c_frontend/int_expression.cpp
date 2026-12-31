@@ -1641,7 +1641,9 @@ private:
       // subscript below, rather than the scalar placement table.
       if (!array || member->field.bit_width || types.rec(type).bound_value == ast::ConstId::none)
         return reject(unsupported_indexed_member);
-      const auto element = types.rec(type).inner;
+      const auto element = types.innermost_array_element(type);
+      if (types.is_class(element) && types.is_array(types.rec(type).inner))
+        return reject(unsupported_indexed_member);
       if (!types.is_class(element)) {
         // N3096 §§6.5.2.1, 6.5.16. The same integer family as a
         // scalar subscript. Preserve const for the lvalue check below.
@@ -1902,6 +1904,12 @@ private:
       // N3096 §§6.5.2.1, 6.5.16.1–2. Pass the subscript lvalue to
       // ScalarAssign so a compound operation evaluates its index once.
       if (indexed_member && !record) {
+        // Each intermediate row has already decayed with its own stride.
+        // Only the final scalar designates the assignment destination.
+        if (left->array_type) {
+          if (kind() == Tk::l_square) continue;
+          return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+        }
         if (discarded_root_ == begin && (kind() == Tk::equal || kind() == Tk::plusequal)) return left;
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
