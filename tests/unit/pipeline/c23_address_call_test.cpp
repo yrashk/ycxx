@@ -11324,6 +11324,57 @@ void indexed_pointer_field_reads() {
   });
 }
 
+// #4757. N3096 §§6.5.2.1 and 6.5.16.1–2. A const pointer does
+// not prevent assignment to a mutable element of its buffer.
+void indexed_pointer_field_assignments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Buffer { unsigned char *data; int pad; };\n";
+  const std::string moved = "struct Buffer { int pad; unsigned char *const data; };\n";
+  const auto root = std::string(field_include) +
+      "void set(const struct Buffer *p, int i, int n) { p->data[i++] = n; }\n"
+      "void mask(const struct Buffer *p, int i) { p->data[i++] ^= 255; }\n";
+  field_edits(root, first, moved,
+      {{"struct Buffer { const unsigned char *data; };\n", "= n"},
+       {"struct Buffer { unsigned char *volatile data; };\n", "data"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto byte = ast::builtin(in, ast::Builtin::unsigned_char);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::ExprStmt>(body.front().id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(body.front().id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (store.op != (i ? ast::AssignOp::bit_xor : ast::AssignOp::assign) || store.info.type != byte ||
+          store.computation != (i ? integer : byte) || !tree.is<ast::Unary>(store.lhs.id)) return false;
+      const auto lhs = tree.get<ast::Unary>(store.lhs.id);
+      if (lhs.op != ast::UnaryOp::deref || lhs.info.type != byte || lhs.info.category != ast::ValueCategory::lvalue)
+        return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      BufferAccess access;
+      if (!trace_buffer_access(g, layout == first ? 0 : 1, access) || access.increments != 1 ||
+          bool(access.old_value) != (i != 0) || !access.written || g.value(*access.written).type != ir::Ty::of(byte))
+        return false;
+      const auto narrow = ir::NodeId(g.value(*access.written).def);
+      if (g.node(narrow).op != ir::Op::iconv || g.value(g.operands_of(narrow).front()).type != ir::Ty::of(integer))
+        return false;
+    }
+    return true;
+  });
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19707,6 +19758,7 @@ int main(int argc, char** argv) {
     fixed_member_element_compounds();
     assigned_local_member_stores();
     indexed_pointer_field_reads();
+    indexed_pointer_field_assignments();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

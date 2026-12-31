@@ -1731,6 +1731,10 @@ private:
     if (use == FieldUse::indirect_store) {
       if (kind() != Tk::equal || member->field.bit_width || !integer_pointer_field(type))
         return reject(unsupported_indirect_store_member);
+    } else if (use == FieldUse::indexed_member && integer_pointer_field(type)) {
+      // N3096 §§6.5.2.1, 6.5.16. Check modifiability on the pointed-to
+      // element, independently of top-level const on the pointer field.
+      if (member->field.bit_width) return reject(unsupported_indexed_member);
     } else if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
