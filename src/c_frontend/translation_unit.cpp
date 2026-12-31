@@ -3295,7 +3295,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
         return "C callback call currently requires an int, long long, void pointer or discarded void result and fixed int, "
-               "long long, unsigned long, void pointer, record pointer or supported integer structure parameters";
+               "long long, unsigned long, integer pointer, void pointer, record pointer or supported integer structure parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";

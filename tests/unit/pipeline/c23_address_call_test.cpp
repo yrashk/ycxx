@@ -15956,9 +15956,48 @@ void callback_member_stores() {
   }
 }
 
+// #4831. N3096 §§6.3.2.3, 6.5.2.2, 6.5.16.1. An indirect call
+// observes the same pointed-to qualifier constraints as a direct call.
+void callback_integer_pointers() {
+  const std::string source = "#include \"cmp.h\"\n"
+      "int compare(Compare cmp, const int *p, int x) { return cmp(p, &x); }\n";
+  const std::string valid = "typedef int (*Compare)(const int *, const int *);\n";
+  const std::string changed = "typedef int (*Compare)(int *, const int *);\n";
+  const auto header = pp::path_id("/c23-cmp/cmp.h");
+  for (const auto* target : {&ycxx::ast::x86_64_linux, &ycxx::ast::aarch64_linux, &ycxx::ast::aarch64_darwin}) {
+    for (auto mode : {ycxx::ast::Compatibility::spec, ycxx::ast::Compatibility::gcc, ycxx::ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, "/c23-cmp/test.c", source, "cmp.o", {}, config);
+      warm.db().set<pp::FileContent>(header, valid);
+      const auto original = warm.get<pl::Tu>({tu}).object;
+      for (const auto* text : {&changed, &valid}) {
+        pl::Session cold;
+        cold.set_source(tu, "/c23-cmp/test.c", source, "cmp.o", {}, config);
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(header, *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& image = s->get<pl::Tu>({tu}).object;
+          if (text == &changed) {
+            check(!image && front.has_errors() && front.messages.size() == 1 &&
+                  front.messages.front().offset == source.find("p, &x"),
+                  "the changed comparator rejects the argument that discards const");
+          } else {
+            check(original && image == original && !front.has_errors(),
+                  "restoring the comparator restores the original indirect call");
+          }
+        }
+      }
+    }
+  }
+}
+
 constexpr std::string_view unsupported_callback =
     "C callback call currently requires an int, long long, void pointer or discarded void result and fixed int, "
-    "long long, unsigned long, void pointer, record pointer or supported integer structure parameters";
+    "long long, unsigned long, integer pointer, void pointer, record pointer or supported integer structure parameters";
 
 // #4044. N3096 §§6.5.2.2 and 6.5.3.4. Adapt 13146dd62 and 57adcf6cf
 // to the current expression diagnostics and direct call sequencing.
@@ -23009,6 +23048,7 @@ int main(int argc, char** argv) {
     chained_member_stores();
     guarded_member_stores();
     callback_member_stores();
+    callback_integer_pointers();
     wide_record_callbacks();
     callback_parameter_calls();
     callback_element_addresses();

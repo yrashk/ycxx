@@ -941,7 +941,7 @@ private:
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (indirect && (!callback_result || !std::ranges::all_of(params, [&](auto p) {
           const auto parameter = in_.canonical(p);
-          return admitted_callback_integer(in_, p) || p == ulong_type || context_pointer(p) ||
+          return admitted_callback_integer(in_, p) || p == ulong_type || context_pointer(p) || integer_pointer_field(p) ||
                  record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
@@ -971,7 +971,7 @@ private:
         const auto at = pos_;
         // N3096 §§6.3.2.1, 6.5.2.2–3. Keep a whole field argument
         // as a designator until the ordinary parameter conversion below.
-        // The prototype already limits indirect data pointers to context
+        // The prototype checks indirect integer and context pointer
         // parameters. The return type does not constrain field reads.
         const bool pointer_field = admitted_call_pointer(in_, param) && whole_field_argument(false);
         const bool link = !indirect && record_pointer(in_, param) && forwards_records &&
@@ -983,13 +983,13 @@ private:
         // N3096 §§6.5.2.2, 6.5.3.4. A size or product is a full
         // assignment-expression. Use the direct call parser and its
         // argument boundaries, effect tracking and parameter conversion.
-        // N3096 §§6.3.2.3, 6.5.2.2. Callback context pointers use
+        // N3096 §§6.3.2.3, 6.5.2.2. Callback context and integer pointers use
         // the same expression and assignment conversion as direct calls.
         // N3096 §§6.5.2.2, 6.5.4. Let assignment() resolve a cast
         // or grouped expression before converting to the integer formal.
         const bool grouped_integer = kind() == Tk::l_paren && admitted_callback_integer(in_, param);
         if (indirect && !pointer_field && !record && param != ulong_type &&
-            !context_pointer(param) && !grouped_integer) {
+            !context_pointer(param) && !integer_pointer_field(param) && !grouped_integer) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
