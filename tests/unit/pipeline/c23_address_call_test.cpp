@@ -11890,6 +11890,85 @@ void void_pointer_member_assignments() {
   reject("p->data += 1;", "+=");
 }
 
+// #4765. N3096 §§6.3.2.1, 6.5.1, 6.5.2.3 and 6.5.3.2.
+// The address preserves const through both projections. Only the
+// scalar result loses that qualification in the final read.
+void grouped_embedded_record_reads() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string inner = "struct Inner { int key; int pad; };\n";
+  const std::string outer = "struct Outer { int tag; struct Inner inner; };\n";
+  const auto first = inner + outer;
+  const std::string moved = "struct Inner { unsigned long pad; int key; };\n"
+                            "struct Outer { struct Inner inner; int tag; };\n";
+  const auto root = std::string(field_include) + "int view(const struct Outer *p) { return (&p->inner)->key; }\n";
+  field_edits(root, first, moved,
+      {{inner + "struct Outer { struct Inner other; };\n", "inner"},
+       {"struct Inner { int other; };\n" + outer, "key"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto ordinal = layout == first ? 1u : 0u;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+    const auto value = tree.get<ast::Return>(body.front().id).value;
+    if (!tree.is<ast::ImplicitConversion>(value.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(value.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != ast::builtin(in, ast::Builtin::int_) ||
+        !tree.is<ast::Member>(read.operand.id)) return false;
+    const auto key = tree.get<ast::Member>(read.operand.id);
+    if (!key.arrow || key.field != 1 - ordinal || key.info.category != ast::ValueCategory::lvalue ||
+        key.info.type != ast::builtin(in, ast::Builtin::int_, ast::Cv::const_) || !tree.is<ast::Paren>(key.object.id))
+      return false;
+    const auto group = tree.get<ast::Paren>(key.object.id);
+    if (!tree.is<ast::Unary>(group.operand.id)) return false;
+    const auto addr = tree.get<ast::Unary>(group.operand.id);
+    if (addr.op != ast::UnaryOp::address_of || !tree.is<ast::Member>(addr.operand.id)) return false;
+    const auto member = tree.get<ast::Member>(addr.operand.id);
+    if (!member.arrow || member.field != ordinal || member.info.category != ast::ValueCategory::lvalue ||
+        member.info.type != in.qualified(member.info.type, ast::Cv::const_) ||
+        addr.info.type != ast::pointer_to(in, member.info.type) || group.info.type != addr.info.type) return false;
+    const auto start = fn.body_offset + body.front().at + value.at + read.operand.at;
+    for (auto name : {"inner", "key"}) {
+      const auto pos = root.find(name);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      if (!site || site->path != field_header || site->offset != layout.find(name) ||
+          s.byte_offset(tu, {fn.item, start + (pos == root.find("inner") ? 4u : 7u)}) != pos) return false;
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    if (std::ranges::count(g.nodes, ir::Op::load, &ir::Node::op) != 2 ||
+        std::ranges::count(g.nodes, ir::Op::copy, &ir::Node::op)) return false;
+    const auto ret = g.terminator(ir::BlockId{0});
+    const auto load = ir::NodeId(g.value(g.operands_of(ret).back()).def);
+    if (g.node(load).op != ir::Op::load) return false;
+    auto address = g.operands_of(load)[1];
+    for (auto index : {1 - ordinal, ordinal}) {
+      const auto projection = ir::NodeId(g.value(address).def);
+      if (g.node(projection).op != ir::Op::ptr_member ||
+          g.imms_of(projection).back() != ir::encode({ir::Step::field, index})) return false;
+      address = g.operands_of(projection).front();
+    }
+    return g.node(ir::NodeId(g.value(address).def)).op == ir::Op::load;
+  });
+  pl::Session s;
+  const auto start = first + "typedef struct Outer Outer; struct Hidden; struct User { struct Hidden *opaque; };\n"
+      "#define KEY(a) (a)->key\nint read_key(struct User *s, int n) { Outer *p; ";
+  const auto macro = start + "p = (Outer *)s->opaque; if (KEY(&p->inner)) n = 5; return n; }";
+  source(s, field_file, macro);
+  check(s.get<pl::Tu>({tu}).object.has_value(), macro);
+  const auto bypass = start + "if (n) { p = (Outer *)s->opaque; } if ((&p->inner)->key) n = 5; return n; }";
+  source(s, field_file, bypass);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == bypass.find("p->inner"), bypass);
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -20281,6 +20360,7 @@ int main(int argc, char** argv) {
     named_enum_results();
     assigned_pointer_field_conditions();
     void_pointer_member_assignments();
+    grouped_embedded_record_reads();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

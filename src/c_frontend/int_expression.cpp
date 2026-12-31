@@ -1959,8 +1959,7 @@ private:
                          : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
           return field_path(depth, use);
         }
-      } else if (discarded_root_ == begin && kind() == Tk::l_paren &&
-                 (next == Tk::identifier || next == Tk::amp)) {
+      } else if (kind() == Tk::l_paren && (next == Tk::identifier || next == Tk::amp)) {
         // N3096 §§6.5.1, 6.5.2.3, 6.5.3.2. The group contains
         // either a pointer read or an address. Let the ordinary
         // primary expression preserve that distinction and the sites.
@@ -1971,10 +1970,14 @@ private:
             (tokens[name + 1].kind == Tk::arrow || tokens[name + 1].kind == Tk::period) &&
             tokens[name + 2].kind == Tk::identifier;
         const auto close = name + (embedded ? 3 : 1);
-        if (tokens.size() >= close + 4 && tokens[name].kind == Tk::identifier &&
-            tokens[close].kind == Tk::r_paren && tokens[close + 1].kind == Tk::arrow &&
-            sema::assignment_operator(tokens[close + 3].kind))
-          return field_path(depth, FieldUse::store, 1);
+        if (tokens.size() >= close + 3 && tokens[name].kind == Tk::identifier &&
+            tokens[close].kind == Tk::r_paren && tokens[close + 1].kind == Tk::arrow) {
+          if (discarded_root_ == begin && tokens.size() >= close + 4 &&
+              sema::assignment_operator(tokens[close + 3].kind))
+            return field_path(depth, FieldUse::store, 1);
+          if (embedded && !updating(begin + close + 1))
+            return field_path(depth, FieldUse::scalar, 1);
+        }
       } else if (tokens.size() >= 5 && kind() == Tk::l_paren && next == Tk::star &&
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
                  tokens[4].kind == Tk::period) {
