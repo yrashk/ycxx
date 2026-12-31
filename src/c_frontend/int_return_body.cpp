@@ -1512,7 +1512,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const bool grouped = kind(target_at) == l_paren || kind(target_at) == star || kind(target_at) == kw__Generic;
     if (prefix && !grouped && kind(target_at) != identifier && !(indexed && kind(target_at) == int_lit))
       return failure(expected_for_step_target, target_at);
-    auto calls = call_context();
+    // N3096 §§6.2.1, 6.5.1, 6.8.3. Discarding the value does
+    // not change lookup in a statement or a for clause.
+    auto calls = call_context(true);
     // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
     // the nominal enum result. Only ordinary statements supply store,
     // never a for clause. The call checks its closing boundary.

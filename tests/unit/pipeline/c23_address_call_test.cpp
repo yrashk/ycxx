@@ -7427,7 +7427,7 @@ void field_edits(const std::string& root, const std::string& first, const std::s
       verify(first);
       const auto before = object(warm);
       verify(moved);
-      check(before && object(warm) && before != object(warm), "field offsets affect native code");
+      check(before && object(warm) && before != object(warm), "the edited header changes native code");
       for (const auto& [layout, error] : rejected) verify(layout, error);
       verify(first);
       check(before && before == object(warm), "repair restores the original field accesses");
@@ -7894,6 +7894,84 @@ void record_cast_call_results() {
   const auto& front = s.get<pl::TuFront>(tu);
   check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
         front.messages.front().offset == hidden.find(")p->ctx"), hidden);
+}
+
+// #4728. N3096 §§6.2.1, 6.5.1, 6.7.2.2 and 6.8.3. Keep the
+// portable discarded expression independent of the hosted assert macro.
+void discarded_enumerator_expressions() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "void test(int n) { (void)(n < Bound); { int Bound = 2; (void)(n < Bound); } "
+      "for (; n < 10; n += Bound) { (void)(n + Bound); } }\n";
+  const std::string first = "enum Limits { Bound = 3 };\n";
+  const std::string moved = "\nenum Limits { Other = 1, Bound = 7 };\n";
+  field_edits(root, first, moved, {{"enum Limits { Other = 7 };\n", "Bound"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() < 3 || !tree.is<ast::Compound>(stmts[1].id) || !tree.is<ast::For>(stmts[2].id)) return false;
+    const auto inner = tree.children(tree.get<ast::Compound>(stmts[1].id).stmts);
+    if (inner.size() != 2) return false;
+    const auto limit = layout == first ? 3u : 7u;
+    for (const bool shadow : {false, true}) {
+      const auto stmt = shadow ? inner.back() : stmts.front();
+      if (!tree.is<ast::ExprStmt>(stmt.id)) return false;
+      auto id = tree.get<ast::ExprStmt>(stmt.id).expr.id;
+      if (!tree.is<ast::ImplicitConversion>(id) ||
+          tree.get<ast::ImplicitConversion>(id).conversion != ast::ConversionKind::to_void) return false;
+      while (tree.is<ast::ImplicitConversion>(id)) id = tree.get<ast::ImplicitConversion>(id).operand.id;
+      if (!tree.is<ast::Paren>(id)) return false;
+      id = tree.get<ast::Paren>(id).operand.id;
+      if (tree.is<ast::ImplicitConversion>(id)) id = tree.get<ast::ImplicitConversion>(id).operand.id;
+      if (!tree.is<ast::Binary>(id) || tree.get<ast::Binary>(id).op != ast::BinaryOp::lt) return false;
+      const auto rhs = tree.get<ast::Binary>(id).rhs.id;
+      if (shadow) {
+        if (!tree.is<ast::ImplicitConversion>(rhs)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(rhs);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+            tree.get<ast::LocalRef>(read.operand.id).local != 1) return false;
+      } else {
+        if (!tree.is<ast::Literal>(rhs)) return false;
+        const auto lit = tree.get<ast::Literal>(rhs);
+        if (lit.info.type != ast::builtin(in, ast::Builtin::int_) ||
+            ast::int_bits(in, lit.value) != ast::Bits128{limit, 0}) return false;
+      }
+    }
+    const auto site = [&](std::size_t pos) {
+      return s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+    };
+    const auto hidden = site(root.find("Bound)", root.find("int Bound")));
+    if (hidden && hidden->path == field_header) return false;
+    for (auto pos : {root.find("Bound"), root.find("Bound", root.find("for (")), root.rfind("Bound")}) {
+      const auto found = site(pos);
+      if (!found || found->path != field_header || found->offset != layout.find("Bound")) return false;
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    for (ast::u32 n = 0; n < g.nodes.size(); ++n) {
+      if (g.nodes[n].op != ir::Op::add) continue;
+      const auto value = g.value(g.operands_of(ir::NodeId(n)).back());
+      if (value.param || g.node(ir::NodeId(value.def)).op != ir::Op::const_) continue;
+      if (g.imms_of(ir::NodeId(value.def)).front() == limit) return true;
+    }
+    return false;
+  });
+  pl::Session s;
+  for (const auto& text : {std::string("void f(int n) { (void)(n < Later); } enum { Later = 3 };"),
+                           first + "void f(int n) { (void)(1 ? Bound : Later); }",
+                           first + "void f(int n) { for (; n < 1; (void)(n < Later)) ++n; }"}) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find("Later"), text);
+  }
 }
 
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
@@ -17004,6 +17082,7 @@ int main(int argc, char** argv) {
     integer_pointer_field_order();
     postincrement_pointer_member_store();
     record_cast_call_results();
+    discarded_enumerator_expressions();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();

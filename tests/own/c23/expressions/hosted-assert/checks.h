@@ -1,8 +1,9 @@
 #undef NDEBUG
 #include <assert.h>
-
+enum { CheckBound = 3 };
 static void verify(int i) {
     assert(!i);
+    assert(i < CheckBound);
 }
 
 static int enabled(void) {
