@@ -10876,6 +10876,94 @@ void embedded_record_arguments() {
         front.messages.front().offset == lost.find("&p"), lost);
 }
 
+// #4751. N3096 §§6.5.2.3, 6.5.3.2 and 6.5.16.1.
+void grouped_embedded_record_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string inner = "struct Inner { int key; int pad; };\n";
+  const std::string outer = "struct Outer { int tag; struct Inner inner; };\n";
+  const auto first = inner + outer;
+  const std::string moved = "\nstruct Inner { unsigned long pad; int key; };\nstruct Outer { struct Inner inner; int tag; };\n";
+  const auto root = std::string(field_include) + "int set(struct Outer *p, int n) { (&p->inner)->key = n; return n; }\n";
+  field_edits(root, first, moved,
+      {{inner + "struct Outer { struct Inner other; };\n", "inner"},
+       {"struct Inner { int other; };\n" + outer, "key"},
+       {"struct Inner { const int key; };\n" + outer, "key"},
+       {inner + "struct Outer { const struct Inner inner; };\n", "key"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto ordinal = layout == first ? 1u : 0u;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 2 || !tree.is<ast::ExprStmt>(body[0].id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(body[0].id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (store.op != ast::AssignOp::assign || store.info.type != integer || !tree.is<ast::Member>(store.lhs.id))
+      return false;
+    const auto key = tree.get<ast::Member>(store.lhs.id);
+    if (!key.arrow || key.field != 1 - ordinal || key.info.type != integer ||
+        key.info.category != ast::ValueCategory::lvalue || !tree.is<ast::Paren>(key.object.id)) return false;
+    const auto group = tree.get<ast::Paren>(key.object.id);
+    if (group.operand.at != 1 || !tree.is<ast::Unary>(group.operand.id)) return false;
+    const auto addr = tree.get<ast::Unary>(group.operand.id);
+    if (addr.op != ast::UnaryOp::address_of || !tree.is<ast::Member>(addr.operand.id)) return false;
+    const auto member = tree.get<ast::Member>(addr.operand.id);
+    if (!member.arrow || member.field != ordinal || member.info.category != ast::ValueCategory::lvalue ||
+        !in.types.is<ast::TClass>(member.info.type) || addr.info.type != ast::pointer_to(in, member.info.type) ||
+        group.info.type != addr.info.type || !tree.is<ast::ImplicitConversion>(member.object.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(member.object.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+        tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+    const auto start = fn.body_offset + body[0].at + expr.at + discard.operand.at + store.lhs.at;
+    const auto resolves = [&](std::string_view name, ast::u32 delta) {
+      const auto use = root.find(name);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      return site && site->path == field_header && site->offset == layout.find(name) &&
+             s.byte_offset(tu, {fn.item, start + delta}) == use;
+    };
+    if (!resolves("inner", key.object.at + group.operand.at + addr.operand.at + 2) ||
+        !resolves("key", key.object.at + tree.width(key.object.id) + 1)) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    std::optional<ir::ValueId> subobject, target;
+    unsigned writes = 0;
+    for (auto node : g.nodes_of(ir::BlockId{0})) {
+      const auto op = g.node(node).op;
+      const auto args = g.operands_of(node);
+      if (op == ir::Op::ptr_member) {
+        const auto index = subobject ? 1 - ordinal : ordinal;
+        if (target || g.imms_of(node).back() != ir::encode({ir::Step::field, index})) return false;
+        if (subobject) {
+          if (args.front() != *subobject) return false;
+          target = g.results_of(node).front();
+        } else subobject = g.results_of(node).front();
+      }
+      if (op == ir::Op::copy || (op == ir::Op::load && (args[1] == subobject || args[1] == target))) return false;
+      if (op == ir::Op::store && args[1] == target) {
+        if (g.value(args.back()).type != ir::Ty::of(integer)) return false;
+        ++writes;
+      }
+    }
+    return writes == 1;
+  });
+  pl::Session s;
+  const auto frozen = first + "void f(const struct Outer *p) { (&p->inner)->key = 0; }";
+  source(s, field_file, frozen);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == frozen.rfind("key"), frozen);
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19254,6 +19342,7 @@ int main(int argc, char** argv) {
     assigned_integer_callback_arguments();
     tagless_pointer_results();
     embedded_record_arguments();
+    grouped_embedded_record_stores();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

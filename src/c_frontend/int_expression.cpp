@@ -1846,7 +1846,8 @@ private:
     const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar || use == FieldUse::comparison;
     auto value = primary(depth, read ? PrimaryUse::field_receiver : PrimaryUse::ordinary);
     record_operand_site_ = saved;
-    if (!value && use == FieldUse::link_value) return value;
+    if (!value && (use == FieldUse::link_value ||
+                   (receiver_offset == 1 && region_.tokens[begin + 1].kind == Tk::amp))) return value;
     if (!value) return failure_at(begin, member_base_problem(use));
     return field_suffix(value, begin, depth, use);
   }
@@ -1937,9 +1938,15 @@ private:
         // either a pointer read or an address. Let the ordinary
         // primary expression preserve that distinction and the sites.
         const u32 name = next == Tk::amp ? 2 : 1;
-        if (tokens.size() >= name + 5 && tokens[name].kind == Tk::identifier &&
-            tokens[name + 1].kind == Tk::r_paren && tokens[name + 2].kind == Tk::arrow &&
-            sema::assignment_operator(tokens[name + 4].kind))
+        // The grouped address can designate a member of the named
+        // object. Keep the receiver and field offsets in the normal path.
+        const bool embedded = next == Tk::amp && tokens.size() >= name + 3 &&
+            (tokens[name + 1].kind == Tk::arrow || tokens[name + 1].kind == Tk::period) &&
+            tokens[name + 2].kind == Tk::identifier;
+        const auto close = name + (embedded ? 3 : 1);
+        if (tokens.size() >= close + 4 && tokens[name].kind == Tk::identifier &&
+            tokens[close].kind == Tk::r_paren && tokens[close + 1].kind == Tk::arrow &&
+            sema::assignment_operator(tokens[close + 3].kind))
           return field_path(depth, FieldUse::store, 1);
       } else if (tokens.size() >= 5 && kind() == Tk::l_paren && next == Tk::star &&
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
