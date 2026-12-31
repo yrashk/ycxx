@@ -1563,6 +1563,47 @@ void prototype_trace_limits() {
   }
 }
 
+// #4538. N3096 §§6.2.7, 6.5.1.1, 6.5.4 and 6.7.2.2.
+// A signedness-only edit changes the selected arm without moving the tag.
+void enum_cast_selection(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/casts/use.c";
+  constexpr auto header = "/casts/mode.h";
+  const std::string source =
+      "#include \"mode.h\"\n"
+      "int choose(void) { return _Generic((const enum Mode)0, int: 17, unsigned int: 23); }\n";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  warm.set_source(c, file, source, "use.o", {}, config);
+  const auto edit = [&](const std::string& text, bool valid) {
+    pl::Session cold;
+    cold.set_source(c, file, source, "use.o", {}, config);
+    for (auto* s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = s->get<pl::TuFront>(c);
+      if (valid) {
+        const auto where = definition(*s, c, file, source.find("Mode"));
+        check(!front.has_errors() && s->get<pl::Tu>({c}).object && where &&
+              where->offset == text.find("Mode"), "the controlling cast retains the visible tag reference");
+      } else {
+        check(front.has_errors() && !s->get<pl::Tu>({c}).object && !front.messages.empty() &&
+              front.messages.front().offset == source.find("Mode"), "a removed enum invalidates the cast");
+      }
+    }
+    const auto obj = warm.get<pl::Tu>({c}).object;
+    check(obj == cold.get<pl::Tu>({c}).object, "cold and resident generic selections agree");
+    return obj;
+  };
+  const std::string initial = "enum Mode { low =  1, high = 7 };\n";
+  const auto before = edit(initial, true);
+  const auto after = edit("enum Mode { low = -1, high = 7 };\n", true);
+  check(before && after && before != after, "changing the compatible integer changes emitted code");
+  edit("enum Other { low = 1, high = 7 };\n", false);
+  check(before == edit(initial, true), "restoring the tag recovers the original selection");
+}
+
 // #4849, N3096 §§5.1.2.3, 6.3.2.1, 6.5.2.4 and 6.7.3.
 // Observe the accesses before optimization and after shared native lowering.
 // The single slot has no parameters or temporary locals to confuse the count.
@@ -1647,6 +1688,7 @@ int main() {
     gnu_noreturn_prototype_trace(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       volatile_local_accesses(*target, mode);
+      enum_cast_selection(*target, mode);
       enum_typedef_record_members(*target, mode);
       tagless_pointer_result_identity_and_navigation(*target, mode);
     }

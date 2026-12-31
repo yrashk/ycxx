@@ -2713,27 +2713,33 @@ private:
         BuiltinSpecifiers specs;
         u32 next = pos_ + 1;
         using enum IntExpressionProblem;
-        if (region_.tokens[next].kind == Tk::kw_enum) {
-          // N3096 §§6.5.4, 6.7.2.2/15. A prior fixed declaration
-          // supplies a complete representation even before the list.
-          if (enum_parameter || !calls_ || !calls_->enum_tag || next + 2 >= end_ ||
-              region_.tokens[next + 1].kind != Tk::identifier ||
-              region_.tokens[next + 2].kind != Tk::r_paren)
-            return failure_at(next, unsupported_body_int_cast_type);
-          const auto tag = (*calls_->enum_tag)(next + 1);
-          if (!tag || !tag->fixed) return failure_at(next + 1, unsupported_body_int_cast_type);
-          casts.push_back({pos_, next + 3, tag->underlying, tag->type});
-          pos_ = next + 3;
-          if (count == max_depth) return failure_at(begin, nested_too_deeply);
-          continue;
-        }
         type_specifiers(specs, next);
-        if (next == pos_ + 1) {
+        const bool tagged = next < end_ && region_.tokens[next].kind == Tk::kw_enum;
+        if (!tagged && next == pos_ + 1) {
           if (enum_parameter && pos_ == begin) return failure_at(next, unsupported_body_int_cast_type);
           break;
         }
         const auto type = specs.resolve(in_);
         if (!type) return failure_at(type.error().token, unsupported_body_int_cast_type);
+        if (tagged) {
+          // N3096 §§6.5.4, 6.7.2.2. The first fixed declaration or
+          // completed ordinary list supplies the compatible integer.
+          // A cast yields an unqualified value with the same tag.
+          if (*type || enum_parameter || !calls_ || !calls_->enum_tag || end_ - next < 3 ||
+              region_.tokens[next + 1].kind != Tk::identifier)
+            return failure_at(next, unsupported_body_int_cast_type);
+          const auto tag = (*calls_->enum_tag)(next + 1);
+          if (!tag) return failure_at(next + 1, unsupported_body_int_cast_type);
+          next += 2;
+          while (next < end_ && (region_.tokens[next].kind == Tk::kw_const ||
+                                 region_.tokens[next].kind == Tk::kw_volatile)) ++next;
+          if (next == end_ || region_.tokens[next].kind != Tk::r_paren)
+            return failure_at(next, unsupported_body_int_cast_type);
+          casts.push_back({pos_, next + 1, tag->underlying, tag->type});
+          pos_ = next + 1;
+          if (count == max_depth) return failure_at(begin, nested_too_deeply);
+          continue;
+        }
         if (!*type) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
         auto destination = in_.canonical(**type);
         if (!pointer_declarator(in_, destination, std::span(region_.tokens).first(end_), next))

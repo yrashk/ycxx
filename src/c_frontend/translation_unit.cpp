@@ -824,7 +824,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (tag == file_tags.end() || tag->second.key != kw_enum) return std::nullopt;
     const auto& entry = result.enums[*tag->second.enum_index];
     result.enum_tag_uses.emplace_back(token, tag->second.first);
-    return EnumTag{entry.type, *entry.record.underlying, entry.record.fixed};
+    return EnumTag{entry.type, *entry.record.underlying};
   };
   file_scope.enum_tag = visible_enum;
   const auto enum_call = [&](ast::NameId name, ast::QualType type) {

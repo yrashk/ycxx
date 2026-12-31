@@ -276,7 +276,6 @@ using LookupIntEnumerator = std::function_ref<std::optional<IntEnumerator>(ast::
 struct EnumTag {
   ast::QualType type;
   ast::QualType underlying;
-  bool fixed;
 };
 using LookupEnumTag = std::function_ref<std::optional<EnumTag>(ast::u32)>;
 
