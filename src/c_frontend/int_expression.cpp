@@ -201,7 +201,7 @@ bool admitted_array_element(const ast::Interners& in, ast::QualType type) {
 // N3096 §§6.3.2.1, 6.5.16. Check the object designated by the
 // expression, independently of how the lvalue was formed.
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object) {
-  return !object.bit_width && object.category == ast::ValueCategory::lvalue &&
+  return object.category == ast::ValueCategory::lvalue &&
          (admitted_integer_value(in, object.type) ||
           (ast::cv_of(object.type) == ast::Cv::none && admitted_call_pointer(in, object.type)));
 }
@@ -1900,7 +1900,13 @@ private:
     const auto op = prefix ? (increment ? U::pre_inc : U::pre_dec) : (increment ? U::post_inc : U::post_dec);
     const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
     const ast::Unary node{info, op, {object.node, u32(prefix)}};
-    return IntExpression{builder_.add(node, pos_ - begin), type};
+    IntExpression result{builder_.add(node, pos_ - begin), type};
+    // N3096 §§6.5.2.4, 6.5.3.1. Prefix is equivalent to compound
+    // assignment. Clang drops the restricted range of the old value
+    // only after computing a postfix update (#4818).
+    if (prefix || !calls_ || calls_->compatibility != ast::Compatibility::clang)
+      result.bit_width = object.bit_width;
+    return result;
   }
 
   bool callback_pointer(ast::QualType type) const {
@@ -2034,7 +2040,7 @@ private:
     } else if (use == FieldUse::update) {
       // N3096 §6.5.2.4. Keep the pointer lvalue for update().
       // Postfix yields the old pointer to any enclosing dereference.
-      if (member->field.bit_width || (!admitted_integer_value(in_, type) && !integer_pointer_field(type)))
+      if (!admitted_integer_value(in_, type) && !integer_pointer_field(type))
         return reject(invalid_update_target);
     } else if (payload) {
       if (member->field.bit_width || sema::Types::is_volatile(type)) {
@@ -2080,7 +2086,7 @@ private:
         return reject(unsupported_assignment_member_type);
       // N3096 §6.5.16.1. Keep the qualified pointee for the same
       // assignment conversion as a pointer slot of the declared type.
-      if ((member->field.bit_width && kind() != Tk::equal) || sema::Types::is_volatile(type) ||
+      if (sema::Types::is_volatile(type) ||
           (!integer_store && !displacement && !integer_pointer_field(type) && !context_pointer(type) &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
@@ -3234,7 +3240,6 @@ private:
       const bool simple = (discarded_root_ == start || enum_field || bit_field || buffer_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool field_store = member && (simple || chained_fields);
-      const bool bit_store = bit_field && simple;
       // Both lookups checked the compatible integer type. Keep the
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
@@ -3249,7 +3254,7 @@ private:
            (member && ast::cv_of(type) == ast::Cv::none &&
             (integer_field_store(type) || pointer_field_step(type, start, kind()))));
       if ((value->member_declaration && !field_store && !field_compound) ||
-          (!callback_store && !link_store && !enum_store && !bit_store && !modifiable_scalar(in_, *value)) ||
+          (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
       if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);

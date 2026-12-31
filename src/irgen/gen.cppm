@@ -5723,6 +5723,22 @@ class Gen {
     return same_type(p, t) ? r : pure(ir::Op::iconv, t, {r});
   }
 
+  // N3096 §§6.3.1.3, 6.5.3.1, 6.5.16. The C result is the value after
+  // storage conversion. Keep the low bits, then extend at the
+  // declared signedness. This neither rereads nor reevaluates lhs.
+  ValueId stored_value(Place destination, At lhs, ValueId value) {
+    if (destination.bit_field) {
+      const auto width = info(lhs).bit_width;
+      const auto bits = facts_.integer(destination.type).width;
+      if (width && width < bits) {
+        const auto amount = int_constant(destination.type, bits - width);
+        value = pure(ir::Op::shl, destination.type, {value, amount});
+        value = pure(is_signed(destination.type) ? ir::Op::ashr : ir::Op::lshr, destination.type, {value, amount});
+      }
+    }
+    return value;
+  }
+
   // C++ prefix designates the object. C prefix yields its new value and
   // postfix yields the old value (N3096 §§6.5.3.1, 6.5.2.4). Evaluate once.
   struct Update {
@@ -5762,7 +5778,10 @@ class Gen {
       case ast::UnaryOp::compl_: return pure(ir::Op::xor_, t, {rvalue(o), int_constant(t, -1)});
       case ast::UnaryOp::address_of: return address(o);
       case ast::UnaryOp::pre_inc:
-      case ast::UnaryOp::pre_dec: return unary_update(o, u.op).next;
+      case ast::UnaryOp::pre_dec: {
+        const auto updated = unary_update(o, u.op);
+        return stored_value(updated.place, o, updated.next);
+      }
       case ast::UnaryOp::post_inc:
       case ast::UnaryOp::post_dec: return unary_update(o, u.op).old;
       default: unsupported(a, "as a prvalue");
@@ -7593,18 +7612,7 @@ class Gen {
       const auto flags = s.op == ast::AssignOp::shl ? c_left_shift_flags(s.computation) : 0;
       value = compound_value(a, s.op, destination.type, s.computation, old, value, info(rhs).type, flags);
     }
-    // N3096 §§6.3.1.3, 6.5.16. The C result is the value after
-    // storage conversion. Keep the low bits, then extend at the
-    // declared signedness. This neither rereads nor reevaluates lhs.
-    if (destination.bit_field) {
-      const auto width = info(child(a, s.lhs)).bit_width;
-      const auto bits = facts_.integer(destination.type).width;
-      if (width && width < bits) {
-        const auto amount = int_constant(destination.type, bits - width);
-        value = pure(ir::Op::shl, destination.type, {value, amount});
-        value = pure(is_signed(destination.type) ? ir::Op::ashr : ir::Op::lshr, destination.type, {value, amount});
-      }
-    }
+    value = stored_value(destination, child(a, s.lhs), value);
     store(destination, value);
     return value;
   }

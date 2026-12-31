@@ -7241,7 +7241,11 @@ void integer_member_updates() {
   const auto& bad = s.get<pl::TuFront>(tu);
   check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset == frozen.rfind("runs") &&
         !s.get<pl::Tu>({tu}).object, "the receiver's const qualification forbids an update at the field name");
-  for (auto field : {"const unsigned int runs", "volatile unsigned short runs", "unsigned int runs : 3"}) {
+  // #4818. A narrow field can now supply the old value of a postfix update.
+  source(s, file, "struct Meter { unsigned int runs : 3; }; int f(struct Meter *m) { return m->runs--; }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "postfix decrement through a pointer preserves the field width");
+  for (auto field : {"const unsigned int runs", "volatile unsigned short runs"}) {
     const auto text = std::format("struct Meter {{ {}; }}; int f(struct Meter *m) {{ return m->runs--; }}", field);
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
@@ -7423,7 +7427,8 @@ void indexed_integer_member_updates() {
       verify(local(""), first);
       verify(local("const "), first, true);
       verify(include + "int bump(int i) { struct Cell a[2] = {}; a[i].bucket--; return ++a[i].bucket; }", first);
-      for (auto field : {"int missing", "const int bucket", "volatile int bucket", "unsigned int bucket : 3"})
+      verify(local(""), "struct Cell { unsigned int bucket : 3; };\n");
+      for (auto field : {"int missing", "const int bucket", "volatile int bucket"})
         verify(local(""), std::format("struct Cell {{ {}; }};\n", field), true);
       verify(root, first);
       check(before && before == object(warm), "repair restores all four indexed prefix and postfix results");
@@ -7760,6 +7765,40 @@ void integer_bit_field_stores() {
   });
 }
 
+// #4818. N3096 §§6.5.2.4, 6.5.3.1 and 6.5.16.2. A single
+// evaluation supplies both the read and the write under layout edits.
+void integer_bit_field_updates() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int add(struct Slot *p) { return p->bits += 1; }\n"
+      "int pre(struct Slot *p) { return ++p->bits; }\n"
+      "int post(struct Slot *p) { return p->bits--; }\n";
+  field_edits(root, "struct Slot { unsigned bits : 3; };\n",
+      "struct Slot { signed int bits : 5; };\n",
+      {{"struct Slot { const unsigned bits : 3; };\n", "bits"}},
+      [&](pl::Session& s, const std::string&) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    for (const auto& fn : unit.functions) {
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto slots = s.interners().seqs.elements(fn.body.locals);
+      if (slots.size() != 1) return false;
+      unsigned receivers = 0, reads = 0, writes = 0;
+      for (const auto n : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(n).op;
+        if (op == ir::Op::load && g.value(g.results_of(n).back()).type == ir::Ty::of(slots[0].type)) ++receivers;
+        if (op == ir::Op::bit_field_load) ++reads;
+        if (op == ir::Op::bit_field_store) ++writes;
+      }
+      if (receivers != 1 || reads != 1 || writes != 1) return false;
+    }
+    return true;
+  });
+}
+
 // #4722. N3096 §§6.3.1.1, 6.3.1.8, 6.5.7 and 6.5.16.2.
 void unsigned_member_compounds() {
   namespace ast = ycxx::ast;
@@ -7773,7 +7812,7 @@ void unsigned_member_compounds() {
   field_edits(root, first, moved,
       {{"struct Bits { const unsigned short small; unsigned flags; unsigned long wide; };\n", "small"},
        {"struct Bits { unsigned short small; volatile unsigned flags; unsigned long wide; };\n", "flags"},
-       {"struct Bits { unsigned short small; unsigned flags : 5; unsigned long wide; };\n", "flags"}},
+       {"struct Bits { unsigned short small; const unsigned flags : 5; unsigned long wide; };\n", "flags"}},
       [&](pl::Session& s, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     if (unit.front_failed || unit.functions.size() != 1) return false;
@@ -9147,10 +9186,12 @@ void integer_member_compound_assignments() {
   const auto& front = s.get<pl::TuFront>(tu);
   check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
         front.messages.front().offset == frozen.rfind("total"), "readonly compound target diagnosed at field name");
-  // Valid C outside this subset. Do not silently omit volatile effects,
-  // treat a bit-field as a full int, or evaluate an effectful base twice.
+  source(s, file, "struct M { signed int n : 4; }; int f(struct M *m) { return m->n += 1; }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "signed bit-field compound assignment returns the narrowed result");
+  // Valid C outside this subset. Do not silently omit volatile effects
+  // or evaluate an effectful base twice.
   for (const auto& text : {std::string("struct M { volatile int n; }; int f(struct M *m) { return m->n += 1; }"),
-                           std::string("struct M { signed int n : 4; }; int f(struct M *m) { return m->n += 1; }"),
                            initial + "int f(struct Meter *m) { return (m++)->total += 1; }"}) {
     source(s, file, text);
     check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, text);
@@ -22766,6 +22807,7 @@ int main(int argc, char** argv) {
     integer_bit_field_reads();
     generic_bit_field_profiles();
     integer_bit_field_stores();
+    integer_bit_field_updates();
     nested_payload_stores();
     nested_link_arguments();
     automatic_enum_objects();

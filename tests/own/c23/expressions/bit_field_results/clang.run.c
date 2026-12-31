@@ -11,4 +11,5 @@
 #define K16 3
 #define B16 4
 #define K17 3
+#define POST 3
 #include "results.h"

@@ -10,7 +10,13 @@ struct Widths {
 #define KIND(x) _Generic(x, unsigned char: 1, unsigned short: 2, unsigned int: 3, int: 4, default: 5)
 #define MATCH(field, type_id, bytes, promoted_id) \
     (KIND((p->field = n)) == type_id && sizeof((p->field = n)) == bytes && \
-     KIND(+(p->field = n)) == promoted_id)
+     KIND(+(p->field = n)) == promoted_id && \
+     KIND((p->field += n)) == type_id && sizeof((p->field += n)) == bytes && \
+     KIND(+(p->field += n)) == promoted_id && \
+     KIND(++p->field) == type_id && sizeof(++p->field) == bytes && \
+     KIND(+(++p->field)) == promoted_id && \
+     KIND(p->field++) == type_id && sizeof(p->field++) == bytes && \
+     KIND(+(p->field++)) == (promoted_id == 3 ? 3 : POST))
 
 int inspect(struct Widths *p, int n) {
     if (!MATCH(u3, K3, B3, 4)) return 1;
