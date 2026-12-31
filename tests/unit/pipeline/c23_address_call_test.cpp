@@ -7590,6 +7590,86 @@ void integer_bit_field_reads() {
   }
 }
 
+// #4816. N3096 §§6.3.2.1, 6.5.1.1 and 6.7.2.1. A profile edit
+// changes the unpromoted controller type without changing a source byte.
+void generic_bit_field_profiles() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  struct Case {
+    const char* field;
+    unsigned declared;
+    unsigned gcc;
+    unsigned promoted;
+  };
+  constexpr std::array cases{
+      Case{"s3", 1, 7, 1}, Case{"u3", 2, 7, 1}, Case{"s8", 1, 3, 1}, Case{"u8", 2, 4, 1},
+      Case{"s16", 1, 5, 1}, Case{"u16", 2, 6, 1}, Case{"s32", 1, 1, 1}, Case{"u32", 2, 2, 2}};
+  std::string text =
+      "struct Bits { signed int s3 : 3; unsigned u3 : 3; signed int s8 : 8; unsigned u8 : 8; "
+      "signed int s16 : 16; unsigned u16 : 16; signed int s32 : 32; unsigned u32 : 32; };\n";
+  for (const auto& test : cases) {
+    const auto member = std::format("p->{}", test.field);
+    unsigned form = 0;
+    for (const auto& control : {member, "((" + member + "))", "+" + member})
+      text += std::format("int pick_{}_{}(struct Bits *p) {{ return _Generic({}, int: 1, unsigned int: 2, "
+                          "signed char: 3, unsigned char: 4, short: 5, unsigned short: 6, default: 7); }}\n",
+                          test.field, form++, control);
+  }
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    const auto inspect = [&](pl::Session& session, ast::Compatibility mode) {
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      if (unit.front_failed || unit.functions.size() != 3 * cases.size()) return false;
+      auto& in = session.interners();
+      const auto& tree = in.ast;
+      unsigned index = 0;
+      for (const auto& test : cases) {
+        const auto direct = mode == ast::Compatibility::gcc ? test.gcc : test.declared;
+        for (const auto expected : {direct, direct, test.promoted}) {
+          const auto& fn = unit.functions[index++];
+          if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+          const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+          if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+          const auto result = tree.get<ast::Return>(body.front().id).value.id;
+          if (!tree.is<ast::Paren>(result)) return false;
+          const auto selection = tree.get<ast::Paren>(result);
+          if (selection.form != ast::GroupingForm::generic_selection ||
+              !tree.is<ast::Literal>(selection.operand.id) ||
+              tree.get<ast::Literal>(selection.operand.id).value !=
+                  ast::int_value(in, *target, ast::Builtin::int_, expected)) return false;
+          const auto& generated = session.get<pl::FunctionIr>({tu, fn.entity});
+          if (!generated.body || !ir::verify(*generated.body) ||
+              std::ranges::any_of(generated.body->nodes, [](const auto& node) {
+                return node.op == ir::Op::bit_field_load;
+              })) return false;
+        }
+      }
+      return true;
+    };
+    pl::Session warm;
+    const auto change = [&](ast::Compatibility mode) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session cold;
+      for (auto* session : {&warm, &cold}) {
+        session->set_source(tu, "/bit-field/generic.c", text, "generic.o", {}, config);
+        check(session->get<pl::Tu>({tu}).object && inspect(*session, mode),
+              "retain only the selected association and never load an unevaluated bit-field controller");
+      }
+      const auto object = warm.get<pl::Tu>({tu}).object;
+      check(object == cold.get<pl::Tu>({tu}).object, "a profile-only edit matches a cold generic selection");
+      return object;
+    };
+    const auto original = change(ast::Compatibility::spec);
+    const auto gcc = change(ast::Compatibility::gcc);
+    const auto clang = change(ast::Compatibility::clang);
+    const auto restored = change(ast::Compatibility::spec);
+    check(original && gcc && clang && original != gcc && gcc != clang && restored == original,
+          "switching profiles selects the narrow GCC associations and restores the original object");
+  }
+}
+
 // #4722. N3096 §§6.3.1.1, 6.3.1.8, 6.5.7 and 6.5.16.2.
 void unsigned_member_compounds() {
   namespace ast = ycxx::ast;
@@ -22591,6 +22671,7 @@ int main(int argc, char** argv) {
     integer_member_reads();
     nested_union_reads();
     integer_bit_field_reads();
+    generic_bit_field_profiles();
     nested_payload_stores();
     nested_link_arguments();
     automatic_enum_objects();

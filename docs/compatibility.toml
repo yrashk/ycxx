@@ -443,6 +443,20 @@ limits = "Previously completed nonfixed tagless enum typedefs or synonyms as unq
 evidence = ["tests/own/c23/enum-prototype-results/integer-bridge.reject.c", "tests/own/c23/enum-prototype-results/signed-integer-first.accept.c", "https://github.com/yrashk/ycxx/issues/3870"]
 
 [[divergence]]
+id = "c23-generic-int-bit-field"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §§6.3.1.1, 6.3.2.1, 6.5.1.1, 6.7.2.1. See #4816."
+probe = "Select among signed and unsigned char, short and int and a default for direct, parenthesized and unary-plus int bit-fields of widths 3, 8, 16 and 32."
+spec = "Interpret the width restriction as a restriction on stored values. Match the unqualified declared type without promotion. Unary plus applies integer promotions first."
+gcc = "Match an unpromoted field to the signed or unsigned integer type with its exact width. A three-bit field takes the default if present."
+clang = "Match the declared type as in spec."
+gcc_observed = "GCC 16.2.0 on Linux x86-64 at O0 and O2 chose default, char of matching signedness, short of matching signedness and the declared type respectively. Plain int matched signed int."
+clang_observed = "Clang 23.1.6 on Linux x86-64 at O0 and O2 chose the declared type for all four widths. Both peers promoted all narrow fields to int under unary plus."
+limits = "Direct and grouped nonvolatile int and unsigned int fields on the supported native targets. Other field base types and expressions involving assignment or comma are outside this measurement."
+evidence = ["tests/own/c23/expressions/generic_bit_fields/spec.run.c", "tests/own/c23/expressions/generic_bit_fields/gcc.run.c", "tests/own/c23/expressions/generic_bit_fields/clang.run.c", "https://github.com/yrashk/ycxx/issues/4816"]
+
+[[divergence]]
 id = "c23-repeated-struct-enum-member-type"
 status = "partial"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }

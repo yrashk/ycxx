@@ -1304,6 +1304,19 @@ private:
     const auto type = ast::without_cv(in_.canonical(controller->type));
     if (!admitted_integer_value(in_, type)) return failure_at(controller_at, unsupported_generic_controller);
 
+    // N3096 §§6.3.2.1, 6.5.1.1, 6.7.2.1. Use the declared
+    // type without promotion. GCC instead matches a restricted field
+    // against the standard signed or unsigned type of its exact width.
+    // A three-bit field has no such association (#4816).
+    const auto matches = [&](ast::QualType association) {
+      if (!controller->bit_width || !calls_ || calls_->compatibility != ast::Compatibility::gcc)
+        return association == type;
+      const auto candidate = *ast::builtin_of(in_, association);
+      return candidate != ast::Builtin::bool_ && candidate != ast::Builtin::char_ &&
+             ast::width_of(target_, candidate) == controller->bit_width &&
+             ast::is_signed(target_, candidate) == ast::is_signed(target_, *ast::builtin_of(in_, type));
+    };
+
     struct Choice {
       IntExpression value;
       u32 at;
@@ -1326,7 +1339,7 @@ private:
         // Canonical equality is compatibility for the admitted integer types.
         if (std::ranges::contains(types, *association)) return failure_at(association_at, duplicate_generic_type);
         types.push_back(*association);
-        choose = *association == type;
+        choose = matches(*association);
       }
       if (kind() != Tk::colon) return failure(expected_generic_colon);
       const u32 result_at = ++pos_;
