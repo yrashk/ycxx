@@ -6,4 +6,4 @@ int bad(struct Subscription *s) {
 }
 //! error[ycxx]@4:12
 //! error[gcc]@4:9
-//! error[clang]@4:9
+//! error[clang]@4:5
