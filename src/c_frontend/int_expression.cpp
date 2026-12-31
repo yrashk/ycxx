@@ -1502,10 +1502,11 @@ private:
   // is an int value. Resolve it even in a skipped operand. Body
   // bindings take precedence, including ones we cannot read.
   std::optional<Expression> enumerator(ast::NameId name) {
-    if (!allow_enumerator_ || !calls_ || !calls_->lookup_enumerator ||
-        (calls_->hidden && (*calls_->hidden)(name)))
-      return std::nullopt;
-    const auto value = (*calls_->lookup_enumerator)(name, pos_);
+    if (!allow_enumerator_ || !calls_) return std::nullopt;
+    const bool hidden = calls_->hidden && (*calls_->hidden)(name);
+    const auto& lookup = hidden ? calls_->block_enumerator : calls_->lookup_enumerator;
+    if (!lookup) return std::nullopt;
+    const auto value = (*lookup)(name, pos_);
     if (!value) return std::nullopt;
     const auto type = value->type;
     const bool fixed = in_.types.is<ast::TEnum>(type);

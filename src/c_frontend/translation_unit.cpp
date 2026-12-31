@@ -1839,6 +1839,70 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     u32 introducer, token, width;
   };
 
+  // N3096 §§6.2.1/7, 6.7.2.2. Both scopes check the initializer before
+  // introducing each name. Only the enclosing declaration owns the bindings.
+  const auto read_enumerators = [&](u32& pos, u32 limit, const FileScopeEnum* fixed, const IntCallContext& scope,
+                                    const auto& previous, const auto& publish)
+      -> std::expected<std::vector<PendingEnumerator>, TranslationUnitError> {
+    std::vector<PendingEnumerator> pending;
+    const auto int_type = types.builtin(ast::Builtin::int_);
+    const auto constant_type = fixed ? fixed->type : int_type;
+    const auto representation = fixed ? *fixed->record.underlying : int_type;
+    const auto base = *ast::builtin_of(in, representation);
+    const auto width = ast::width_of(target, base);
+    const auto signed_base = ast::is_signed(target, base);
+    // width_of counts one value bit for bool. Form the maximum in
+    // the shared wide representation without shifting by a host width.
+    const auto maximum = ast::wrap(ast::wide::bit_not({}), width - (signed_base ? 1u : 0u), false);
+    for (;;) {
+      if (kind(pos) != identifier) return failure(pos, expected_enumerator);
+      const u32 token = pos++;
+      const auto name = name_at(token);
+      if (const auto prior = previous(name)) return failure(token, enumerator_name_conflict, prior);
+
+      // N3096 §§6.3.1.3, 6.6, 6.7.2.2/3,9–15. Evaluate at the expression's
+      // own width and signedness before testing representability in
+      // the fixed base or, for ordinary enums in this subset, int.
+      ast::Bits128 value{};
+      auto initializer = ast::ConstId::none;
+      u32 value_token = token;
+      if (kind(pos) == equal) {
+        value_token = ++pos;
+        auto constant = evaluate_scalar(std::nullopt, value_token, limit, scope, &pos);
+        if (!constant) {
+          auto& error = constant.error();
+          if (!error.detail.empty())
+            return failure(error.token, EnumeratorEvaluationError{std::move(error.detail)});
+          const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
+          const bool missing = kind(error.token) == comma || kind(error.token) == r_brace;
+          if (problem && (invalid_constant_operand(*problem) ||
+                          *problem == IntExpressionProblem::unsupported_nested_call ||
+                          (*problem == IntExpressionProblem::unsupported_token && missing)))
+            return failure(error.token, invalid_enumerator_value);
+          return failure(error.token, unsupported_enumerator_value);
+        }
+        initializer = *constant;
+        value = ast::int_bits(in, initializer);
+      } else if (!pending.empty()) {
+        if (fixed && pending.back().value == maximum)
+          return failure(token, fixed_enumerator_successor_overflow, ast::Loc{source_item, pending.back().token});
+        value = ast::wide::add(pending.back().value, ast::Bits128{1, 0});
+      }
+      if (ast::wrap(value, width, signed_base) != value)
+        return failure(value_token, fixed ? fixed_enumerator_out_of_range : enumerator_out_of_range);
+      if (kind(pos) != comma && kind(pos) != r_brace) return failure(pos, unsupported_enumerator_value);
+      // Its ordinary scope begins after this defining enumerator (both drafts §6.2.1/7).
+      publish(name, FileScopeEnumeratorSource{
+          token, ast::int_value(in, target, representation, value), constant_type, initializer});
+      pending.push_back({name, token, value});
+      if (kind(pos) == r_brace) break;
+      ++pos;
+      if (kind(pos) == r_brace) break;
+    }
+    ++pos;
+    return pending;
+  };
+
   // N3096 §§6.7, 6.7.6.3, 6.9.1. Each function declarator has its
   // own parameter scope. Only a sole declarator may introduce a body.
   const auto analyze_function = [&](ast::QualType return_type, ast::Storage storage, u32 name_token, u32 begin, bool first,
@@ -2191,6 +2255,28 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto note_designator = [&](u32 use, u32 declaration) {
         result.layout_references.emplace_back(use, declaration);
       };
+      const auto define_enumerators = [&](u32& cursor, const IntCallContext& context,
+                                          LookupLocalTypes::PriorName prior, LookupLocalTypes::BindEnumerator bind) {
+        if (!native_layout) {
+          record_error = failure(cursor, unsupported_enum_target).error();
+          return false;
+        }
+        const auto previous = [&](ast::NameId name) {
+          return prior(name).transform([&](u32 token) { return ast::Loc{source_item, token}; });
+        };
+        const auto publish = [&](ast::NameId name, FileScopeEnumeratorSource entry) {
+          bind(name, entry.token, {entry.value, entry.type});
+        };
+        cursor += 2;  // enum {
+        auto parsed = read_enumerators(cursor, end, nullptr, context, previous, publish);
+        if (!parsed) record_error = std::move(parsed.error());
+        else if (kind(cursor) != semi) record_error = failure(cursor, unsupported_enum_declarator).error();
+        else ++cursor;
+        return !record_error;
+      };
+      const auto note_enumerator = [&](u32 use, u32 declaration) {
+        result.body_enumerators.emplace_back(use, declaration);
+      };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
@@ -2198,7 +2284,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              remaining_table_bytes, source_item, warn, declare_extern,
                                                              StaticLocalContext::Definition{begin, name_token}},
                                           members, LookupIntEnumerator{body_enumerator},
-                                          va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define, note_designator},
+                                          va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define,
+                                                                             note_designator, define_enumerators, note_enumerator},
                                           LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});
       if (record_error) return std::unexpected(*record_error);
       if (!sema) {
@@ -2547,64 +2634,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const u32 enum_token = type_keyword;
       if (!native_layout) return failure(enum_token, unsupported_enum_target);
       if (!fixed) pos = enum_token + (ordinary_definition ? 3 : 2);
-      std::vector<PendingEnumerator> pending;
+      auto scope = file_scope;
+      scope.lookup_enumerator = LookupIntEnumerator{initializer_enumerator};
+      const auto publish = [&](ast::NameId name, FileScopeEnumeratorSource entry) {
+        enumerator_names.emplace(name, entry);
+      };
+      auto parsed = read_enumerators(pos, u32(tokens.size() - 1), fixed, scope, prior_ordinary, publish);
+      if (!parsed) return std::unexpected(parsed.error());
+      const auto& pending = *parsed;
       const auto int_type = types.builtin(ast::Builtin::int_);
       const auto constant_type = fixed ? fixed->type : int_type;
-      const auto representation = fixed ? *fixed->record.underlying : int_type;
-      const auto base = *ast::builtin_of(in, representation);
-      const auto width = ast::width_of(target, base);
-      const auto signed_base = ast::is_signed(target, base);
-      // width_of counts one value bit for bool. Form the maximum in
-      // the shared wide representation without shifting by a host width.
-      const auto maximum = ast::wrap(ast::wide::bit_not({}), width - (signed_base ? 1u : 0u), false);
-      for (;;) {
-        if (kind(pos) != identifier) return failure(pos, expected_enumerator);
-        const u32 token = pos++;
-        const auto name = name_at(token);
-        if (const auto prior = prior_ordinary(name)) return failure(token, enumerator_name_conflict, prior);
-
-        // N3096 §§6.3.1.3, 6.6, 6.7.2.2/3,9–15. Evaluate at the expression's
-        // own width and signedness before testing representability in
-        // the fixed base or, for ordinary enums in this subset, int.
-        ast::Bits128 value{};
-        auto initializer = ast::ConstId::none;
-        u32 value_token = token;
-        if (kind(pos) == equal) {
-          value_token = ++pos;
-          auto scope = file_scope;
-          scope.lookup_enumerator = LookupIntEnumerator{initializer_enumerator};
-          auto constant = evaluate_scalar(std::nullopt, value_token, u32(tokens.size() - 1), scope, &pos);
-          if (!constant) {
-            auto& error = constant.error();
-            if (!error.detail.empty())
-              return failure(error.token, EnumeratorEvaluationError{std::move(error.detail)});
-            const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
-            const bool missing = kind(error.token) == comma || kind(error.token) == r_brace;
-            if (problem && (invalid_constant_operand(*problem) ||
-                            *problem == IntExpressionProblem::unsupported_nested_call ||
-                            (*problem == IntExpressionProblem::unsupported_token && missing)))
-              return failure(error.token, invalid_enumerator_value);
-            return failure(error.token, unsupported_enumerator_value);
-          }
-          initializer = *constant;
-          value = ast::int_bits(in, initializer);
-        } else if (!pending.empty()) {
-          if (fixed && pending.back().value == maximum)
-            return failure(token, fixed_enumerator_successor_overflow, ast::Loc{source_item, pending.back().token});
-          value = ast::wide::add(pending.back().value, ast::Bits128{1, 0});
-        }
-        if (ast::wrap(value, width, signed_base) != value)
-          return failure(value_token, fixed ? fixed_enumerator_out_of_range : enumerator_out_of_range);
-        if (kind(pos) != comma && kind(pos) != r_brace) return failure(pos, unsupported_enumerator_value);
-        // Its ordinary scope begins after this defining enumerator (both drafts §6.2.1/7).
-        enumerator_names.emplace(name, FileScopeEnumeratorSource{
-            token, ast::int_value(in, target, representation, value), constant_type, initializer});
-        pending.push_back({name, token, value});
-        if (kind(pos) == r_brace) break;
-        ++pos;
-        if (kind(pos) == r_brace) break;
-      }
-      ++pos;
       std::optional<u32> alias_token;
       if (has_alias) {
         if (kind(pos) != identifier) return failure(pos, unsupported_enum_declarator);

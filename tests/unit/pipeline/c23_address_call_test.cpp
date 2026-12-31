@@ -21485,8 +21485,9 @@ void enumerator_conditions() {
   source(s, file, "enum Fixed : int { Bound = 4 }; void f(int i) { if (i == Bound) ++i; }");
   check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
         "a fixed enumerator converts to its compatible integer in a void condition");
-  // Case constants retain their separate restrictions.
-  reject(initial + "void f(int i) { switch (i) { case Limit: break; } }", "Limit");
+  source(s, file, initial + "void f(int i) { switch (i) { case Limit: break; } }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "a visible integer enumerator supplies a case constant");
   source(s, file, initial + "int take(unsigned long); int f(void) { return take(Limit); }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "a visible enumerator converts to the unsigned long parameter");
   source(s, file, initial + "unsigned long f(void) { return Limit; }");

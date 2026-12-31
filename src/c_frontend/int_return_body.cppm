@@ -128,6 +128,10 @@ struct LookupLocalTypes {
   // Consume one tagless definition and leave the declarator to the block.
   std::function_ref<std::optional<LocalStructBinding>(ast::u32&, LookupTypedef)> define;
   std::function_ref<void(ast::u32, ast::u32)> note_designator;
+  using PriorName = std::function_ref<std::optional<ast::u32>(ast::NameId)>;
+  using BindEnumerator = std::function_ref<void(ast::NameId, ast::u32, IntEnumerator)>;
+  std::function_ref<bool(ast::u32&, const IntCallContext&, PriorName, BindEnumerator)> define_enumerators;
+  std::function_ref<void(ast::u32, ast::u32)> note_enumerator;
 };
 
 struct IntReturnBodyError {

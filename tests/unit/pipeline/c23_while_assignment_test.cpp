@@ -422,6 +422,41 @@ void complete_struct_typedef_sizeof() {
   }
 }
 
+// N3096 §§6.2.1, 6.7.2.2. The first initializer still sees the outer name.
+// Later initializers and statements see the new binding until the closing brace.
+void block_enumerator_navigation() {
+  constexpr auto file = "/c23-block-enum/probe.c";
+  constexpr auto header = "/c23-block-enum/bounds.h";
+  const std::string bounds = "enum Bounds { Floor = 1, Limit = 3 };\n";
+  const std::string program =
+      "#include \"bounds.h\"\n"
+      "void probe(int *out) {\n"
+      "  { enum { Limit = Limit + 2, Final = Limit + 1 }; *out = Final; }\n"
+      "  *out = Limit;\n"
+      "}\n";
+  pl::Session session;
+  const auto inspect = [&](const std::string& declarations, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), declarations);
+    source(session, file, text, true);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto slots = session.interners().seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 1 || session.interners().names.spelling(slots.front().name) != "out") return false;
+    const auto points_to = [&](std::size_t use, std::string_view path, std::size_t declaration) {
+      const auto location = session.get<pl::DefinitionAt>(
+          {tu, pp::path_id(file), static_cast<ycxx::ast::u32>(use)});
+      return location && location->path == path && location->offset == declaration;
+    };
+    return points_to(text.find("Limit + 2"), header, declarations.find("Limit")) &&
+           points_to(text.find("Limit + 1"), file, text.find("Limit =")) &&
+           points_to(text.find("Final;"), file, text.find("Final =")) &&
+           points_to(text.rfind("Limit;"), header, declarations.find("Limit"));
+  };
+  check(inspect(bounds, program), "enumerator references use the active declaration without allocating locals");
+  check(inspect("\n" + bounds, "\n" + program), "header and block edits shift the respective definition sites");
+  check(inspect(bounds, program), "restoring the original text restores both sets of references");
+}
+
 void enum_call_returning_guards() {
   namespace ast = ycxx::ast;
   namespace ir = ycxx::ir;
@@ -1098,6 +1133,7 @@ int main(int argc, char** argv) {
     equivalent_loop("int l1_computed(int n) { switch (n) { case 2 + 3 * 4: ++n; break; "
                     "case 0 ? 1 : (2 << 3): n += 3; break; default: ; } return n; }");
     complete_struct_typedef_sizeof();
+    block_enumerator_navigation();
     enum_call_returning_guards();
     returning_guards_after_null_store();
     discarded_enum_calls();
