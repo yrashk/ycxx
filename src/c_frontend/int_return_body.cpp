@@ -2136,7 +2136,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto test = analyze_int_expression(in, builder, target, region, begin + at + 2, begin + close,
                                                ResolveIntLocal{resolve}, &calls);
       if (!test) return std::unexpected(expression_error(test.error()));
-      Selection selection{ast::promoted(in, target, test->type), active_elements, {}};
+      Selection selection{ast::promoted(in, target, test->type, test->bit_width), active_elements, {}};
       const auto promoted = convert_int_expression(builder, *test, selection.type);
       Control context{&selection, enclosing && enclosing->in_loop};
       const auto body = parse(close + 1, nesting + 1, &context);

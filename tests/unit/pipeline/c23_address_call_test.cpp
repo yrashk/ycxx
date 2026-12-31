@@ -2937,7 +2937,7 @@ void integer_member_reads() {
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
           front.messages.front().text ==
               "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
-              "complete nonfixed enum, integer pointer, void pointer or function pointer field without a bit width" &&
+              "complete nonfixed enum, integer pointer, void pointer or function pointer field" &&
           front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
           front.messages.front().notes.front().source->first.line == 1 &&
           front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
@@ -2965,7 +2965,7 @@ void integer_member_reads() {
                   front.messages.front().offset == root.find("key") &&
                   (layout == &missing || front.messages.front().text ==
                       "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
-                      "complete nonfixed enum, integer pointer, void pointer or function pointer field without a bit width"),
+                      "complete nonfixed enum, integer pointer, void pointer or function pointer field"),
                   "the first missing or volatile member is diagnosed at its use");
           } else {
             const auto use = static_cast<ast::u32>(root.rfind("key"));
@@ -3095,6 +3095,16 @@ void nested_union_reads() {
                       "int nested(struct Expr *e) { return e->value.operands.number; }";
     source(s, "payload.c", text);
     const auto& front = s.get<pl::TuFront>(tu);
+    if (!std::string_view(field).starts_with("volatile")) {
+      const auto& unit = s.get<pl::TuUnit>(tu);
+      check(!front.has_errors() && s.get<pl::Tu>({tu}).object && unit.functions.size() == 1, text);
+      if (unit.functions.size() == 1) {
+        const auto& ir_body = s.get<pl::FunctionIr>({tu, unit.functions.front().entity}).body;
+        check(ir_body && std::ranges::count(ir_body->nodes, ir::Op::bit_field_load, &ir::Node::op) == 1,
+              "the nested payload ends in one signed bit-field read");
+      }
+      continue;
+    }
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
           front.messages.front().offset == text.rfind("number"), text);
   }
@@ -7482,6 +7492,101 @@ void field_edits(const std::string& root, const std::string& first, const std::s
       cpp.set_source(tu, "/field-edits/use.cpp", cpp_root.empty() ? root : cpp_root, "use.o", {}, config);
       check(object(cpp).has_value(), root);
     }
+  }
+}
+
+// #4815. N3096 §§6.3.1.1, 6.3.1.8, 6.5.2.3, 6.5.3.2 and 6.5.3.4.
+// An unsigned field narrower than int promotes to int. A full-width
+// field instead converts the negative comparison operand to unsigned.
+void integer_bit_field_reads() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  const auto root = std::string(field_include) +
+      "int compare(const struct Bits *p) { return p->bits < -1; }\n"
+      "int extract(const struct Bits *p) { return p->sign; }\n"
+      "void fill(struct Bits *p);\n"
+      "int local(void) { struct Bits b; fill(&b); return b.bits < -1; }\n"
+      "unsigned long promoted(struct Bits *p) { return sizeof(+p->bits); }\n";
+  const std::string first = "struct Bits { unsigned bits : 3; signed int sign : 5; };\n";
+  const std::string moved = "\nstruct Bits { unsigned bits : 32; unsigned spare : 2; unsigned : 0; signed int sign : 7; };\n";
+  field_edits(root, first, moved,
+      {{"struct Bits { volatile unsigned bits : 3; signed int sign : 5; };\n", "bits"},
+       {"struct Bits { unsigned bits : 3; signed int other : 5; };\n", "sign;"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 4) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto natural = ast::builtin(in, ast::Builtin::unsigned_int);
+    for (unsigned i = 0; i < 4; ++i) {
+      const auto& fn = unit.functions[i];
+      const pl::FnKey key{tu, fn.entity};
+      const auto& generated = s.get<pl::FunctionIr>(key);
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& graph = *generated.body;
+      const auto loads = std::ranges::count(graph.nodes, ir::Op::bit_field_load, &ir::Node::op);
+      if (i == 3) {
+        if (loads != 0) return false;
+        continue;
+      }
+      const bool sign = i == 1;
+      const auto ordinal = sign ? (layout == first ? 1u : 2u) : 0u;
+      const auto width = sign ? (layout == first ? 5u : 7u) : (layout == first ? 3u : 32u);
+      const auto load = std::ranges::find(graph.nodes, ir::Op::bit_field_load, &ir::Node::op);
+      if (loads != 1 || graph.imms_of(ir::NodeId(load - graph.nodes.begin())).front() != ordinal)
+        return false;
+      if (sign) {
+        const auto& lower = s.get<pl::Lower>(key);
+        if (!lower.body || std::ranges::find(lower.body->f.nodes, l2::Op::ashr, &l2::Node::op) ==
+                           lower.body->f.nodes.end()) return false;
+      }
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      auto id = tree.get<ast::Return>(body.back().id).value.id;
+      if (!sign) {
+        if (tree.is<ast::ImplicitConversion>(id)) id = tree.get<ast::ImplicitConversion>(id).operand.id;
+        if (!tree.is<ast::Binary>(id)) return false;
+        const auto cmp = tree.get<ast::Binary>(id);
+        if (cmp.op != ast::BinaryOp::lt) return false;
+        id = cmp.lhs.id;
+        if (width < 32) {
+          if (!tree.is<ast::ImplicitConversion>(id)) return false;
+          const auto promotion = tree.get<ast::ImplicitConversion>(id);
+          if (promotion.conversion != ast::ConversionKind::integral || promotion.info.type != integer ||
+              promotion.info.bit_width) return false;
+          id = promotion.operand.id;
+        } else {
+          if (!tree.is<ast::ImplicitConversion>(cmp.rhs.id) ||
+              tree.get<ast::ImplicitConversion>(cmp.rhs.id).info.type != natural) return false;
+        }
+      }
+      if (!tree.is<ast::ImplicitConversion>(id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(id);
+      const auto type = sign ? integer : natural;
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.bit_width != width ||
+          read.info.type != type || !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto member = tree.get<ast::Member>(read.operand.id);
+      if (member.info.category != ast::ValueCategory::lvalue || member.info.bit_width != width ||
+          member.info.type != (i == 2 ? type : ast::with_cv(type, ast::Cv::const_)) ||
+          member.arrow != (i != 2) || member.field != ordinal) return false;
+      const auto use = i == 2 ? root.find("bits < -1", root.find("local(")) : root.find(sign ? "sign;" : "bits");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), ast::u32(use)});
+      if (!site || site->path != field_header || site->offset != layout.find(sign ? "sign :" : "bits :")) return false;
+    }
+    return true;
+  });
+  pl::Session session;
+  for (const auto expr : {"sizeof(p->bits)", "sizeof((p->bits))", "&p->bits", "&((p->bits))"}) {
+    const auto text = first + (std::string_view(expr).starts_with("&") ? "unsigned int *" : "unsigned long ") +
+                      "bad(struct Bits *p) { return " + expr + "; }";
+    source(session, field_file, text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind("bits") &&
+          front.messages.front().text == "a C bit-field cannot be the operand of unary & or sizeof" &&
+          !session.get<pl::Tu>({tu}).object, text);
   }
 }
 
@@ -22485,6 +22590,7 @@ int main(int argc, char** argv) {
     record_link_truth();
     integer_member_reads();
     nested_union_reads();
+    integer_bit_field_reads();
     nested_payload_stores();
     nested_link_arguments();
     automatic_enum_objects();

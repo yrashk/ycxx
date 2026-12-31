@@ -201,7 +201,7 @@ bool admitted_array_element(const ast::Interners& in, ast::QualType type) {
 // N3096 §§6.3.2.1, 6.5.16. Check the object designated by the
 // expression, independently of how the lvalue was formed.
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object) {
-  return object.category == ast::ValueCategory::lvalue &&
+  return !object.bit_width && object.category == ast::ValueCategory::lvalue &&
          (admitted_integer_value(in, object.type) ||
           (ast::cv_of(object.type) == ast::Cv::none && admitted_call_pointer(in, object.type)));
 }
@@ -236,7 +236,8 @@ ast::NodeId scalar_conversion(ast::Builder& builder, IntExpression from, ast::Qu
   if (from.category == ast::ValueCategory::lvalue) {
     // The read drops top-level qualifiers (both drafts §6.3.2.1/2).
     from.type = ast::without_cv(from.type);
-    value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type), width);
+    value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type,
+                                                ast::ValueCategory::prvalue, from.bit_width), width);
   }
   if (!prefix && from.type == to && conversion == ast::ConversionKind::integral) return value;
   auto node = ast::builtin_conversion(value, conversion, to);
@@ -1122,6 +1123,7 @@ private:
             case E::unsupported_sizeof_operand:
             case E::incomplete_subscript_element:
             case E::unsupported_scalar_member_base:
+            case E::invalid_bit_field_operand:
             case E::unsupported_scalar_member_type:
             case E::unsupported_comparison_member_base:
             case E::unsupported_comparison_member_type:
@@ -1359,7 +1361,7 @@ private:
   IntExpression grouped(IntExpression value, u32 begin, u32 offset, ast::GroupingForm form) {
     const bool array = value.array_type.has_value();
     value = before_decay(value);
-    const ast::ExprInfo info{value.type, value.category, 0};
+    const ast::ExprInfo info{value.type, value.category, 0, value.bit_width};
     value.node = builder_.add(ast::Paren{info, {value.node, offset}, form}, pos_ - begin);
     return array ? array_decay(value.node, value.type) : value;
   }
@@ -1835,7 +1837,7 @@ private:
     const auto operand = [&](IntExpression expr) {
       if (difference) return expr.node;
       return ast::is_pointer(in_, expr.type) ? convert_pointer(expr, pointer_type)
-                                             : convert_int_expression(builder_, expr, ast::promoted(in_, target_, expr.type));
+                                             : convert_int_expression(builder_, expr, promote(expr));
     };
     const auto result = difference ? ast::builtin(in_, target_.ptrdiff_type)
                       : comparison ? ast::builtin(in_, ast::Builtin::bool_) : pointer_type;
@@ -2035,7 +2037,7 @@ private:
         return reject(unsupported_context_member_type);
     } else if (scalar) {
       if ((!integer && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type)) ||
-          member->field.bit_width || sema::Types::is_volatile(type))
+          sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
       // N3096 §§6.3.2.1/2, 6.5.3.3. Logical negation reads the
@@ -2071,10 +2073,11 @@ private:
         return reject(unsupported_assignment_member_type);
     }
     if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
-    const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0};
+    const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0, member->field.bit_width};
     const auto node = sema::field_access_node(info, member->field, member->ordinal, arrow, false,
                                               {arrow ? pointer_value(receiver).node : receiver.node, 0});
-    const IntExpression field{builder_.add(node, pos_ - begin), type, info.category, {}, {}, member->declaration_token};
+    const IntExpression field{builder_.add(node, pos_ - begin), type, info.category, {}, {},
+                              member->declaration_token, info.bit_width, member_at};
     if (array) {
       // before_decay recovers this same lvalue under unary & and
       // sizeof uses its full type without evaluating the receiver.
@@ -2095,7 +2098,10 @@ private:
 
   IntExpression integer_object_value(IntExpression object, std::optional<ast::QualType> underlying = {}) {
     const auto type = underlying.value_or(ast::without_cv(object.type));
-    return {convert_int_expression(builder_, object, type), type};
+    IntExpression value{convert_int_expression(builder_, object, type), type};
+    value.bit_width = object.bit_width;
+    value.bit_token = object.bit_token;
+    return value;
   }
 
   // N3096 §§6.3.2.1/2, 6.5.2.3/4. Each arrow reads its receiver
@@ -2768,6 +2774,10 @@ private:
         if (!operand) return operand;
         continue;
       }
+      if (!cast && operand->bit_width &&
+          (region_.tokens[at].kind == Tk::amp || region_.tokens[at].kind == Tk::kw_sizeof))
+        return Expression(std::unexpect, operand->bit_token, IntExpressionProblem::invalid_bit_field_operand,
+                          std::nullopt, std::nullopt, operand->member_declaration);
       if (!cast && region_.tokens[at].kind == Tk::amp) {
         // N3096 §6.5.3.2/1,3. Keep the qualified lvalue under &. Shared
         // address lowering of *p returns p, so neither &*p nor &a[i]
@@ -2870,7 +2880,7 @@ private:
       const auto op = *sema::arithmetic_prefix_operator(region_.tokens[at].kind);
       const bool logical = op == ast::UnaryOp::not_;
       const auto type = logical ? ast::builtin(in_, ast::Builtin::bool_)
-                                : ast::promoted(in_, target_, operand->type);
+                                : promote(*operand);
       const auto value = logical ? scalar_truth_value(builder_, *operand, type)
                                  : convert_int_expression(builder_, *operand, type);
       const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
@@ -2880,10 +2890,16 @@ private:
     return operand;
   }
 
+  ast::QualType promote(const IntExpression& value) {
+    return ast::promoted(in_, target_, value.type, value.bit_width);
+  }
+
   // N3096 §§6.3.1.8, 6.5.7. Binary and compound operators apply the
   // same conversions. Shift counts promote independently of the left.
-  std::pair<ast::QualType, ast::QualType> arithmetic_types(ast::QualType left, ast::QualType right, bool shift) {
-    if (shift) return {ast::promoted(in_, target_, left), ast::promoted(in_, target_, right)};
+  std::pair<ast::QualType, ast::QualType> arithmetic_types(const IntExpression& lhs, const IntExpression& rhs, bool shift) {
+    const auto left = promote(lhs);
+    const auto right = promote(rhs);
+    if (shift) return {left, right};
     const auto common = *ast::usual_arithmetic(in_, target_, left, right);
     return {common, common};
   }
@@ -3379,10 +3395,10 @@ private:
           converted = integer_store_value(in_, builder_, *value, type);
         } else if (pointer) {
           // The shared pointer operation scales the promoted offset.
-          converted = convert_int_expression(builder_, *value, ast::promoted(in_, target_, value->type));
+          converted = convert_int_expression(builder_, *value, promote(*value));
         } else {
           const bool shift = target.op == A::shl || target.op == A::shr;
-          const auto [result, operand] = arithmetic_types(type, value->type, shift);
+          const auto [result, operand] = arithmetic_types(target.object, *value, shift);
           computation = result;
           converted = convert_int_expression(builder_, *value, operand);
         }
@@ -3511,7 +3527,7 @@ private:
     }
     const auto type = no_value ? ast::builtin(in_, ast::Builtin::void_)
                     : pointers ? conditional_pointer(then_expr->type, else_expr->type, question)
-                               : *ast::usual_arithmetic(in_, target_, then_expr->type, else_expr->type);
+                               : *ast::usual_arithmetic(in_, target_, promote(*then_expr), promote(*else_expr));
     const auto arm = [&](IntExpression value) {
       if (no_value) return value.node;
       return pointers ? convert_pointer(value, type) : convert_int_expression(builder_, value, type);
@@ -3678,7 +3694,7 @@ private:
       }
       const bool comparison = op->precedence == BinaryPrecedence::equality ||
                               op->precedence == BinaryPrecedence::relational;
-      const auto [type, operand] = arithmetic_types(left->type, right->type, op->precedence == BinaryPrecedence::shift);
+      const auto [type, operand] = arithmetic_types(*left, *right, op->precedence == BinaryPrecedence::shift);
       const auto lhs = convert_int_expression(builder_, *left, type);
       const auto rhs = convert_int_expression(builder_, *right, operand);
       const auto result_type = comparison ? ast::builtin(in_, ast::Builtin::bool_) : type;

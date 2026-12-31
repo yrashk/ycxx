@@ -3426,9 +3426,10 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_indirect_store_member:
         return "C indirect member store supports only simple assignment through a nonvolatile pointer "
                "to a nonvolatile integer";
+      case invalid_bit_field_operand: return "a C bit-field cannot be the operand of unary & or sizeof";
       case unsupported_scalar_member_type:
         return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
-               "complete nonfixed enum, integer pointer, void pointer or function pointer field without a bit width";
+               "complete nonfixed enum, integer pointer, void pointer or function pointer field";
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
