@@ -19,6 +19,9 @@ finally:
     sys.path.pop(0)
 
 
+PROVIDER_STAGES = ('provider-validation', 'provider-reuse')
+
+
 # by design: the matrix reads the resident process's VmHWM from Linux procfs.
 @unittest.skipUnless(sys.platform == 'linux', 'requires Linux procfs')
 class MinizEvidence(unittest.TestCase):
@@ -40,8 +43,7 @@ class MinizEvidence(unittest.TestCase):
                     raise ValueError('unavailable provider')
                 if '-c' in flags:
                     data = (row['profile'] + output).encode()
-                    if target and output == 'miniz_tdef.c.o' and (
-                            fault == 'mismatch' or (fault == 'replay' and traced)):
+                    if target and output == 'miniz_tdef.c.o' and fault in ('mismatch', stage + '-after'):
                         data += b'ignored object metadata'
                 else:
                     # Linker drops the metadata, so the image remains identical.
@@ -53,21 +55,51 @@ class MinizEvidence(unittest.TestCase):
                 (work / output).write_bytes(data)
                 row['sha256'] = gate.digest(work / output)
                 if traced:
-                    reuse = stage in ('repeat', 'provider-reuse')
+                    outcome = 'executed'
+                    if stage == 'provider-validation' and row['lang'] == 'c':
+                        outcome = 'verified'
+                    elif stage in ('repeat', *PROVIDER_STAGES):
+                        outcome = 'reused'
                     if target and fault == stage:
-                        reuse = not reuse
-                    events = [dict(id=1, kind='Build', parent=0, outcome='reused' if reuse else 'executed')]
-                    cutoff = target and fault == stage + '-cutoff'
-                    if cutoff:
-                        events.append(dict(id=2, kind='Tu', parent=1, outcome='cutoff'))
+                        outcome = 'reused' if outcome == 'executed' else 'executed'
+                    if target and fault == stage + '-verified':
+                        outcome = 'verified'
+                    events = [dict(id=1, kind='Build', parent=0, outcome=outcome)]
+                    if outcome == 'verified':
+                        events.append(dict(id=2, kind='Tu', parent=1, outcome='reused'))
+                    for dependency in ('cutoff', 'executed'):
+                        if target and fault == stage + '-' + dependency:
+                            events.append(dict(id=len(events) + 1, kind='Tu', parent=1, outcome=dependency))
+                    counts = {key: sum(event['outcome'] == key for event in events)
+                              for key in ('executed', 'reused', 'cutoff')}
+                    # Mutate one field at a time, keeping the other checks satisfied.
+                    if target and fault == stage + '-unknown':
+                        events[0]['outcome'] = 'unknown'
+                    if target and fault == stage + '-empty':
+                        counts['reused'] = 0
                     gate.trace([
                         *events,
-                        dict(summary=dict(executed=int(not reuse), reused=int(reuse),
-                                          cutoff=int(cutoff), events=len(events))),
+                        dict(summary=dict(**counts, events=len(events))),
                         dict(exit_status=0, diagnostics=''),
                     ], 0, row)
 
-            codecs(work, world, attempt, compile_stub)
+            def inject(stage, action, **fields):
+                # Corrupt just one request and restore its input before the next
+                # attempt, so a later comparison cannot mask a missing check.
+                if (stage in PROVIDER_STAGES and fields['profile'] == 'gcc'
+                        and fields['provider'] == 'miniz_tdef.c'
+                        and fault in (stage + '-before', stage + '-after')):
+                    obj = work / 'miniz_tdef.c.o'
+                    original = obj.read_bytes()
+                    try:
+                        if fault == stage + '-before':
+                            obj.write_bytes(b'changed')
+                        return attempt(stage, action, **fields)
+                    finally:
+                        obj.write_bytes(original)
+                return attempt(stage, action, **fields)
+
+            codecs(work, world, inject, compile_stub)
 
         capture = io.StringIO()
         with tempfile.TemporaryDirectory() as directory:
@@ -87,17 +119,30 @@ class MinizEvidence(unittest.TestCase):
         self.assertCountEqual([(r['profile'], r['root']) for r in pairs],
                               itertools.product(('spec', 'gcc', 'clang'),
                                                 ('miniz.c', 'miniz_tdef.c', 'miniz_tinfl.c')))
-        replays = [r for r in rows if r.get('stage') == 'provider-reuse']
-        self.assertCountEqual([(r['profile'], r['lang'], r['provider']) for r in replays],
+        validations = [i for i, row in enumerate(rows) if row.get('stage') == 'provider-validation']
+        keys = ('profile', 'lang', 'provider')
+        self.assertCountEqual([tuple(rows[i][k] for k in keys) for i in validations],
                               itertools.product(('spec', 'gcc', 'clang'), ('c', 'cpp'),
                                                 ('miniz.c', 'miniz_tdef.c', 'miniz_tinfl.c')))
+        self.assertEqual([i + 1 for i in validations],
+                         [i for i, row in enumerate(rows) if row.get('stage') == 'provider-reuse'])
+        for i in validations:
+            validation, replay = rows[i:i + 2]
+            self.assertEqual([validation[k] for k in keys], [replay[k] for k in keys])
+            if fault is None:
+                self.assertEqual(validation['root'], 'verified' if validation['lang'] == 'c' else 'reused')
+                self.assertEqual(replay['root'], 'reused')
+                for row in (validation, replay):
+                    self.assertEqual((row['executed'], row['cutoff']), (0, 0))
+                    self.assertGreater(row['reused'], 0)
         return pairs
 
     def test_all_pairs_and_replays(self):
         pairs = self.matrix()
         for row in pairs:
             self.assertEqual(row['cold_sha256'], row['resident_sha256'])
-        self.assertEqual(self.totals['provider-reuse'], [18, 18])
+        for stage in PROVIDER_STAGES:
+            self.assertEqual(self.totals[stage], [18, 18])
         for stage in ('edit', 'repeat', 'restore'):
             self.assertEqual(self.totals[stage], [6, 6])
 
@@ -113,7 +158,8 @@ class MinizEvidence(unittest.TestCase):
     def test_missing_objects_keep_denominators(self):
         self.matrix('unavailable')
         for stage, count in [('native-object', 18), ('provider-pair', 9), ('native-consumer', 12),
-                             ('native-encode', 48), ('native-cross', 768), ('provider-reuse', 18),
+                             ('native-encode', 48), ('native-cross', 768),
+                             ('provider-validation', 18), ('provider-reuse', 18),
                              ('edit', 6), ('repeat', 6), ('restore', 6)]:
             self.assertEqual(self.totals[stage], [0, count], stage)
 
@@ -123,20 +169,38 @@ class MinizEvidence(unittest.TestCase):
         self.assertEqual(self.totals['native-cross'], [768, 768])
 
     def test_wrong_build_outcomes(self):
-        for stage in ('edit', 'repeat', 'provider-reuse', 'restore'):
+        for stage in ('edit', 'repeat', *PROVIDER_STAGES, 'restore'):
             with self.subTest(stage=stage):
                 self.matrix(stage)
-                count = 18 if stage == 'provider-reuse' else 6
+                count = 18 if stage in PROVIDER_STAGES else 6
                 self.assertEqual(self.totals[stage], [count * 2 // 3, count])
 
-    def test_reused_build_with_cutoff_dependency(self):
+    def test_validation_requires_a_known_build_outcome(self):
+        self.matrix('provider-validation-unknown')
+        self.assertEqual(self.totals['provider-validation'], [12, 18])
+        self.assertEqual(self.totals['provider-reuse'], [18, 18])
+
+    def test_verified_is_not_immediate_reuse(self):
         for stage, totals in [('repeat', [4, 6]), ('provider-reuse', [12, 18])]:
             with self.subTest(stage=stage):
-                self.matrix(stage + '-cutoff')
+                self.matrix(stage + '-verified')
                 self.assertEqual(self.totals[stage], totals)
 
+    def test_trace_counts(self):
+        for stage, fault in itertools.product(('repeat', *PROVIDER_STAGES), ('cutoff', 'executed', 'empty')):
+            with self.subTest(stage=stage, fault=fault):
+                self.matrix(stage + '-' + fault)
+                self.assertEqual(self.totals[stage], [4, 6] if stage == 'repeat' else [12, 18])
+
+    def test_provider_bytes(self):
+        for stage, when in itertools.product(PROVIDER_STAGES, ('before', 'after')):
+            with self.subTest(stage=stage, when=when):
+                self.matrix(stage + '-' + when)
+                for phase in PROVIDER_STAGES:
+                    self.assertEqual(self.totals[phase], [16 if phase == stage else 18, 18])
+
     def test_changed_files_despite_correct_trace(self):
-        for fault, stage in [('replay', 'provider-reuse'), ('disk', 'edit'), ('restore-image', 'restore')]:
+        for fault, stage in [('disk', 'edit'), ('restore-image', 'restore')]:
             with self.subTest(fault=fault):
                 self.matrix(fault)
                 ok, total = self.totals[stage]
