@@ -598,7 +598,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
     return Initializer{type, builder.add(ast::ValueInit{info}, 2), open};
   };
-  const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, ScalarInitializerRange range)
+  const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, ScalarInitializerRange range,
+                                         LiteralStorage* literals = nullptr)
       -> std::expected<Initializer, IntReturnBodyError> {
     if (range.empty_braces()) return empty_initializer(type, range.begin - 1);
     const auto init = range.begin;
@@ -615,6 +616,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // enumerator at its own type before the assignment conversion.
     auto calls = call_context(true);
     if (enum_call && in.types.is<ast::TEnum>(type)) calls.enum_call.emplace(*enum_call);
+    calls.pending_literals = literals;
     calls.destination = type;
     const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
                                               ResolveIntLocal{read}, &calls);
@@ -932,7 +934,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     };
     return list_initializer(local.type, false, Initializer{local.type});
   };
-  const auto scalar_initializer = [&](ast::NameId name, ast::QualType type, u32& pos, bool is_static)
+  const auto scalar_initializer = [&](ast::NameId name, ast::QualType type, u32& pos, bool is_static,
+                                      LiteralStorage* literals)
       -> std::expected<Initializer, IntReturnBodyError> {
     const auto zero = [&] {
       return Initializer{.type = type, .constant = static_scalar_zero(in, target, type)};
@@ -962,7 +965,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{.type = type, .constant = *constant};
     }
 
-    return automatic_initializer(name, type, *range);
+    return automatic_initializer(name, type, *range, literals);
   };
   const auto simple_integer_record = [&](const LocalStructBinding& record) {
     // N3096 §§6.3.1.1–3, 6.7.10. The ordinary automatic initializer
@@ -1223,6 +1226,66 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const ast::ExprInfo info{local.type, ast::ValueCategory::prvalue, 0};
     return Initializer{local.type, builder.add(ast::InitList{info, builder.list(rows)}, pos - init), init};
   };
+  struct LabelPoint {
+    ast::NameId name;
+    u32 at;
+    JumpPath path;
+    ast::EntityId scope = ast::EntityId::none;
+  };
+  std::vector<LabelPoint> labels, jumps;
+  // Bound linear lookup and the cleanup snapshots kept by native lowering.
+  u32 remaining_snapshots = 65536;
+  // N3096 §§6.2.4, 6.5.2.5. Each expanded occurrence owns one
+  // unnamed local per activation. Its lifetime starts before any label
+  // or branch. The initializer remains in the written expression.
+  std::vector<ast::Child> literal_storage;
+  const auto literal_record = [&](u32 tag, u32 brace) -> std::expected<IntExpression, IntExpressionError> {
+    using enum IntExpressionProblem;
+    // N3096 §§6.2.3, 6.5.2.5. Only an explicit struct specifier
+    // bypasses ordinary shadowing of an alias with the same spelling.
+    const bool tagged = kind(tag - begin - 1) == kw_struct;
+    const auto alias = tagged ? std::nullopt : record_alias(tag - begin);
+    if (!tagged && (!alias || ast::cv_of(in.canonical(*alias)) != ast::Cv::none))
+      return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
+    const auto record = local_types ? local_types->named(tag, alias) : std::nullopt;
+    if (alias && !record) return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
+    if (!record || !record->align) return std::unexpected(IntExpressionError{tag, incomplete_compound_literal_type});
+    // Reuse the by-value layout check for fixed int arrays too. The
+    // declaration initializer already emits their typed ValueInit.
+    const auto* layout = lookup_member ? lookup_member->complete(record->type) : nullptr;
+    if (!(layout && layout->integer_parameter_shape) && !simple_integer_record(*record))
+      return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
+    // Charge both the automatic slot and aggregate copy scratch. Reuse
+    // the local declaration initializer's expansion and storage checks.
+    auto pos = brace - begin;
+    if (!charge_records(*record, 2)) return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
+    const auto init = record_initializer(in.names.intern(""), *record, pos);
+    if (!init) {
+      const auto& error = init.error();
+      if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
+        return std::unexpected(IntExpressionError{error.token, *problem, std::nullopt, std::nullopt,
+                                                  error.prior_token, error.callee_token});
+      return std::unexpected(IntExpressionError{error.token, unsupported_compound_literal_initializer});
+    }
+    return IntExpression{init->node, record->type};
+  };
+  const auto publish_literals = [&](const LiteralStorage& pending, u32 at) -> std::expected<void, IntReturnBodyError> {
+    const auto count = pending.slots.size();
+    if (!count) return {};
+    // Earlier labels and gotos also carry these block-entry lifetimes.
+    const auto cost = (labels.size() + jumps.size()) * count;
+    if (cost > remaining_snapshots) return failure(label_budget_exceeded, at);
+    remaining_snapshots -= u32(cost);
+    const auto name = in.names.intern("");
+    for (const auto type : pending.slots) {
+      const auto slot = u32(locals.size());
+      const auto declaration = builder.add(ast::LocalVar{slot, {}, ast::EntityId::none}, 0);
+      locals.push_back({name, type, ast::EntityId::none, declaration, ast::local_flag::indeterminate});
+      const auto storage = builder.add(ast::DeclStmt{builder.list({{declaration, 0}})}, 0);
+      literal_storage.push_back({storage, 0});
+    }
+    return {};
+  };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
     BuiltinSpecifiers specs;
@@ -1320,7 +1383,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool record_array = tagged && type == base && kind(pos + 1) == l_square;
       if (tagged && is_static && !record_array) return failure(unsupported_local_declarator, pos);
       const bool record_init = tagged && type == base && kind(pos + 1) == equal;
-      const bool record_copy = record_init && kind(pos + 2) == identifier;
+      const bool literal_copy = record_init && !scope.nested && kind(pos + 2) == l_paren;
+      const bool record_copy = literal_copy || (record_init && kind(pos + 2) == identifier);
       const bool record_list = record_init && kind(pos + 2) == l_brace;
       if (tagged && type == base) {
         const bool initialized = record_copy || record_list || record_array;
@@ -1484,10 +1548,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!array) slots.insert_or_assign(name, Binding{name_token, index});
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
       if (record_list) ++pos;  // Skip the assignment token.
+      LiteralStorage pending{literal_record};
       const auto init = record_list ? record_initializer(name, *tagged, pos)
                       : record_array ? record_array_initializer(index, name_token, pos, *tagged, is_static)
                       : array ? array_initializer(index, name_token, pos, is_static, alias_bound)
-                              : scalar_initializer(name, type, pos, is_static);
+                              : scalar_initializer(name, type, pos, is_static, literal_copy ? &pending : nullptr);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
       auto& local = locals[index];
@@ -1520,6 +1585,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         local.decl = builder.add(ast::LocalVar{index, initializer, ast::EntityId::none}, pos + 1 - first);
         vars.push_back({local.decl, first - at});
       }
+      // Publish before the next declarator reserves its own local index.
+      if (const auto stored = publish_literals(pending, name_token); !stored)
+        return std::unexpected(stored.error());
       if (kind(pos++) == semi) break;
     }
     return success(std::pair{builder.add(ast::DeclStmt{builder.list(vars)}, pos - at), pos});
@@ -1816,66 +1884,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       has_goto = std::ranges::any_of(tokens, [](const auto& t) { return t.kind == kw_goto; });
     return !*has_goto;
   };
-  struct LabelPoint {
-    ast::NameId name;
-    u32 at;
-    JumpPath path;
-    ast::EntityId scope = ast::EntityId::none;
-  };
-  std::vector<LabelPoint> labels, jumps;
-  // Bound linear lookup and the cleanup snapshots kept by native lowering.
-  u32 remaining_snapshots = 65536;
-  // N3096 §§6.2.4, 6.5.2.5. Each expanded occurrence owns one
-  // unnamed local per activation. Its lifetime starts before any label
-  // or branch. The initializer remains in the written expression.
-  std::vector<ast::Child> literal_storage;
-  const auto literal_record = [&](u32 tag, u32 brace) -> std::expected<IntExpression, IntExpressionError> {
-    using enum IntExpressionProblem;
-    // N3096 §§6.2.3, 6.5.2.5. Only an explicit struct specifier
-    // bypasses ordinary shadowing of an alias with the same spelling.
-    const bool tagged = kind(tag - begin - 1) == kw_struct;
-    const auto alias = tagged ? std::nullopt : record_alias(tag - begin);
-    if (!tagged && (!alias || ast::cv_of(in.canonical(*alias)) != ast::Cv::none))
-      return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
-    const auto record = local_types ? local_types->named(tag, alias) : std::nullopt;
-    if (alias && !record) return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
-    if (!record || !record->align) return std::unexpected(IntExpressionError{tag, incomplete_compound_literal_type});
-    // Reuse the by-value layout check for fixed int arrays too. The
-    // declaration initializer already emits their typed ValueInit.
-    const auto* layout = lookup_member ? lookup_member->complete(record->type) : nullptr;
-    if (!(layout && layout->integer_parameter_shape) && !simple_integer_record(*record))
-      return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
-    // Charge both the automatic slot and aggregate copy scratch. Reuse
-    // the local declaration initializer's expansion and storage checks.
-    auto pos = brace - begin;
-    if (!charge_records(*record, 2)) return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
-    const auto init = record_initializer(in.names.intern(""), *record, pos);
-    if (!init) {
-      const auto& error = init.error();
-      if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
-        return std::unexpected(IntExpressionError{error.token, *problem, std::nullopt, std::nullopt,
-                                                  error.prior_token, error.callee_token});
-      return std::unexpected(IntExpressionError{error.token, unsupported_compound_literal_initializer});
-    }
-    return IntExpression{init->node, record->type};
-  };
-  const auto publish_literals = [&](const LiteralStorage& pending, u32 at, ParsedNode result) -> ParsedNode {
-    const auto count = pending.slots.size();
-    if (!result || !count) return result;
-    // Earlier labels and gotos also carry these block-entry lifetimes.
-    const auto cost = (labels.size() + jumps.size()) * count;
-    if (cost > remaining_snapshots) return failure(label_budget_exceeded, at);
-    remaining_snapshots -= u32(cost);
-    const auto name = in.names.intern("");
-    for (const auto type : pending.slots) {
-      const auto slot = u32(locals.size());
-      const auto declaration = builder.add(ast::LocalVar{slot, {}, ast::EntityId::none}, 0);
-      locals.push_back({name, type, ast::EntityId::none, declaration, ast::local_flag::indeterminate});
-      const auto storage = builder.add(ast::DeclStmt{builder.list({{declaration, 0}})}, 0);
-      literal_storage.push_back({storage, 0});
-    }
-    return result;
-  };
   const auto statement = [&](this auto&& parse, u32 at, u32 nesting, Control* enclosing, Scope* block = nullptr) -> ParsedNode {
     const auto token = kind(at);
     if (token == semi) return std::pair{builder.add(ast::ExprStmt{}, 1), at + 1};
@@ -1928,14 +1936,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           store->assigned.emplace(assigned_slot);
       }
       auto result = operation_statement(at, *semicolon, OperationSite::statement, store, literals);
-      return publish_literals(pending, at, std::move(result));
+      if (!result) return result;
+      if (const auto stored = publish_literals(pending, at); !stored) return std::unexpected(stored.error());
+      return result;
     }
     if (token == kw_return) {
       const auto semicolon = return_end(at);
       if (!semicolon) return std::unexpected(semicolon.error());
       const auto result = build_return(at, *semicolon, allow_assigned_reads(enclosing), literals);
       if (!result) return std::unexpected(result.error());
-      return publish_literals(pending, at, std::pair{*result, *semicolon + 1});
+      if (const auto stored = publish_literals(pending, at); !stored) return std::unexpected(stored.error());
+      return std::pair{*result, *semicolon + 1};
     }
     if (token != l_brace && token != kw_if && token != kw_while && token != kw_for && token != kw_do &&
         token != kw_switch && token != kw_case && token != kw_default && !label)

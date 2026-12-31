@@ -32,10 +32,18 @@ static ast::u32 expression_end(std::span<const lex::Tok> tokens, ast::u32 pos, l
   using enum lex::Tk;
   // Only an outer comma separates declarators or elements. A conditional's
   // middle operand may itself contain a comma (N3096 §6.5.15).
-  ast::u32 depth = 0, questions = 0;
+  ast::u32 depth = 0, questions = 0, braces = 0;
   for (; pos < tokens.size(); ++pos) {
     const auto token = tokens[pos].kind;
-    if (token == semi || token == eof || token == r_brace) break;
+    if (token == semi || token == eof) break;
+    // A compound literal owns its commas and closing brace, even
+    // in the last clause of an enclosing list (N3096 §6.5.2.5).
+    if (token == l_brace && (braces || (pos && tokens[pos - 1].kind == r_paren))) ++braces;
+    if (braces) {
+      if (token == r_brace) --braces;
+      continue;
+    }
+    if (token == r_brace) break;
     if (!depth && (token == closing || (comma_separates && token == comma && !questions))) break;
     if (!depth && token == question) ++questions;
     if (!depth && questions && token == colon) --questions;
@@ -2920,7 +2928,7 @@ private:
     const auto designator = [&]() -> Expression {
       // N3096 §§6.3.2.1, 6.5.2.2, 6.5.16.1. Check literal
       // identity and load the lvalue just like a named source.
-      if ((argument || assignment || result) && kind() == Tk::l_paren)
+      if (kind() == Tk::l_paren)
         if (const auto brace = compound_literal_brace(region_, pos_, end_))
           return compound_literal(depth, *brace, true);
       if (kind() == Tk::identifier && calls_->find_slot &&
