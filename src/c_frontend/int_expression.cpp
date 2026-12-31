@@ -1362,6 +1362,14 @@ private:
         // Only an unevaluated sizeof operand can use an object's type.
         if (constant_ && !unevaluated_) return failure(unresolved_identifier);
         if (constant_ && !resolve_ && (!calls_ || !calls_->lookup_object)) return failure(unsupported_identifier_operand);
+        // N3096 §§6.5.3.3, 6.5.9, 6.5.13–14. A complete predicate
+        // operand reads the same callback slot as an indirect call.
+        if (!constant_ && (comparison_site_ == pos_ || negated_name_ == pos_)) {
+          if (const auto parameter = callback_parameter(name)) {
+            ++pos_;
+            return *parameter;
+          }
+        }
         // N3096 §6.3.2.1. Completed arrays decay here. Scalar objects
         // remain designators until the surrounding operator is known.
         if (calls_ && calls_->find_slot) {
@@ -3225,8 +3233,12 @@ private:
         // matching the field may bypass the ordinary null conversion.
         if (callback_pointer(left->type) || callback_pointer(right->type)) {
           using enum IntExpressionProblem;
-          const bool field_left = left->member_declaration.has_value();
-          if (field_left == right->member_declaration.has_value())
+          // A callback parameter can use the same null conversion as
+          // a member. Keep field-specific checking for two pointer values.
+          const bool field_left = left->member_declaration.has_value() ||
+                                  (!right->member_declaration && callback_pointer(left->type));
+          if (left->member_declaration.has_value() == right->member_declaration.has_value() &&
+              lp && rp && !left->constant_token && !right->constant_token)
             return failure_at(right_at - 1, unsupported_infix_operator);
           const auto& field = field_left ? *left : *right;
           const auto& other = field_left ? *right : *left;

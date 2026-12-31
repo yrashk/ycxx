@@ -12926,6 +12926,85 @@ void static_table_enumerators() {
   }
 }
 
+// #4778. N3096 §§6.5.3.3 and 6.5.13–14. Only the false edge
+// of the first test evaluates !cb. The callback is invoked separately.
+void callback_parameter_guards() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string status = "typedef enum { Failed = -1, Done = 7 } Status;\n";
+  const std::string callback = "typedef void (*Visit)(void *);\n";
+  const auto first = status + callback;
+  const auto moved = callback + "typedef enum { Failed = -3, Done = 11 } Status;\n";
+  const auto root = std::string(field_include) +
+      "Status run(Visit cb, void *ctx, int stop) { if (stop || !cb) return Failed; cb(ctx); return Done; }\n"
+      "int missing(Visit cb) { return !cb; }\n";
+  field_edits(root, first, moved, {{status + "typedef void (*Visit)(int);\n", "ctx);"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto& run = unit.functions.front();
+    const auto& missing = unit.functions.back();
+    const auto slots = in.seqs.elements(run.body.locals);
+    if (slots.size() != 3 || !tree.is<ast::Compound>(missing.body.tree)) return false;
+    const auto pointer = in.canonical(slots.front().type);
+    if (!ast::is_pointer(in, pointer) || !in.types.is<ast::TFunction>(in.canonical(ast::pointee_of(in, pointer))))
+      return false;
+    const auto body = tree.children(tree.get<ast::Compound>(missing.body.tree).stmts);
+    if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+    const auto expr = tree.get<ast::Return>(body.front().id).value;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto promote = tree.get<ast::ImplicitConversion>(expr.id);
+    if (promote.conversion != ast::ConversionKind::integral || promote.info.type != ast::builtin(in, ast::Builtin::int_) ||
+        !tree.is<ast::Unary>(promote.operand.id)) return false;
+    const auto negate = tree.get<ast::Unary>(promote.operand.id);
+    if (negate.op != ast::UnaryOp::not_ || !tree.is<ast::ImplicitConversion>(negate.operand.id)) return false;
+    const auto truth = tree.get<ast::ImplicitConversion>(negate.operand.id);
+    if (truth.conversion != ast::ConversionKind::boolean || !tree.is<ast::ImplicitConversion>(truth.operand.id))
+      return false;
+    const auto read = tree.get<ast::ImplicitConversion>(truth.operand.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+        !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find("Failed"))});
+    if (!site || site->path != field_header || site->offset != layout.find("Failed")) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, run.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    const auto entry = ir::BlockId{0};
+    const auto branch = g.terminator(entry);
+    const auto edges = g.succs_of(branch);
+    if (g.node(branch).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target ||
+        std::ranges::count(g.nodes, ir::Op::call_ind, &ir::Node::op) != 1) return false;
+    unsigned tests = 0;
+    for (auto block : {entry, edges[1].target}) {
+      for (auto node : g.nodes_of(block)) {
+        if (g.node(node).op == ir::Op::call_ind) return false;
+        if (g.node(node).op != ir::Op::tobool) continue;
+        const auto input = g.operands_of(node).front();
+        if (g.value(input).type != ir::Ty::of(pointer)) continue;
+        if (block == entry || g.value(input).param || g.node(ir::NodeId(g.value(input).def)).op != ir::Op::load)
+          return false;
+        ++tests;
+      }
+    }
+    return tests == 1;
+  });
+  pl::Session s;
+  const auto compare = first + "int absent(Visit cb) { return cb == 0 || 0 == cb; }";
+  source(s, field_file, compare);
+  check(s.get<pl::Tu>({tu}).object.has_value(), compare);
+  const auto reject = [&](const std::string& body, std::string_view token) {
+    const auto text = first + "int test(Visit cb, void *ctx) { " + body + " }";
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject("return !(cb + 1);", "cb +");
+  reject("if (!cb) return 1; { int cb = 0; cb(ctx); } return 0;", "cb(ctx)");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21338,6 +21417,7 @@ int main(int argc, char** argv) {
     block_static_record_tables();
     tagless_block_tables();
     static_table_enumerators();
+    callback_parameter_guards();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
