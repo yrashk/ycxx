@@ -9840,6 +9840,95 @@ void elided_record_initializers(const ast::Target& target, ast::Compatibility mo
   check(before && edit(false) == before, "repair restores both original field selections and array values");
 }
 
+// #4811. N3096 §§6.2.3, 6.7.10. Continue inside the child,
+// then resume in its parent. A later field selection preserves siblings.
+void nested_auto_fields(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/nested-auto/use.c";
+  constexpr auto header = "/nested-auto/fields.h";
+  const std::string first = "struct Inner { int left; int mid; int right; };\n"
+                            "struct Outer { int head; struct Inner child; int tail; };\n";
+  auto missing = first;
+  missing.replace(first.find("mid"), 3, "other");
+  const std::string prefix = "#include \"fields.h\"\nint read(void) { struct Outer row = {";
+  const std::string clauses = ".child = {1, 2, 3}, .child.mid = 4, 5, 6, .head = 7, ";
+  const std::string end = "}; return row.child.mid; }\n";
+  const auto partial = prefix + clauses + ".child.left = 8" + end;
+  const auto whole = prefix + clauses + ".child = {.left = 8}" + end;
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& shapes = session.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 1 || shapes.size() != 2) return false;
+    for (auto name : {"head", "child", "mid", "left"}) {
+      const auto token = std::format(".{}", name);
+      for (auto at = text.find(token); at != std::string::npos; at = text.find(token, at + 1)) {
+        const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(at + 1)});
+        if (!site || site->path != header || site->offset != first.find(name)) return false;
+      }
+    }
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 1 || !tree.is<ast::LocalVar>(locals.front().decl)) return false;
+    const auto outer = in.intern_type(ast::TClass{shapes[1].entity});
+    const auto inner = in.intern_type(ast::TClass{shapes[0].entity});
+    const auto init = tree.get<ast::LocalVar>(locals.front().decl).init.id;
+    if (locals.front().type != outer || !tree.is<ast::InitList>(init)) return false;
+    const auto list = tree.get<ast::InitList>(init);
+    const auto fields = tree.children(list.elems);
+    if (list.info.type != outer || fields.size() != 3 || !tree.is<ast::InitList>(fields[1].id)) return false;
+    const auto child = tree.get<ast::InitList>(fields[1].id);
+    const auto values = tree.children(child.elems);
+    if (child.info.type != inner || values.size() != 3) return false;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto matches = [&](ast::NodeId id, unsigned expected) {
+      if (!expected) return tree.is<ast::ValueInit>(id) && tree.get<ast::ValueInit>(id).info.type == integer;
+      return tree.is<ast::Literal>(id) && tree.get<ast::Literal>(id).value == ast::int_value(in, target, integer, expected);
+    };
+    const auto& ir = session.get<pl::FunctionIr>({tu, fn.entity});
+    return matches(fields[0].id, 7) && matches(fields[2].id, 6) && matches(values[0].id, 8) &&
+           matches(values[1].id, text == partial ? 4 : 0) && matches(values[2].id, text == partial ? 5 : 0) &&
+           ir.body && ycxx::ir::verify(*ir.body);
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  const auto edit = [&](const std::string& text, const std::string& types, std::string_view error = {}) {
+    pl::Session cold;
+    for (auto* session : {&warm, &cold}) {
+      session->set_source(tu, file, text, "use.o", {}, config);
+      session->db().set<pp::FileContent>(pp::path_id(header), types);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (error.empty())
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "nested designators retain their own field bindings and normalize both typed lists");
+      else
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.find(error) &&
+              !session->get<pl::Tu>({tu}).object, text);
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident nested field edits agree with cold compilation");
+    return object;
+  };
+  const auto before = edit(partial, first);
+  const auto after = edit(whole, first);
+  check(before && after && before != after, "only replacing the entire child clears its middle and last fields");
+  edit(partial, missing, "mid");
+  // A later designation must not bypass unsupported volatile
+  // initialization of an omitted child (N3096 §§6.7.3, 6.7.10).
+  auto qualified = first;
+  qualified.insert(first.find("struct Inner child"), "volatile ");
+  warm.set_source(tu, file, prefix + ".tail = 1}; return 0; }\n", "use.o", {}, config);
+  warm.db().set<pp::FileContent>(pp::path_id(header), qualified);
+  check(warm.get<pl::TuFront>(tu).has_errors() && !warm.get<pl::Tu>({tu}).object,
+        "skipped volatile children still require qualified initialization");
+  edit(prefix + ".child.right = 3, 4, 55" + end, first, "55");
+  edit(prefix + ".child = {1, 2, 3, 44}" + end, first, "44");
+  check(before && edit(partial, first) == before, "repair restores the original nested initializer and bindings");
+}
+
 // #4800. N3096 §§6.2.1, 6.2.3, 6.5.2.5, 6.7.8 and 6.7.10.
 // The spelled typedef owns the source reference. The object and
 // pointer argument share the canonical type of the underlying record.
@@ -11519,6 +11608,7 @@ int main() {
       static_row_designators(*target, mode);
       indexed_record_initializers(*target, mode);
       elided_record_initializers(*target, mode);
+      nested_auto_fields(*target, mode);
       record_literal_typedefs(*target, mode);
       mixed_integer_record_literals(*target, mode);
       record_literal_copies(*target, mode);

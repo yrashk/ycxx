@@ -967,11 +967,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
 
     return automatic_initializer(name, type, *range, literals);
   };
-  const auto simple_integer_record = [&](const LocalStructBinding& record) {
+  const auto simple_integer_record = [&](this auto&& check, const LocalStructBinding& record, bool nested = false) -> bool {
     // N3096 §§6.3.1.1–3, 6.7.10. The ordinary automatic initializer
     // converts each value to its own field type before aggregate storage.
     return !record.flexible && std::ranges::all_of(record.members, [&](const auto& field) {
-      return !field.bit_width && admitted_integer_value(in, in.canonical(field.type));
+      const auto type = in.canonical(field.type);
+      if (field.bit_width || ast::cv_of(type) != ast::Cv::none) return false;
+      if (nested && local_types && in.types.is<ast::TClass>(type)) {
+        const auto child = local_types->nested(type);
+        return child && check(*child, false);
+      }
+      return admitted_integer_value(in, type);
     });
   };
   // N3096 §6.7.10. Each brace pair owns its child offsets. Positional
@@ -995,7 +1001,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       remaining_elements -= u32(record.members.size());
       // Preserve the original source base for surviving expressions,
       // just as for an overwritten element of a multidimensional array.
-      if (partial && partial->node != ast::NodeId::none) {
+      if (partial && partial->node != ast::NodeId::none &&
+          ast::kind_of(partial->node) == ast::Nodes::index_of<ast::InitList>()) {
         init = partial->at;
         const auto old = builder.children(builder.get<ast::InitList>(partial->node).elems);
         elements.assign(old.begin(), old.end());
@@ -1006,10 +1013,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // before replacing them. Only effect-free integer values may move.
     bool designated = false;
     for (std::size_t i = 0; i < record.members.size() || kind(pos) == period; ++i) {
+      bool chained = false;
       if (kind(pos) == period) {
         if (!lookup_member || !local_types) return failure(unsupported_local_initializer, pos);
         if (!designated) {
-          if (!simple_integer_record(record)) return failure(unsupported_local_initializer, pos);
+          if (!simple_integer_record(record, !is_static)) return failure(unsupported_local_initializer, pos);
           designated = true;
         }
         if (kind(++pos) != identifier) return failure(unsupported_local_initializer, pos);
@@ -1018,8 +1026,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           return failure(unsupported_local_initializer, pos);
         i = field->ordinal;
         local_types->note_designator(begin + pos, field->declaration_token);
-        if (kind(++pos) != equal) return failure(unsupported_local_initializer, pos);
-        if (kind(++pos) == r_brace) return failure(unsupported_local_initializer, pos);
+        chained = kind(++pos) == period;
+        if (!chained) {
+          if (kind(pos) != equal) return failure(unsupported_local_initializer, pos);
+          if (kind(++pos) == r_brace) return failure(unsupported_local_initializer, pos);
+        }
       }
       const auto& member = record.members[i];
       const auto type = in.canonical(member.type);
@@ -1059,7 +1070,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // any earlier slot. Validate every written clause and fill
       // omissions only after visiting the entire list.
       if (kind(pos) == r_brace) continue;
-      if (is_static) {
+      if (chained) {
+        // N3096 §6.7.10. A path continues in the existing child.
+        // A new brace pair below instead replaces the entire child.
+        if (!child || is_static) return failure(unsupported_local_initializer, pos + 1);
+        const Initializer prior{type, elements[i].id, init + elements[i].at};
+        const auto field = parse(name, *child, pos, false, &prior);
+        if (!field) return std::unexpected(field.error());
+        elements[i] = {field->node, field->at - init};
+      } else if (is_static) {
         const auto range = scalar_initializer_range(tokens, pos);
         if (!range) return failure(unsupported_local_initializer, range.error());
         const auto value = static_initializer(type, *range);
@@ -1107,10 +1126,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         pos = range->next;
       }
       // N3096 §6.7.10. Without braces, the next designator belongs
-      // to the enclosing array. Leave its comma for the row cursor.
+      // to the enclosing aggregate. Leave its comma for that cursor.
       if (partial && (i + 1 == record.members.size() || kind(pos) != comma ||
-                      kind(pos + 1) == l_square || kind(pos + 1) == r_brace)) break;
-      if (partial && kind(pos + 1) == period) return failure(unsupported_local_initializer, pos + 1);
+                      kind(pos + 1) == l_square || kind(pos + 1) == period || kind(pos + 1) == r_brace)) break;
       if (kind(pos) == comma) ++pos;
       else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
     }
