@@ -10283,19 +10283,19 @@ void returned_enum_field_assignments() {
   static_assert(ast::relation<ast::ScalarAssign>(0, 1) == ast::Relation::unsequenced &&
                 ast::relation<ast::ScalarAssign>(1, 0) == ast::Relation::unsequenced);
   const auto root = std::string(field_include) +
-      "enum Result set(struct Box *p) { return (p->status = Ready); }\n"
+      "Result set(struct Box *p) { return (p->status = Ready); }\n"
       "int next(struct Box *p) { return (p->status = Ready) + 1; }\n"
       "int select_status(struct Box *p, int n) { return n ? (p->status = Ready) : 0; }\n";
-  const std::string values = "enum Result { Failed = -1, Ready = 3 };\n";
-  const std::string fields = "struct Box { enum Result status; int pad; };\n";
+  const std::string values = "typedef enum { Failed = -1, Ready = 3 } Result;\n";
+  const std::string fields = "struct Box { Result status; int pad; };\n";
   const auto first = values + fields;
-  const std::string moved = "\nenum Result { Failed = -1, Ready = 17 };\n"
-                            "struct Box { int pad; enum Result status; };\n";
+  const std::string moved = "\ntypedef enum { Failed = -1, Ready = 17 } Result;\n"
+                            "struct Box { int pad; Result status; };\n";
   field_edits(root, first, moved,
-      {{values + "struct Box { const enum Result status; };\n", "="},
-       {values + "struct Box { volatile enum Result status; };\n", "status"},
-       {values + "struct Box { enum Result other; };\n", "status"},
-       {"enum Result { Failed = -1, Other = 3 };\n" + fields, "Ready"}},
+      {{values + "struct Box { const Result status; };\n", "="},
+       {values + "struct Box { volatile Result status; };\n", "status"},
+       {values + "struct Box { Result other; };\n", "status"},
+       {"typedef enum { Failed = -1, Other = 3 } Result;\n" + fields, "Ready"}},
       [&](pl::Session& s, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     if (unit.front_failed || unit.functions.size() != 3) return false;
@@ -10404,7 +10404,7 @@ void returned_enum_field_assignments() {
       } else {
         if (!tree.is<ast::Conditional>(expr.id)) return false;
         const auto choice = tree.get<ast::Conditional>(expr.id);
-        if (choice.info.type != integer || !normalized(choice.then_.)) return false;
+        if (choice.info.type != integer || !normalized(choice.then_)) return false;
       }
       const auto& lowered = s.get<pl::FunctionIr>({tu, helper.entity});
       if (!lowered.body || !ir::verify(*lowered.body)) return false;
@@ -10427,7 +10427,7 @@ void returned_enum_field_assignments() {
     return true;
   });
   pl::Session s;
-  const auto frozen = first + "enum Result set(const struct Box *p) { return (p->status = Ready); }";
+  const auto frozen = first + "Result set(const struct Box *p) { return (p->status = Ready); }";
   source(s, field_file, frozen);
   const auto& front = s.get<pl::TuFront>(tu);
   check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
