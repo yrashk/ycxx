@@ -1437,7 +1437,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return slot < written_record_pointers.size() &&
            written_record_pointers[slot].unconditional_at > last_named_label;
   };
-  const auto build_return = [&](u32 at, u32 semicolon_at, bool outside_loop_and_switch) -> std::expected<ast::NodeId, IntReturnBodyError> {
+  const auto build_return = [&](u32 at, u32 semicolon_at, bool allow_assigned_reads) -> std::expected<ast::NodeId, IntReturnBodyError> {
     if (returns_void) return success(builder.add(ast::Return{}, 2));
     const u32 expression_at = at + 1;
     // N3096 §§6.3.2.3, 6.8.6.4. Let the ordinary pointer conversion
@@ -1481,7 +1481,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.3.1.3, 6.8.6.4. Enumerator lookup yields the integer
     // operand. Convert to the nominal result as for an enum field store.
     auto calls = call_context(true);
-    if (outside_loop_and_switch) calls.assigned_slot.emplace(assigned_slot);
+    if (allow_assigned_reads) calls.assigned_slot.emplace(assigned_slot);
     // A returned direct call checks enum formals against the same
     // visible prototype group as a discarded call (N3096 §6.5.2.2).
     if (enum_call) calls.enum_call.emplace(*enum_call);
@@ -1646,14 +1646,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto close = clause_end(at + 2);
     return kind(close) == r_paren && kind(close + 1) == semi && kind(close + 2) == kw_return;
   };
-  const auto condition = [&](u32 condition_at, u32 close_paren, bool straight_if = false)
+  const auto condition = [&](u32 condition_at, u32 close_paren, bool allow_assigned_reads, bool straight_if = false)
       -> std::expected<ast::NodeId, IntReturnBodyError> {
     // N3096 §§6.8.4.1, 6.8.5. Scalar conditions use ordinary names
     // regardless of the enclosing function's return type.
     auto calls = call_context(true);
-    // N3096 §§6.3.2.1, 6.5.2.3. The preceding assignment dominates
-    // a straight-line field test independently of what its arm does.
-    if (straight_if) calls.assigned_slot.emplace(assigned_slot);
+    // N3096 §§6.3.2.1, 6.5.2.3. Field reads use the same proof
+    // as stores, independently of what the controlled statement does.
+    if (allow_assigned_reads) calls.assigned_slot.emplace(assigned_slot);
     if (straight_if && starts_returning_arm(close_paren + 1)) {
       calls.returning_guard = true;
       if (enum_call) calls.enum_call.emplace(*enum_call);
@@ -1676,6 +1676,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   struct Control {
     Selection* selection;
     bool in_loop;
+  };
+  // N3096 §§6.8.4–6. A switch can dispatch past a store. A goto into
+  // a loop can bypass it even via a later label and the back edge.
+  // Otherwise an unconditional store before the loop dominates the
+  // body and tests. Never publish a loop store as unconditional.
+  const auto allow_assigned_reads = [&](const Control* control) {
+    if (!control) return true;
+    if (control->selection || written_record_pointers.empty()) return false;
+    if (!has_goto)
+      has_goto = std::ranges::any_of(tokens, [](const auto& t) { return t.kind == kw_goto; });
+    return !*has_goto;
   };
   struct LabelPoint {
     ast::NameId name;
@@ -1730,12 +1741,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         const bool local_path = !enclosing && block && !straight;
         store.emplace(&written_record_pointers, straight || local_path ? at : 0u,
                       local_path ? block->first_local : 0u);
-        // N3096 §§6.8.5–6. A store before a structured loop dominates
-        // every iteration. A jump into the loop could bypass it even at
-        // a later label via the back edge. Never publish a loop store.
-        if (enclosing && !enclosing->selection && !written_record_pointers.empty() && !has_goto)
-          has_goto = std::ranges::any_of(tokens, [](const auto& t) { return t.kind == kw_goto; });
-        if (!enclosing || (!enclosing->selection && has_goto == false))
+        if (allow_assigned_reads(enclosing))
           store->assigned.emplace(assigned_slot);
       }
       return operation_statement(at, *semicolon, OperationSite::statement, store);
@@ -1743,7 +1749,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (token == kw_return) {
       const auto semicolon = return_end(at);
       if (!semicolon) return std::unexpected(semicolon.error());
-      const auto result = build_return(at, *semicolon, !enclosing);
+      const auto result = build_return(at, *semicolon, allow_assigned_reads(enclosing));
       if (!result) return std::unexpected(result.error());
       return success(std::pair{*result, *semicolon + 1});
     }
@@ -1879,7 +1885,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(test_end) != semi) return failure(expected_for_header_semicolon, test_end);
       ast::Child truth, increment;
       if (test_at != test_end) {
-        const auto test = condition(test_at, test_end);
+        const auto test = condition(test_at, test_end, allow_assigned_reads(&loop_context));
         if (!test) return std::unexpected(test.error());
         truth = {*test, test_at - at};
       }
@@ -1918,7 +1924,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return std::unexpected(IntReturnBodyError{begin + close, IntExpressionProblem::unsupported_token});
     if (kind(close) != r_paren) return failure(looping ? expected_while_close_paren : expected_if_close_paren, close);
     // A jump into a loop below a nested guard can reach it on a back edge.
-    const auto test = condition(control + 2, close, straight && token == kw_if);
+    const auto test = condition(control + 2, close, allow_assigned_reads(looping ? &loop_context : enclosing),
+                                straight && token == kw_if);
     if (!test) return std::unexpected(test.error());
     const ast::Child truth{*test, control + 2 - at};
     if (post_test) {

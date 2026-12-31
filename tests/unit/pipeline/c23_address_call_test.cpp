@@ -12075,6 +12075,78 @@ void enum_call_field_stores() {
   reject(first + "int f(struct Box *p) { p->status = compute(p) + 1; return 0; }", "+");
 }
 
+// #4767. N3096 §§6.3.2.1, 6.5.2.3, 6.5.15 and 6.8.4–6.
+// One store dominates the nested test, conditional return and loop test.
+void assigned_pointer_loop_reads() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string user = "struct Hidden; struct User { struct Hidden *opaque; };\n";
+  const auto first = user + "typedef struct State { int active; int key; int pad; } State;\n";
+  const auto moved = user + "typedef struct State { int pad; int active; int key; } State;\n";
+  const std::string start = "int test(struct User *s, int n) { State *p; ";
+  const std::string assign = "p = (State *)s->opaque; ";
+  const std::string loop = "do { if (p->active) return p->key ? 7 : 3; } while (p->active); return n; }\n";
+  const auto root = field_include + start + assign + loop;
+  field_edits(root, first, moved,
+      {{user + "typedef struct State { int active; int other; } State;\n", "key"},
+       {user + "typedef struct State { int other; int key; } State;\n", "active"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 4 || !tree.is<ast::Do>(body[2].id)) return false;
+    const auto repeat = tree.get<ast::Do>(body[2].id);
+    if (!tree.is<ast::Compound>(repeat.body.id)) return false;
+    const auto block = tree.children(tree.get<ast::Compound>(repeat.body.id).stmts);
+    if (block.size() != 1 || !tree.is<ast::If>(block.front().id)) return false;
+    const auto branch = tree.get<ast::If>(block.front().id);
+    if (!tree.is<ast::Return>(branch.then_.id)) return false;
+    const auto result = tree.get<ast::Return>(branch.then_.id).value;
+    if (!tree.is<ast::Conditional>(result.id)) return false;
+    const auto test = [&](ast::Child expr, unsigned ordinal, std::size_t pos) {
+      for (auto kind : {ast::ConversionKind::boolean, ast::ConversionKind::lvalue_to_rvalue}) {
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(expr.id);
+        if (cast.conversion != kind) return false;
+        expr = cast.operand;
+      }
+      if (!tree.is<ast::Member>(expr.id)) return false;
+      const auto field = tree.get<ast::Member>(expr.id);
+      if (!field.arrow || field.field != ordinal + (layout == first ? 0u : 1u) ||
+          !tree.is<ast::ImplicitConversion>(field.object.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(field.object.id);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      return read.conversion == ast::ConversionKind::lvalue_to_rvalue && tree.is<ast::LocalRef>(read.operand.id) &&
+             tree.get<ast::LocalRef>(read.operand.id).local == 2 && site && site->path == field_header &&
+             site->offset == layout.find(ordinal ? "key" : "active");
+    };
+    if (!test(branch.condition, 0, root.find("active")) || !test(repeat.condition, 0, root.rfind("active")) ||
+        !test(tree.get<ast::Conditional>(result.id).condition, 1, root.find("key"))) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+    return count(ir::Op::ptr_reinterpret) == 1 && count(ir::Op::ptr_member) == 4 && count(ir::Op::cond_br) == 3;
+  }, field_include + start + "p = reinterpret_cast<State *>(s->opaque); " + loop);
+  pl::Session s;
+  const auto reject = [&](const std::string& body) {
+    const auto text = first + start + body;
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find("p->active"), text);
+  };
+  reject("if (n) { " + assign + "} " + loop);
+  reject("while (n) { " + assign + "n = 0; } " + loop);
+  reject("switch (n) { case 1: " + assign + "break; } " + loop);
+  reject("if (n) goto use; " + assign + "use: " + loop);
+  reject(assign + "do { State *p; if (p->active) return 1; } while (0); return n; }");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -14176,7 +14248,9 @@ void first_record_pointer_call_stores() {
       }
       reject_at(program("Record *pending;", "pending = missing->allocate(provider->context, 1, sizeof(Record));"),
                 "missing->allocate");
-      reject_at(program("Record *pending;", set, "struct Provider *provider, int change", "pending->serial"),
+      install(warm, program("Record *pending;", set, "struct Provider *provider, int change", "pending->serial"));
+      check(object(warm).has_value(), "a straight-line return can read the field after pointer assignment");
+      reject_at(program("Record *pending;", "", "struct Provider *provider, int change", "pending->serial"),
                 "pending->serial");
       reject_at(program("", set, "struct Provider *provider, Record *pending"), "pending =");
       reject_at(program("Record *pending = nullptr;", set), "pending =");
@@ -14836,7 +14910,9 @@ void record_pointer_slot_guards() {
                           "guard(struct Record *record, int code)");
       rejects(store_guard + "  if (!selected) record->value = 1;\n  return 29;\n}\n", "selected)");
       rejects(test_source("selected == 7"), "7)");
-      rejects(test_source("!selected->value"), "selected");
+      install(warm, test_source("!selected->value"));
+      check(object(warm).has_value(), "a returning condition can read the field after pointer assignment");
+      rejects(test_source("!selected->value", false), "selected");
       rejects(assigned + "  return !selected;\n}\n", "selected");
       rejects(assigned + "  return inspect(selected + 1);\n}\n", "selected");
       rejects(assigned + std::string(assignment) + "  return 29;\n}\n", "selected",
@@ -20468,6 +20544,7 @@ int main(int argc, char** argv) {
     void_pointer_member_assignments();
     grouped_embedded_record_reads();
     enum_call_field_stores();
+    assigned_pointer_loop_reads();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
