@@ -2306,7 +2306,11 @@ private:
     const auto begin = pos_;
     const auto saved = std::exchange(record_operand_site_, begin + receiver_offset);
     const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar || use == FieldUse::comparison;
-    auto value = primary(depth, read ? PrimaryUse::field_receiver : PrimaryUse::ordinary);
+    // N3096 §§6.5.2.3, 6.5.16.1. Even on the left of a
+    // store, arrow reads the pointer. The member is the destination.
+    const bool arrow_store = use == FieldUse::store && pos_ + 1 < end_ &&
+                             region_.tokens[pos_ + 1].kind == Tk::arrow;
+    auto value = primary(depth, read || arrow_store ? PrimaryUse::field_receiver : PrimaryUse::ordinary);
     record_operand_site_ = saved;
     if (!value && (use == FieldUse::link_value ||
                    (receiver_offset == 1 && region_.tokens[begin + 1].kind == Tk::amp))) return value;

@@ -4098,7 +4098,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
-        return "C member assignment requires a complete tagged struct via a pointer parameter or automatic object";
+        return "C member assignment requires a supported complete record receiver";
       case expected_assignment_member: return "expected a C member name after '.' or '->'";
       case unknown_assignment_member: return "no such C struct member in assignment";
       case unmodifiable_assignment_member: return "C assignment requires a modifiable record member";
