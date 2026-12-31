@@ -3750,6 +3750,29 @@ void named_int_bit_fields(const ast::Target& target, ast::Compatibility mode) {
         warm.get<RecordBitFieldProbe>(tu) == first_fields && warm.get<pl::Tu>({tu}).object == object,
         "restoring the width restores the original resident shape");
 
+  // #4822. Widths and array bounds share the ordinary enumerator
+  // namespace, even when the field has the very same spelling.
+  const std::string computed = "#include \"bit-field-width.h\"\n"
+      "struct Computed { unsigned Width : Width + 1; };\n";
+  bit_field_source(warm, computed, target, mode);
+  for (const auto n : {3, 19, 32, 3}) {
+    const auto text = std::format("enum {{ Width = {} }};\n", n);
+    warm.db().set<pp::FileContent>(pp::path_id(header), text);
+    pl::Session fresh;
+    bit_field_source(fresh, computed, target, mode);
+    fresh.db().set<pp::FileContent>(pp::path_id(header), text);
+    const auto emitted = warm.get<pl::Tu>({tu}).object;
+    check(emitted == fresh.get<pl::Tu>({tu}).object && emitted.has_value() == (n < 32),
+          "computed widths agree after a header edit, rejection and repair");
+    if (!emitted) continue;
+    const auto ref = warm.get<pl::DefinitionAt>({tu, pp::path_id("/c23-named-int-bit-fields/status.c"),
+                                                static_cast<ast::u32>(computed.rfind("Width"))});
+    const auto* shape = bit_field_shape(warm, tu);
+    check(shape && shape->bit_widths == std::vector<ast::u8>{ast::u8(n + 1)} &&
+          ref && ref->path == header && ref->offset == text.find("Width"),
+          "the computed width links to the header enumerator and updates its field layout");
+  }
+
   bit_field_source(warm, "struct Groups { unsigned first:3; signed int second:5; unsigned int next:24; "
                    "int spill:7; int last:1; char tail; };\n", target, mode);
   check(warm.get<RecordLayoutProbe>(tu) == RecordLayoutProbe::Value{8, 4, 0, 0, 1, 4, 4, 5} &&
@@ -4198,11 +4221,12 @@ void named_int_bit_field_constraints() {
           session.get<pl::UnitShapes>(tu).classes.empty() && !session.get<pl::Tu>({tu}).object, spelling);
   };
   constexpr auto invalid = "named C bit-field width must be positive and not exceed its declared type width";
-  constexpr auto deferred = "C bit-field width currently requires one ordinary integer literal";
+  constexpr auto deferred = "C bit-field width requires a supported integer constant expression";
   reject("struct Bad { int field:0; };\n", "0", invalid);
   reject("struct Bad { unsigned int field:33; };\n", "33", invalid);
-  reject("struct Bad { int field:-1; };\n", "-", deferred);
-  reject("struct Bad { int field:1+2; };\n", "+", deferred);
+  reject("struct Bad { int field:-1; };\n", "-", invalid);
+  reject("struct Bad { int field:1+32; };\n", "1", invalid);
+  reject("struct Bad { int field:missing; };\n", "missing", deferred);
   reject("struct Bad { int : 3; };\n", ":", "C structure with only unnamed bit-fields is not supported");
   reject("typedef union { int :3; int other; } Bad;\n", ":", "unnamed C union bit-fields are not supported");
   reject("struct Bad { _Bool field:1; };\n", ":",

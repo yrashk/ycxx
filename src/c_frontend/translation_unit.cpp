@@ -1097,20 +1097,25 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
               (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int))
             return failure(colon_at, unsupported_bit_field_type);
 
-          // N3096 §6.7.2.1/4–5. A named field has a positive width no
-          // greater than its base width. Only literal widths are admitted.
-          if (kind(pos) != int_lit) return failure(pos, unsupported_bit_field_width);
-          const auto& literal = region.literal(tokens[pos]);
-          const auto invalid_width = unnamed ? invalid_padding_width : invalid_bit_field_width;
-          if (literal.bad || literal.overflow) return failure(pos, invalid_width);
-          if (literal.ud_suffix != lex::no_name ||
-              sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10).empty())
-            return failure(pos, unsupported_bit_field_width);
-          if ((!literal.value && !unnamed) || literal.value > ast::width_of(target, *builtin))
-            return failure(pos, invalid_width);
-          ++pos;
-          if (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace)
-            return failure(pos, unsupported_bit_field_width);
+          // N3096 §§6.6, 6.7.2.1/4–5. Use the same checked constant
+          // evaluator and enumerator bindings as a member array bound.
+          // A block may hide those bindings, so keep its literal subset.
+          const auto start = pos;
+          const auto end = initializer_end(tokens, start, semi);
+          if (kind(end) == comma) return failure(end, unsupported_bit_field_width);
+          if (end == start || end - start > ast::max_node_index / 8 ||
+              (block && (end != start + 1 || kind(start) != int_lit)))
+            return failure(start, unsupported_bit_field_width);
+          auto scope = file_scope;
+          scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
+          const auto value = evaluate_scalar(std::nullopt, start, end, scope);
+          if (!value) return failure(value.error().token, unsupported_bit_field_width);
+          // Test the full constant before narrowing to the layout width.
+          const auto bits = in.values.get<ast::VInt>(*value).bits;
+          if (bits.hi || bits.lo > ast::width_of(target, *builtin) || (!bits.lo && !unnamed))
+            return failure(start, unnamed ? invalid_padding_width : invalid_bit_field_width);
+          const auto width = ast::u8(bits.lo);
+          pos = end;
           // N3096 §6.7.2/7. Only plain int follows the implementation
           // choice. AMD64 psABI Bit-Field Ranges specifies unsigned.
           // The pinned peers and AArch64 use signed plain int.
@@ -1121,14 +1126,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // placement but never consume a member or initializer ordinal.
           if (unnamed) {
             if (!first_padding) first_padding = colon_at;
-            const auto width = ast::u8(literal.value);
             padding.push_back({u32(members.size()), field_type, width});
             placements.push_back(ast::unnamed_bit_field_placed(field, target, compatibility, width, 0));
             if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
             ++pos;
             break;
           }
-          field.bit_width = ast::u8(literal.value);
+          field.bit_width = width;
         } else if (kind(pos) == l_square) {
           if (!allows_array || (after_comma && pointer_array)) return failure(pos, unsupported_member_declarator);
           // N3096 §§6.6, 6.7.2.1/3, 6.7.6.2. No variably modified
@@ -3093,7 +3097,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_bit_field_target: return "C bit-field layout is unavailable on this target";
       case unsupported_bit_field_type:
         return "C bit-fields currently require a directly written signed, unsigned or plain int base";
-      case unsupported_bit_field_width: return "C bit-field width currently requires one ordinary integer literal";
+      case unsupported_bit_field_width: return "C bit-field width requires a supported integer constant expression";
       case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
       case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
       case unsupported_flexible_member: return "expected a final flexible array after a named C structure member";
