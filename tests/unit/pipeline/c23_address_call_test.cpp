@@ -9855,6 +9855,114 @@ void null_record_pointer_results() {
   }
 }
 
+// #4742. N3096 §§6.3.2.3, 6.5.2.2, 6.5.4, 6.5.16.1 and 6.7.10.
+void record_call_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "typedef struct State { int key; } S;\n";
+  const std::string moved = "\ntypedef struct State { int key; int pad; } S;\n";
+  const std::string calls = "void *create(unsigned long); struct State *lookup(void);\n";
+  const auto root = std::string(field_include) +
+      "S *make(void) { S *p = (S *)create(sizeof(S)); return p; }\n"
+      "S *implicit(void) { S *p = create(sizeof(S)); return p; }\n"
+      "struct State *find(void) { S *p = lookup(); return p; }\n";
+  auto cpp = root;
+  cpp.insert(cpp.find("create", cpp.find("implicit")), "(S *)");
+  field_edits(root, first + calls, moved + calls,
+      {{first + "void *create(unsigned long); struct Other; struct Other *lookup(void);\n", "lookup()"},
+       {first + "void *create(unsigned long); const S *lookup(void);\n", "lookup()"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto raw = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto bytes = layout.starts_with(first) ? 4u : 8u;
+    std::size_t use = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 1 || !tree.is<ast::LocalVar>(slots[0].decl) ||
+          (slots[0].flags & ast::local_flag::indeterminate) || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto pointer = in.canonical(slots[0].type);
+      if (!ast::is_pointer(in, pointer) || !in.types.is<ast::TClass>(ast::pointee_of(in, pointer))) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 2 || !tree.is<ast::DeclStmt>(body[0].id) || !tree.is<ast::Return>(body[1].id)) return false;
+      const auto decls = tree.children(tree.get<ast::DeclStmt>(body[0].id).decls);
+      if (decls.size() != 1 || decls[0].id != slots[0].decl) return false;
+      const auto init = tree.get<ast::LocalVar>(slots[0].decl).init;
+      auto at = fn.body_offset + body[0].at + decls[0].at + init.at;
+      auto id = init.id;
+      if (i < 2) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(id);
+        if (cast.conversion != ast::ConversionKind::pointer || in.canonical(cast.info.type) != pointer ||
+            cast.operand.at != (i ? 0u : 4u)) return false;
+        id = cast.operand.id;
+        at += cast.operand.at;
+      }
+      const std::string_view name = i < 2 ? "create" : "lookup";
+      const auto provider = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (provider == unit.entities.end() || !tree.is<ast::Call>(id)) return false;
+      const auto call = tree.get<ast::Call>(id);
+      const auto args = tree.children(call.args);
+      use = root.find(name, use + 1);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (call.function != provider->id || in.canonical(call.info.type) != (i < 2 ? raw : pointer) ||
+          args.size() != (i < 2 ? 1u : 0u) || !site || site->path != field_header || site->offset != layout.find(name) ||
+          s.byte_offset(tu, {fn.item, at}) != use) return false;
+      if (i < 2) {
+        if (!tree.is<ast::Literal>(args.front().id)) return false;
+        const auto size = tree.get<ast::Literal>(args.front().id);
+        if (size.info.type != ast::builtin(in, ast::Builtin::unsigned_long) ||
+            ast::int_bits(in, size.value) != ast::Bits128{bytes, 0} ||
+            s.byte_offset(tu, {fn.item, at + args.front().at}) != root.find("sizeof", use)) return false;
+      }
+      const auto returned = tree.get<ast::Return>(body[1].id).value;
+      if (!tree.is<ast::ImplicitConversion>(returned.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(returned.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+          !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::call_ind) || count(ir::Op::store) != 1 ||
+          count(ir::Op::load) != 1 || count(ir::Op::copy) || count(ir::Op::ptr_cast) != (i < 2 ? 1 : 0)) return false;
+      const auto find = [&](ir::Op op) {
+        return ir::NodeId(std::ranges::find(g.nodes, op, &ir::Node::op) - g.nodes.begin());
+      };
+      const auto invoke = find(ir::Op::call);
+      const auto store = find(ir::Op::store);
+      const auto load = find(ir::Op::load);
+      const auto result = g.results_of(invoke).back();
+      const auto stored = g.operands_of(store).back();
+      if (g.imms_of(invoke).front() != std::to_underlying(provider->id) ||
+          g.value(stored).type != ir::Ty::of(pointer) || g.operands_of(store)[1] != g.operands_of(load)[1] ||
+          g.results_of(load).back() != g.operands_of(g.terminator(ir::BlockId{0})).back()) return false;
+      if (i == 2) {
+        if (stored != result) return false;
+      } else {
+        const auto cast = find(ir::Op::ptr_cast);
+        if (g.operands_of(cast).front() != result || g.results_of(cast).front() != stored) return false;
+      }
+    }
+    return true;
+  }, cpp);
+  pl::Session s;
+  for (const auto& [body, marker] : std::array{
+           std::pair{"S *f(int create) { S *p = create(sizeof(S)); return p; }", "create(sizeof"},
+           std::pair{"S *f(void) { S *p = (S *)lookup(); return p; }", "(S *)lookup"},
+           std::pair{"struct Other; S *f(void) { S *p = (struct Other *)create(4); return p; }", "struct Other *"}}) {
+    const auto text = first + calls + body;
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset >= text.rfind(marker) &&
+          front.messages.front().offset <= text.find(';', text.rfind(marker)), text);
+  }
+}
+
 // #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
 // to the current pointer slots, direct result references and return path.
 void tagless_pointer_results() {
@@ -10196,9 +10304,10 @@ State *choose(State *left, State *right, int select) {
       reject("State *f(State *p) { State *volatile v; return v; }", "v;", unreadable);
       reject("State *f(void) { void *raw; State *q = raw; return q; }", "raw;");
       reject("State *f(void) { void *raw; State *q = (raw); return q; }", "(raw)");
-      // Grouping cannot admit a deferred void pointer call, but it
-      // preserves the null pointer constant in both spellings.
-      reject("void *get(void); State *f(void) { State *q = get(); return q; }", "get()");
+      // #4742 admits the whole direct call. Grouped calls remain outside this subset.
+      warm.set_source(tu, file, "#include \"shape.h\"\nvoid *get(void); State *f(void) { State *q = get(); return q; }",
+                      "choose.o", {}, config);
+      check(warm.get<pl::Tu>({tu}).object.has_value(), "a void pointer call initializes a tagless record pointer");
       reject("void *get(void); State *f(void) { State *q = (get()); return q; }", "(get())");
       for (const auto value : {"(0)", "(nullptr)"}) {
         const auto text = std::format("#include \"shape.h\"\nState *f(void) {{ State *q = {}; return q; }}", value);
@@ -18408,6 +18517,7 @@ int main(int argc, char** argv) {
     discarded_record_pointer_parameters();
     integer_pointer_member_assignments();
     null_record_pointer_results();
+    record_call_initializers();
     tagless_pointer_results();
     record_result_locals();
     null_pointer_member_stores();

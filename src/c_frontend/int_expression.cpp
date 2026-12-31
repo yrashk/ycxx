@@ -345,6 +345,16 @@ public:
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
         callback_pointer(*calls_->destination) && kind() == Tk::identifier && pos_ + 1 == end_)
       return callback_designator(*calls_->destination);
+    // N3096 §§6.5.2.2, 6.5.4, 6.7.10/12. A call supplying a
+    // record pointer initializer uses the same conversion as a first
+    // store. Probe without consuming an ordinary grouped operand.
+    if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
+        record_pointer(in_, *calls_->destination)) {
+      auto callee = pos_;
+      if ((kind() != Tk::l_paren || record_cast_type(callee)) && end_ - callee >= 2 &&
+          region_.tokens[callee].kind == Tk::identifier && region_.tokens[callee + 1].kind == Tk::l_paren)
+        return converted_record_store(*calls_->destination, depth, false);
+    }
     // N3096 §§6.7.10/12, 6.5.16.1. Read a link as for a member
     // store. Literal nulls follow the ordinary expression path below.
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
