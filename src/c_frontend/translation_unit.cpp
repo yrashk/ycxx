@@ -2016,6 +2016,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         return nested_record(result.records.back().type);
       };
+      const auto note_designator = [&](u32 use, u32 declaration) {
+        result.layout_references.emplace_back(use, declaration);
+      };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
@@ -2023,7 +2026,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              remaining_table_bytes, source_item, warn, declare_extern,
                                                              StaticLocalContext::Definition{begin, name_token}},
                                           members, LookupIntEnumerator{body_enumerator},
-                                          va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define},
+                                          va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define, note_designator},
                                           LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});
       if (record_error) return std::unexpected(*record_error);
       if (!sema) {

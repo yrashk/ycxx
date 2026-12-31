@@ -9270,6 +9270,121 @@ void positional_record_literals(const ast::Target& target, ast::Compatibility mo
   check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ retains its aggregate temporary member read");
 }
 
+// #4799. N3096 §6.7.10. A designator can restart the cursor
+// after the last field. Both written uses of last must resolve even
+// though only the second value survives in the declaration-order list.
+void automatic_record_designators(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/designators/use.c";
+  constexpr auto header = "/designators/row.h";
+  const std::string clauses = "{.last = 99, .first = n, 23, .last = 7}";
+  const auto root = "#include \"row.h\"\n"
+                    "int declared(int n) { struct Row r = " + clauses + "; return r.next; }\n"
+                    "int literal(int n) { return (struct Row)" + clauses + ".next; }\n";
+  const std::string first = "struct Row { int first; int next; int spare; int last; };\n";
+  const std::string moved = "\nstruct Row { int next; int first; int spare; int last; };\n";
+  const std::string missing = "struct Row { int first; int next; int spare; int tail; };\n";
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto start = text == moved ? 1u : 0u;
+    for (auto name : {"first", "last"}) {
+      const auto needle = std::format(".{} =", name);
+      unsigned uses = 0;
+      for (auto at = root.find(needle); at != std::string::npos; at = root.find(needle, at + 1)) {
+        const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(at + 1)});
+        if (!site || site->path != header || site->offset != text.find(name)) return false;
+        ++uses;
+      }
+      if (uses != (needle == ".first =" ? 2u : 4u)) return false;
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || !tree.is<ast::LocalVar>(slots[1].decl) || !tree.is<ast::Compound>(fn.body.tree))
+        return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      const auto result = tree.get<ast::Return>(body.back().id).value;
+      if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(result.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(read.operand.id))
+        return false;
+      const auto member = tree.get<ast::Member>(read.operand.id);
+      if (member.field != 1 - start) return false;
+      auto init = tree.get<ast::LocalVar>(slots[1].decl).init.id;
+      if (i) {
+        if (init != ast::NodeId::none || !tree.is<ast::Assign>(member.object.id)) return false;
+        init = tree.get<ast::Assign>(member.object.id).rhs.id;
+      }
+      if (!tree.is<ast::InitList>(init)) return false;
+      const auto list = tree.get<ast::InitList>(init);
+      const auto fields = tree.children(list.elems);
+      if (list.info.type != slots[1].type || fields.size() != 4 || fields[start].at != 9 ||
+          !tree.is<ast::ImplicitConversion>(fields[start].id)) return false;
+      const auto param = tree.get<ast::ImplicitConversion>(fields[start].id);
+      if (param.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(param.operand.id) ||
+          tree.get<ast::LocalRef>(param.operand.id).local != 0) return false;
+      const auto number = [&](unsigned field, unsigned offset, unsigned value) {
+        return fields[field].at == offset && tree.is<ast::Literal>(fields[field].id) &&
+               tree.get<ast::Literal>(fields[field].id).value == ast::int_value(in, target, integer, value);
+      };
+      const auto zero = fields[start ? 0 : 2].id;
+      if (!number(start + 1, 11, 23) || !number(3, 16, 7) || !tree.is<ast::ValueInit>(zero) ||
+          tree.get<ast::ValueInit>(zero).info.type != integer) return false;
+      const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lowered.body || !ycxx::ir::verify(*lowered.body)) return false;
+    }
+    return true;
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "use.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "use.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == missing)
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find("last") &&
+              !session->get<pl::Tu>({tu}).object, "removing last diagnoses its first written designator");
+      else
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "automatic declarations and literals preserve designator bindings and winning value locations");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident designator edits match cold output");
+    return object;
+  };
+  const auto before = edit(first);
+  const auto after = edit(moved);
+  check(before && after && before != after, "moving first redirects its following clause from next to spare");
+  edit(missing);
+  check(edit(first) == before, "repair restores the original field bindings and emitted values");
+
+  for (bool literal : {false, true}) {
+    const auto reject = [&](std::string_view list, std::string_view token) {
+      const auto text = first + "int bad(int n) { " + (literal ? "return (struct Row)" : "struct Row r = ") +
+                        std::string(list) + (literal ? ".first; }" : "; return r.first; }");
+      warm.set_source(tu, file, text, "use.o", {}, config);
+      const auto& front = warm.get<pl::TuFront>(tu);
+      const auto at = text.find(token);
+      check(front.has_errors() && !front.messages.empty() && front.messages.front().offset >= at &&
+            front.messages.front().offset <= at + (token == "n++" ? 1u : 0u) && !warm.get<pl::Tu>({tu}).object, text);
+    };
+    reject("{.first = unknown, .first = 7}", "unknown");
+    reject("{.first = n++, .first = 7}", "n++");
+    reject("{.last = 1, 33, .first = 7}", "33");
+    reject("{.absent = 0, .first = 7}", "absent");
+  }
+}
+
 // #4796. N3096 §§6.5.2.1, 6.6 and 7.21. The stride includes
 // trailing padding between records, even when the leaf is a char.
 void indexed_record_offsets(const ast::Target& target, ast::Compatibility mode) {
@@ -10202,6 +10317,7 @@ int main() {
       indexed_record_offsets(*target, mode);
       automatic_record_literals(*target, mode);
       positional_record_literals(*target, mode);
+      automatic_record_designators(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);

@@ -964,6 +964,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
 
     return automatic_initializer(name, type, *range);
   };
+  const auto simple_integer_record = [&](const LocalStructBinding& record) {
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    return !record.flexible && std::ranges::all_of(record.members, [&](const auto& field) {
+      return !field.bit_width && in.canonical(field.type) == integer;
+    });
+  };
   // N3096 §6.7.10. Each brace pair owns its child offsets. Positional
   // union lists expose only the first member. Restrict scalar clauses to
   // effect-free values so declaration order is a permitted evaluation.
@@ -982,9 +988,29 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     } else {
       if (record.members.size() > remaining_elements) return failure(unsupported_local_initializer, init);
       remaining_elements -= u32(record.members.size());
-      elements.reserve(record.members.size());
+      elements.resize(record.members.size());
     }
-    for (const auto& member : record.members) {
+    // N3096 §6.7.10. A designator selects a physical slot, including
+    // after the last positional field. Validate overwritten clauses
+    // before replacing them. Only effect-free integer values may move.
+    bool designated = false;
+    for (std::size_t i = 0; i < record.members.size() || kind(pos) == period; ++i) {
+      if (kind(pos) == period) {
+        if (is_static || !lookup_member || !local_types) return failure(unsupported_local_initializer, pos);
+        if (!designated) {
+          if (!simple_integer_record(record)) return failure(unsupported_local_initializer, pos);
+          designated = true;
+        }
+        if (kind(++pos) != identifier) return failure(unsupported_local_initializer, pos);
+        const auto field = lookup_member->find(record.type, name_at(pos), false);
+        if (!field || field->enclosing || field->ordinal >= record.members.size())
+          return failure(unsupported_local_initializer, pos);
+        i = field->ordinal;
+        local_types->note_designator(begin + pos, field->declaration_token);
+        if (kind(++pos) != equal) return failure(unsupported_local_initializer, pos);
+        if (kind(++pos) == r_brace) return failure(unsupported_local_initializer, pos);
+      }
+      const auto& member = record.members[i];
       const auto type = in.canonical(member.type);
       const bool pointer = ast::is_pointer(in, type);
       const bool callback = pointer && ast::is_function(in, ast::pointee_of(in, type));
@@ -1032,24 +1058,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         constants.push_back(*value);
         pos = range->next;
       } else if (kind(pos) == r_brace) {
-        // Omitted clauses have no source token of their own. Charge
-        // each synthesized node and anchor it to the closing brace.
-        if (!remaining_expansion_nodes) return failure(body_too_large, init);
-        --remaining_expansion_nodes;
-        const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
-        elements.push_back({builder.add(ast::ValueInit{info}, 1), pos - init});
+        // Fill omissions after visiting every explicit clause. A
+        // designation can skip a field and later return to it.
         continue;
       } else if (array || child) {
         if (kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
         const auto open = pos;
         if (kind(pos + 1) == r_brace) {
-          elements.push_back({empty_initializer(type, open).node, open - init});
+          elements[i] = {empty_initializer(type, open).node, open - init};
           pos += 2;
         } else {
           if (!child) return failure(unsupported_local_initializer, open);
           const auto field = parse(name, *child, pos);
           if (!field) return std::unexpected(field.error());
-          elements.push_back({field->node, open - init});
+          elements[i] = {field->node, open - init};
         }
       } else {
         const auto range = scalar_initializer_range(tokens, pos);
@@ -1076,13 +1098,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         }
         const auto field = automatic_initializer(name, type, *range);
         if (!field) return std::unexpected(field.error());
-        elements.push_back({field->node, field->at - init});
+        elements[i] = {field->node, field->at - init};
         pos = range->next;
       }
       if (kind(pos) == comma) ++pos;
       else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
     }
     if (kind(pos) != r_brace) return failure(excess_record_initializer, pos);
+    for (std::size_t i = 0; i < elements.size(); ++i) {
+      if (elements[i] != ast::Child{}) continue;
+      if (!remaining_expansion_nodes) return failure(body_too_large, init);
+      --remaining_expansion_nodes;
+      const ast::ExprInfo info{in.canonical(record.members[i].type), ast::ValueCategory::prvalue, 0};
+      elements[i] = {builder.add(ast::ValueInit{info}, 1), pos - init};
+    }
     ++pos;
     if (is_static) {
       sema::Types types(in, target);
@@ -1803,10 +1832,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     using enum IntExpressionProblem;
     const auto record = local_types ? local_types->named(tag, std::nullopt) : std::nullopt;
     if (!record || !record->align) return std::unexpected(IntExpressionError{tag, incomplete_compound_literal_type});
-    const auto integer = ast::builtin(in, ast::Builtin::int_);
-    if (record->flexible || !std::ranges::all_of(record->members, [&](const auto& field) {
-          return !field.bit_width && in.canonical(field.type) == integer;
-        }))
+    if (!simple_integer_record(*record))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     // Charge both the automatic slot and aggregate copy scratch. Reuse
     // the local declaration initializer's expansion and storage checks.
