@@ -719,14 +719,19 @@ private:
     return DirectName{site, cursor};
   }
 
-  // N3096 §§6.2.1, 6.3.2.1. A parameter hides an outer function.
+  // N3096 §§6.2.1, 6.3.2.1. A local or parameter hides an outer function.
   // Keep its qualified object until the call or store reads the slot.
-  std::optional<IntExpression> callback_parameter(ast::NameId name) {
+  std::optional<IntExpression> callback_slot(ast::NameId name) {
     if (!calls_ || !calls_->find_slot) return std::nullopt;
     const auto slot = (*calls_->find_slot)(name);
     if (!slot || *slot >= calls_->locals.size()) return std::nullopt;
     const auto& local = calls_->locals[*slot];
-    if (!(local.flags & sema::local_flag::parameter) || !callback_pointer(local.type)) return std::nullopt;
+    // Scope starts before initialization. A pending slot hides an outer
+    // function but cannot supply a pointer value for its own initializer.
+    if (!callback_pointer(local.type) ||
+        (!(local.flags & sema::local_flag::parameter) &&
+         (local.decl == ast::NodeId::none || (local.flags & ast::local_flag::indeterminate))))
+      return std::nullopt;
     return int_local_designator(builder_, local.type, *slot);
   }
 
@@ -875,11 +880,11 @@ private:
     }
     const auto name = in_.names.intern(region_.name(region_.tokens[designator.token]));
     const ast::DeclSema* decl = nullptr;
-    // N3096 §§6.2.1, 6.3.2.1, 6.5.2.2. A parameter hides an outer
+    // N3096 §§6.2.1, 6.3.2.1, 6.5.2.2. A local or parameter hides an outer
     // function. Preserve parentheses and load its pointer just once,
     // using the same indirect call as a callback field.
     std::optional<IntExpression> parameter;
-    if (!indirect) parameter = callback_parameter(name);
+    if (!indirect) parameter = callback_slot(name);
     if (parameter) {
       if (designator.dereferenced) {
         pos_ = designator.token + 1;
@@ -1580,7 +1585,7 @@ private:
         // N3096 §§6.5.3.3, 6.5.9, 6.5.13–14. A complete predicate
         // operand reads the same callback slot as an indirect call.
         if (!constant_ && (comparison_site_ == pos_ || negated_name_ == pos_)) {
-          if (const auto parameter = callback_parameter(name)) {
+          if (const auto parameter = callback_slot(name)) {
             ++pos_;
             return *parameter;
           }
@@ -2967,7 +2972,7 @@ private:
   Expression callback_designator(ast::QualType destination, std::optional<u32> declaration = {}) {
     using enum IntExpressionProblem;
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
-    if (const auto parameter = callback_parameter(name))
+    if (const auto parameter = callback_slot(name))
       return callback_value(*parameter, destination, pos_++, declaration);
     const auto decl = visible_function(name);
     if (!decl) return failure(unsupported_callback_assignment_value);

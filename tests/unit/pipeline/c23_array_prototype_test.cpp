@@ -1305,6 +1305,15 @@ void callback_definition_edits(const ast::Target& target, ast::Compatibility mod
   recover("#include \"action.h\"\nint apply(int x) { return pick()(x); }\n",
           "typedef int (*Action)(int); Action pick(void);\n",
           "typedef int (*Action)(int,int); Action pick(void);\n");
+  // #4834. N3096 §§6.2.1 and 6.7.10. A pending slot hides the
+  // function. YCXX does not support reading its indeterminate value.
+  recover("#include \"action.h\"\nint apply(int x) { Action fn = step; return fn(x); }\n",
+          "typedef int (*Action)(int); int step(int);\n",
+          "typedef int (*Action)(int); int step(int,int);\n");
+  const std::string self = "#include \"action.h\"\nint apply(int x) { Action step = step; return step(x); }\n";
+  install(session, self, "typedef int (*Action)(int); int step(int);\n");
+  check(!session.get<pl::Tu>({c}).object && session.get<pl::TuFront>(c).has_errors(),
+        "a pending initializer cannot decay a hidden outer function");
 }
 
 // #3652. A grouped callback has its own prototype scope. The macro

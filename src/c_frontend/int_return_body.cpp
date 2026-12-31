@@ -503,11 +503,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       else slots.erase(name);
     }
   };
+  const auto callback_object = [&](ast::QualType type) {
+    return ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
+  };
   const auto object_alias = [&](u32 offset) -> std::optional<ast::QualType> {
     const auto alias = visible_typedef(begin + offset);
     if (!alias) return std::nullopt;
     const auto type = in.canonical(*alias);
-    if (!admitted_scalar_object(in, type) && !ast::is_array(in, type) && !in.types.is<ast::TEnum>(type))
+    if (!admitted_scalar_object(in, type) && !callback_object(type) &&
+        !ast::is_array(in, type) && !in.types.is<ast::TEnum>(type))
       return std::nullopt;
     return alias;
   };
@@ -1463,6 +1467,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Without an initializer, ordinary automatic storage below records
       // an indeterminate value until the program assigns the object.
       const bool enumeration = in.types.is<ast::TEnum>(base);
+      // N3096 §§6.2.4, 6.7.8, 6.7.10. Keep the typedef's signature
+      // and the slot's qualification through automatic initialization.
+      const bool callback = callback_object(base);
+      if (callback && (storage != eof || scope.switch_entry || sema::Types::is_volatile(base) ||
+                       kind(pos) != identifier || kind(pos + 1) != equal))
+        return failure(unsupported_local_declarator, pos);
       if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !lookup_enum_integer ||
                           !(*lookup_enum_integer)(ast::without_cv(base)) || kind(pos) != identifier ||
                           (kind(pos + 1) != equal && kind(pos + 1) != semi && kind(pos + 1) != comma)))
@@ -1632,7 +1642,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level for
       // either storage duration. Each clause converts to one scalar.
       const auto leaf = array ? sema::Types(in, target).innermost_array_element(type) : type;
-      if (!tagged && !enumeration && !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
+      if (!tagged && !enumeration && !callback && !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). An automatic
       // scalar already has storage for &name. Reads remain unsupported here.
