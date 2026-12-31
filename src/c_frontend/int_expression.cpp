@@ -1169,7 +1169,15 @@ private:
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
     }
-    if (enum_call && !enum_guard && pos_ != end_) return fail(pos_, unexpected_token_after_call);
+    if (enum_call && !enum_guard && pos_ != end_) {
+      // N3096 §§6.5.1, 6.5.16. A returned assignment may be grouped.
+      // Leave its delimiters to the enclosing parser. The call must
+      // still supply the whole value, without a trailing operation.
+      auto after = pos_;
+      if (enum_result)
+        while (after < end_ && region_.tokens[after].kind == Tk::r_paren) ++after;
+      if (after != end_) return fail(pos_, unexpected_token_after_call);
+    }
     if (enum_call && enum_guard) {
       const auto op = sema::common_binary_operator(kind());
       if (!op || op->precedence != BinaryPrecedence::equality)
@@ -2912,7 +2920,7 @@ private:
       // whole nominal store inherits its destination. Nested calls and
       // unrelated argument expressions still check their own prototypes.
       const auto outer_result = enum_result_site_;
-      if (enum_store && local && kind() == Tk::identifier && pos_ + 1 < end_ &&
+      if (enum_store && kind() == Tk::identifier && pos_ + 1 < end_ &&
           region_.tokens[pos_ + 1].kind == Tk::l_paren)
         enum_result_site_.emplace(start, type);
       const auto outer_row = row_assignment_site_;

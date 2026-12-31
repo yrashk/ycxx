@@ -1531,7 +1531,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
     // the nominal enum result. Check this independently of the
     // flow facts used for uninitialized record pointer stores.
-    const bool assignment_start = kind(at) == identifier && kind(at + 1) == equal;
+    const bool assignment_start = kind(at) == identifier &&
+        (kind(at + 1) == equal || kind(at + 1) == arrow || kind(at + 1) == period);
     if (site == OperationSite::statement && (call_start || assignment_start) && enum_call)
       calls.enum_call.emplace(*enum_call);
     if (store) {

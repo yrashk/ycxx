@@ -11969,6 +11969,112 @@ void grouped_embedded_record_reads() {
         front.messages.front().offset == bypass.find("p->inner"), bypass);
 }
 
+// #4766. N3096 §§6.5.2.2–3, 6.5.16.1 and 6.8.6.4. Both
+// statement and return contexts store the nominal call result once.
+void enum_call_field_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "typedef enum { Failed = -1, Done = 7 } Status;\n";
+  const std::string box = "struct Box { Status status; int pad; };\n";
+  const std::string decl = "Status compute(struct Box *);\n";
+  const auto first = types + box + decl;
+  const auto moved = types + "struct Box { int pad; Status status; };\n" + decl;
+  const auto root = std::string(field_include) +
+      "int update(struct Box *p) { p->status = compute(p); return 0; }\n"
+      "Status set(struct Box *p) { return (p->status = compute(p)); }\n";
+  field_edits(root, first, moved,
+      {{types + box + "typedef enum { Bad = -1, Good = 7 } Other; Other compute(struct Box *);\n", "compute"},
+       {"typedef enum { Failed = 0, Done = 7 } Status;\n" + box + decl, "compute"},
+       {types + "struct Box { const Status status; };\n" + decl, "status"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto callee = std::ranges::find(unit.entities, std::string("compute"), &pl::Entity::name);
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (unit.front_failed || unit.functions.size() != 2 || callee == unit.entities.end() ||
+        !in.types.is<ast::TFunction>(in.canonical(callee->type))) return false;
+    const auto type = in.canonical(in.types.get<ast::TFunction>(in.canonical(callee->type)).ret);
+    if (!in.types.is<ast::TEnum>(type)) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 2 - i || (i ? !tree.is<ast::Return>(body.front().id) :
+                                      !tree.is<ast::ExprStmt>(body.front().id))) return false;
+      auto expr = i ? tree.get<ast::Return>(body.front().id).value : tree.get<ast::ExprStmt>(body.front().id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto outer = tree.get<ast::ImplicitConversion>(expr.id);
+      if (outer.conversion != (i ? ast::ConversionKind::integral : ast::ConversionKind::to_void)) return false;
+      expr = outer.operand;
+      if (i) {
+        if (in.canonical(outer.info.type) != type) return false;
+        if (tree.is<ast::Paren>(expr.id)) expr = tree.get<ast::Paren>(expr.id).operand;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto promotion = tree.get<ast::ImplicitConversion>(expr.id);
+        if (promotion.conversion != ast::ConversionKind::integral ||
+            promotion.info.type != ast::builtin(in, ast::Builtin::int_)) return false;
+        expr = promotion.operand;
+        if (tree.is<ast::Paren>(expr.id)) expr = tree.get<ast::Paren>(expr.id).operand;
+      }
+      if (!tree.is<ast::ScalarAssign>(expr.id)) return false;
+      const auto store = tree.get<ast::ScalarAssign>(expr.id);
+      if (store.op != ast::AssignOp::assign || in.canonical(store.info.type) != type ||
+          !tree.is<ast::Member>(store.lhs.id) || !tree.is<ast::Call>(store.rhs.id)) return false;
+      const auto member = tree.get<ast::Member>(store.lhs.id);
+      const auto call = tree.get<ast::Call>(store.rhs.id);
+      const auto args = tree.children(call.args);
+      if (!member.arrow || member.field != (layout == first ? 0u : 1u) || in.canonical(member.info.type) != type ||
+          call.function != callee->id || in.canonical(call.info.type) != type || args.size() != 1 ||
+          !tree.is<ast::ImplicitConversion>(args.front().id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(args.front().id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+          tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+      const auto use = i ? root.rfind("compute") : root.find("compute");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (!site || site->path != field_header || site->offset != layout.find("compute")) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::ptr_member) != 1 || count(ir::Op::load) != 2) return false;
+      const auto node = [&](ir::Op op) {
+        return ir::NodeId(std::ranges::find(g.nodes, op, &ir::Node::op) - g.nodes.begin());
+      };
+      const auto result = g.results_of(node(ir::Op::call)).back();
+      const auto address = g.results_of(node(ir::Op::ptr_member)).front();
+      if (g.value(result).type != ir::Ty::of(type)) return false;
+      unsigned stores = 0;
+      for (auto id : g.nodes_of(ir::BlockId{0})) {
+        if (g.node(id).op != ir::Op::store || g.operands_of(id)[1] != address) continue;
+        if (g.operands_of(id).back() != result) return false;
+        ++stores;
+      }
+      if (stores != 1) return false;
+      if (i) {
+        auto value = g.operands_of(g.terminator(ir::BlockId{0})).back();
+        if (g.value(value).type != ir::Ty::of(type)) return false;
+        while (value != result) {
+          const auto def = g.value(value);
+          if (def.param || g.node(ir::NodeId(def.def)).op != ir::Op::iconv) return false;
+          value = g.operands_of(ir::NodeId(def.def)).front();
+        }
+      }
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject(types + box + "Status compute(int); Status compute(Status); "
+         "int f(struct Box *p) { p->status = compute(1); return 0; }", "compute");
+  reject(first + "int f(struct Box *p, int compute) { p->status = compute(p); return 0; }", "compute");
+  reject(first + "int f(struct Box *p) { p->status = compute(p) + 1; return 0; }", "+");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -20361,6 +20467,7 @@ int main(int argc, char** argv) {
     assigned_pointer_field_conditions();
     void_pointer_member_assignments();
     grouped_embedded_record_reads();
+    enum_call_field_stores();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
