@@ -3246,6 +3246,20 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (const auto detail = generic_diagnostic(*problem); !detail.empty()) return std::string(detail);
     switch (*problem) {
       using enum IntExpressionProblem;
+      case unsupported_compound_literal_context:
+        return "C compound literal currently needs an evaluated operand in the outer function block";
+      case unsupported_compound_literal_type:
+        return "C compound literal currently requires unqualified int";
+      case incomplete_compound_literal_type:
+        return "C compound literal requires a complete object type or an array of unknown size";
+      case unsupported_compound_literal_storage:
+        return "C compound literal storage-class specifiers are not supported yet";
+      case unsupported_compound_literal_initializer:
+        return "unsupported C int compound literal initializer";
+      case excess_compound_literal_initializer:
+        return "excess initializer in C scalar compound literal";
+      case expected_compound_literal_close_brace:
+        return "expected '}' after C compound literal initializer";
       case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
       case unsupported_comparison_member_base: return "C member comparison requires a visible complete struct";
       case unsupported_comparison_member_type:

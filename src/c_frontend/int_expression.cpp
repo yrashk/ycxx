@@ -278,6 +278,21 @@ std::optional<u32> evaluated_comma(ast::Interners& in, const ast::Target& target
   return first;
 }
 
+std::optional<u32> compound_literal_brace(const pp::Region& region, u32 begin, u32 end) {
+  if (end - begin < 3 || region.tokens[begin].kind != Tk::l_paren) return std::nullopt;
+  const auto first = region.tokens[begin + 1].kind;
+  if (!lex::is_keyword(first) && first != Tk::identifier) return std::nullopt;
+  for (u32 pos = begin + 2; pos < end; ++pos) {
+    const auto kind = region.tokens[pos].kind;
+    if (kind == Tk::r_paren)
+      return pos + 1 < end && region.tokens[pos + 1].kind == Tk::l_brace ? std::optional{pos + 1} : std::nullopt;
+    if (!lex::is_keyword(kind) && kind != Tk::identifier && kind != Tk::star &&
+        kind != Tk::l_square && kind != Tk::r_square && kind != Tk::int_lit)
+      break;
+  }
+  return std::nullopt;
+}
+
 class Parser {
 public:
   Parser(ast::Interners& in, ast::Builder& builder, const ast::Target& target, const pp::Region& region,
@@ -1105,6 +1120,13 @@ private:
             case E::incompatible_callback_pointer_types:
             case E::invalid_boolean_pointer_compound:
             case E::invalid_update_target:
+            case E::unsupported_compound_literal_context:
+            case E::unsupported_compound_literal_type:
+            case E::incomplete_compound_literal_type:
+            case E::unsupported_compound_literal_storage:
+            case E::unsupported_compound_literal_initializer:
+            case E::excess_compound_literal_initializer:
+            case E::expected_compound_literal_close_brace:
             case E::expected_generic_open_paren:
             case E::expected_generic_comma:
             case E::unsupported_generic_controller:
@@ -1396,6 +1418,63 @@ private:
     return integer_literal(target_.size_type, *offset, pos_ - begin);
   }
 
+  // N3096 §§6.2.4, 6.5.2.5, 6.7.10. A compound literal is a
+  // postfix expression, not a cast. Keep the initialization on this
+  // evaluation path even when the object lives in the outer block.
+  Expression compound_literal(u32& depth, u32 brace) {
+    using enum IntExpressionProblem;
+    const auto begin = pos_;
+    if (!pending_literals_ || constant_ || unevaluated_) return failure(unsupported_compound_literal_context);
+    const auto type_at = begin + 1;
+    switch (region_.tokens[type_at].kind) {
+      case Tk::kw_void:
+        if (brace == type_at + 2) return failure_at(type_at, incomplete_compound_literal_type);
+        return failure_at(type_at + 1, unsupported_compound_literal_type);
+      case Tk::kw_auto: case Tk::kw_constexpr: case Tk::kw_extern: case Tk::kw_register:
+      case Tk::kw_static: case Tk::kw_thread_local: case Tk::kw_typedef:
+        return failure_at(type_at, unsupported_compound_literal_storage);
+      case Tk::kw_int: break;
+      default: return failure_at(type_at, unsupported_compound_literal_type);
+    }
+    if (brace != type_at + 2) return failure_at(type_at + 1, unsupported_compound_literal_type);
+
+    const auto type = ast::builtin(in_, ast::Builtin::int_);
+    const auto init = pos_ = brace + 1;
+    ast::NodeId value;
+    if (kind() == Tk::r_brace) {
+      value = integer_literal(ast::Builtin::int_, 0, 1).node;
+    } else {
+      if (kind() == Tk::eof) return failure(expected_compound_literal_close_brace);
+      if (kind() == Tk::comma || kind() == Tk::period || kind() == Tk::l_square || kind() == Tk::l_brace)
+        return failure(unsupported_compound_literal_initializer);
+      const auto outer = std::exchange(allow_enumerator_, true);
+      const auto operand = assignment(depth);
+      allow_enumerator_ = outer;
+      if (!operand) return operand;
+      if (!admitted_integer_object(in_, operand->type))
+        return failure_at(init, unsupported_compound_literal_initializer);
+      value = integer_store_value(in_, builder_, *operand, type);
+      if (kind() == Tk::comma) {
+        ++pos_;
+        if (kind() != Tk::r_brace && kind() != Tk::eof) return failure(excess_compound_literal_initializer);
+      }
+      if (kind() != Tk::r_brace) return failure(expected_compound_literal_close_brace);
+    }
+    ++pos_;
+    depth += 2;
+    if (depth > max_depth) return failure_at(begin, nested_too_deeply);
+    ++effects_;
+    const auto slot = u32(calls_->locals.size()) + (*pending_literals_)++;
+    const auto place = int_local_designator(builder_, type, slot);
+    const ast::ExprInfo result{type, ast::ValueCategory::prvalue, 0};
+    const auto store = builder_.add(ast::ScalarAssign{result, {place.node, 0}, {value, init - begin},
+                                                      ast::AssignOp::assign, type}, pos_ - begin);
+    const ast::ExprInfo object{type, ast::ValueCategory::lvalue, 0};
+    const auto node = builder_.add(ast::OrderedBinary{object, ast::OrderedOp::comma,
+                                                      {store, 0}, {place.node, 0}}, pos_ - begin);
+    return IntExpression{node, type, ast::ValueCategory::lvalue};
+  }
+
   Expression primary(u32& depth, PrimaryUse use = PrimaryUse::ordinary) {
     using enum IntExpressionProblem;
     if (kind() == Tk::identifier && pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren &&
@@ -1588,6 +1667,8 @@ private:
         return value;
       }
       case Tk::l_paren: {
+        if (const auto brace = compound_literal_brace(region_, pos_, end_))
+          return compound_literal(depth, *brace);
         const u32 begin = pos_++;
         auto inner = comma_expression(depth, accepts_void(begin) ? VoidEnd::group : VoidEnd::comma);
         if (!inner) return inner;
@@ -1601,7 +1682,14 @@ private:
         // Parentheses preserve the operand's value category (N3096 §6.5.1/6, N3220 §6.5.2/6).
         return grouped(*inner, begin, 1, ast::GroupingForm::parenthesized);
       }
-      case Tk::kw__Generic: return generic_selection(depth);
+      case Tk::kw__Generic: {
+        // The controller and unselected associations leave no runtime
+        // expression. Do not allocate storage while checking those drafts.
+        const auto outer = std::exchange(pending_literals_, nullptr);
+        auto result = generic_selection(depth);
+        pending_literals_ = outer;
+        return result;
+      }
       case Tk::char_lit: return character_constant();
       case Tk::string_lit: {
         if (constant_ && !unevaluated_) return failure(unsupported_literal_type);
@@ -2386,6 +2474,8 @@ private:
     BuiltinSpecifiers size_specs;
     for (u32 count = 0;; ++count) {
       if (kind() == Tk::kw_sizeof) {
+        if (pos_ + 1 < end_ && compound_literal_brace(region_, pos_ + 1, end_))
+          return failure_at(pos_ + 1, IntExpressionProblem::unsupported_compound_literal_context);
         // A visible typedef can start the type-name (N3096 §§6.7.7, 6.7.8/3,
         // N3220 §§6.7.8, 6.7.9/3). A nearer object leaves the parentheses
         // for ordinary expression parsing, including postfix operators.
@@ -2396,6 +2486,7 @@ private:
         first_sizeof = std::min(first_sizeof, pos_);
         ++pos_;
       } else if (kind() == Tk::l_paren && pos_ + 1 < end_) {
+        if (compound_literal_brace(region_, pos_, end_)) break;
         BuiltinSpecifiers specs;
         u32 next = pos_ + 1;
         using enum IntExpressionProblem;
@@ -3485,6 +3576,7 @@ private:
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
+  u32* pending_literals_ = calls_ ? calls_->pending_literals : nullptr;
   bool condition_projection_ = false;
   bool allow_enumerator_ = calls_ && !calls_->enumerator_arguments_only;
   bool has_constant_comma_ = false;

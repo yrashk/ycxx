@@ -14035,6 +14035,131 @@ void const_record_alias_pointees() {
   }
 }
 
+// #3763. N3096 §§6.2.4, 6.5.2.5 and 6.7.10. The two expansions
+// designate different objects even though their spellings and values match.
+void automatic_int_literals() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/literal/use.c";
+  constexpr auto header = "/literal/value.h";
+  const std::string root =
+      "#include \"value.h\"\n"
+      "int compare(int *, int *);\n"
+      "int read_value(void) { return CELL; }\n"
+      "int read_zero(void) { return (int){}; }\n"
+      "int pass_pair(void) { return compare(&CELL, &CELL); }\n";
+  const std::string first = "#define CELL (int){17}\n";
+  const std::string moved = "\n#define CELL (int){43}\n";
+  const std::string broken = "#define CELL (int){17, 43}\n";
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, unsigned value) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto type = ast::builtin(in, ast::Builtin::int_);
+    unsigned index = 0;
+    for (const auto& fn : unit.functions) {
+      const bool pair = index == 2;
+      const auto expected = ast::int_value(in, target, type, index == 1 ? 0u : value);
+      ++index;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != (pair ? 2u : 1u) || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      for (unsigned j = 0; j < slots.size(); ++j) {
+        if (slots[j].type != type || !tree.is<ast::LocalVar>(slots[j].decl)) return false;
+        const auto decl = tree.get<ast::LocalVar>(slots[j].decl);
+        if (decl.local != j || decl.init.id != ast::NodeId::none) return false;
+      }
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      const auto expr = tree.get<ast::Return>(body.back().id).value.id;
+      const auto literal = [&](ast::NodeId id, unsigned slot) {
+        if (!tree.is<ast::OrderedBinary>(id)) return false;
+        const auto seq = tree.get<ast::OrderedBinary>(id);
+        if (seq.op != ast::OrderedOp::comma || seq.info.category != ast::ValueCategory::lvalue ||
+            seq.info.type != type || !tree.is<ast::ScalarAssign>(seq.lhs.id) ||
+            !tree.is<ast::LocalRef>(seq.rhs.id)) return false;
+        const auto init = tree.get<ast::ScalarAssign>(seq.lhs.id);
+        return init.op == ast::AssignOp::assign && tree.is<ast::LocalRef>(init.lhs.id) &&
+               tree.get<ast::LocalRef>(init.lhs.id).local == slot && tree.get<ast::LocalRef>(seq.rhs.id).local == slot;
+      };
+      if (pair) {
+        if (!tree.is<ast::UnsequencedCall>(expr)) return false;
+        const auto args = tree.children(tree.get<ast::UnsequencedCall>(expr).args);
+        if (args.size() != 2) return false;
+        for (unsigned j = 0; j < args.size(); ++j) {
+          if (!tree.is<ast::Unary>(args[j].id)) return false;
+          const auto addr = tree.get<ast::Unary>(args[j].id);
+          if (addr.op != ast::UnaryOp::address_of || !literal(addr.operand.id, j)) return false;
+        }
+      } else {
+        if (!tree.is<ast::ImplicitConversion>(expr)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(expr);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !literal(read.operand.id, 0)) return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      std::vector<ir::ValueId> addresses;
+      unsigned begun = 0;
+      for (auto node : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(node).op;
+        if (op == ir::Op::alloc) {
+          const auto imm = g.imms_of(node);
+          if (imm.size() < 2 || imm[0] != std::to_underlying(type) ||
+              imm[1] != std::to_underlying(ir::Storage::automatic)) return false;
+          addresses.push_back(g.results_of(node).back());
+        }
+        if (op == ir::Op::obj__begin) ++begun;
+        if (op == ir::Op::store) {
+          // Both lifetimes start before either initializer. No C argument order is required.
+          if (begun != slots.size()) return false;
+          const auto v = g.value(g.operands_of(node).back());
+          if (v.param || v.type != ir::Ty::of(type)) return false;
+          const auto def = ir::NodeId(v.def);
+          if (g.node(def).op != ir::Op::const_ || g.imms_of(def).front() != std::to_underlying(expected)) return false;
+        }
+      }
+      if (addresses.size() != slots.size() || (pair && addresses[0] == addresses[1])) return false;
+      for (auto address : addresses) {
+        std::vector<ir::Op> uses;
+        for (auto node : g.nodes_of(ir::BlockId{0}))
+          if (std::ranges::contains(g.operands_of(node), address)) uses.push_back(g.node(node).op);
+        if (uses != std::vector{ir::Op::obj__begin, ir::Op::store, pair ? ir::Op::call : ir::Op::load,
+                                ir::Op::obj__end, ir::Op::dealloc}) return false;
+      }
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, file, root, "literal.o", {}, config);
+      const auto verify = [&](const std::string& text) {
+        pl::Session cold;
+        cold.set_source(tu, file, root, "literal.o", {}, config);
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (text == broken)
+            check(front.has_errors() && !front.messages.empty() && !s->get<pl::Tu>({tu}).object, text);
+          else check(s->get<pl::Tu>({tu}).object && inspect(*s, *target, text == moved ? 43 : 17), text);
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, text);
+        return warm.get<pl::Tu>({tu}).object;
+      };
+      const auto before = verify(first);
+      const auto after = verify(moved);
+      check(before && after && before != after, "header edit changes the initializer in native output");
+      verify(broken);
+      check(verify(first) == before, "repair restores both literal occurrences and their initializers");
+    }
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19745,8 +19870,9 @@ void calls_in_returning_guards() {
       rejects(program("void", "take", "observe(&storage, code) + 1; return storage;"), "+");
       rejects(program("int", "take", "missing(&storage, code); return storage;"),
               "missing(", "call to an undeclared C function");
+      // #3763 only admits root-block objects. A guarded block has its own lifetime.
       rejects(program("void", "take", "observe(&(int){7}, code); return storage;"),
-              "{7}", "braced operand in C expression is not supported");
+              "(int){7}", "C compound literal currently needs an evaluated operand in the outer function block");
 
       install(warm, original);
       check(before && object(warm) == before && inspect(warm, original, false),
@@ -22460,6 +22586,7 @@ int main(int argc, char** argv) {
     direct_record_offsets();
     postfix_record_array_sizes();
     const_record_alias_pointees();
+    automatic_int_literals();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

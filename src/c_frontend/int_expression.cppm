@@ -96,6 +96,13 @@ enum class IntExpressionProblem {
   unsupported_character_code_unit,
   unsupported_character_spelling,
   nested_too_deeply,
+  unsupported_compound_literal_context,
+  unsupported_compound_literal_type,
+  incomplete_compound_literal_type,
+  unsupported_compound_literal_storage,
+  unsupported_compound_literal_initializer,
+  excess_compound_literal_initializer,
+  expected_compound_literal_close_brace,
   expected_generic_open_paren,
   expected_generic_comma,
   unsupported_generic_controller,
@@ -278,6 +285,9 @@ struct IntCallContext {
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;
   std::optional<LookupEnumCall> enum_call = std::nullopt;
+  // Root-block expressions draft private int slots after locals. Publish
+  // them only after a complete statement succeeds, never during lookup.
+  ast::u32* pending_literals = nullptr;
 };
 
 // A direct pointer to a nominal record may be passed without access to
