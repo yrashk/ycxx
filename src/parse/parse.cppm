@@ -4906,6 +4906,25 @@ std::optional<LangLinkage> linkage_named(const pp::Region& r, u32 tok) {
   return std::nullopt;
 }
 
+// [dcl.link]/5. The innermost written specification applies to function
+// declarators, including those parsed later in a separate body query.
+// Name linkage inherited from an earlier declaration is not lexical.
+// Walk the tracked items so an edit to the enclosing block is a dependency.
+std::optional<LangLinkage> lexical_linkage(Program& p, u32 item, sema::Sema& s) {
+  while (item != items::none) {
+    const auto& it = p.items().items[item];
+    if (it.kind == ItemKind::linkage_block || it.kind == ItemKind::function) {
+      const auto start = it.declaration_begin();
+      Parser prefix(p.region(), start, it.has_body() ? it.body_begin : it.end, s);
+      const auto at = prefix.past_attributes(prefix.is(Tk::kw_export) ? 1 : 0);
+      if (prefix.kind(at) == Tk::kw_extern && prefix.kind(at + 1) == Tk::string_lit)
+        return linkage_named(p.region(), start + at + 1);
+    }
+    item = it.parent;
+  }
+  return std::nullopt;
+}
+
 // A direct base must be a complete non-union class ([class.derived], [class.union.general]).
 std::optional<EntityId> complete_base_class(sema::Sema& s, QualType type, u32 at) {
   if (!s.types().is_class(type) || s.types().is_dependent(type)) {
@@ -5134,12 +5153,7 @@ private:
 
   // The language linkage of the enclosing linkage-specifications ([dcl.link]): the innermost.
   std::optional<LangLinkage> enclosing_linkage() {
-    for (u32 j = it_->parent; j != items::none; j = p_->items().items[j].parent) {
-      const items::Item& outer = p_->items().items[j];
-      if (outer.kind == ItemKind::linkage_block)
-        if (auto l = linkage_named(p_->region(), outer.declaration_begin() + 1)) return *l;
-    }
-    return std::nullopt;
+    return lexical_linkage(*p_, it_->parent, s_);
   }
 
   // A simple-declaration or the declaration part of a function-definition ([dcl.pre],
@@ -9333,6 +9347,7 @@ public:
         s_(p.world(), b_, *q_, out_.diags, p.id(item), begin()),
         ps_(p.region(), it_->begin + begin(), generic_ && generic_->g.part ? it_->end : it_->body_end, s_), inst_(std::move(inst)) {
     ps_.set_questions(*q_);
+    if (auto lang = lexical_linkage(p, item, s_)) ps_.set_linkage(*lang);
     ps_.body = true;
     ps_.in_typedef_linkage_class = p.typedef_linkage_class(it_->parent, /*only_member_classes=*/false);
     at_ = inst_ ? &static_cast<AtInstantiation&>(*q_).pattern_context() : &static_cast<AtItem&>(*q_);
