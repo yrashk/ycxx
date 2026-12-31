@@ -6,4 +6,4 @@ int bad(int Reading) {
 }
 //! error[ycxx]@4:13
 //! error[gcc]@4:12
-//! error[clang]@4:12
+//! error[clang]@4:5
