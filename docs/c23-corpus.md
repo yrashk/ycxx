@@ -1568,7 +1568,10 @@ identity and daemon checks can fail after the last row is written.
 ### Reciprocal C callback ABI checks
 
 On each of the same three hosts, run the command above for that host
-with `--callback-abi` in place of `--record-abi` (#4901). Each provider
+with `--callback-abi` in place of `--record-abi` (#4901). The callback
+matrix extends the native record runner's per-host version checks to
+the callback fixtures. The ordinary workload pins stay unchanged.
+Each provider
 uses its own `mixed.run.c`, `observer.cpp`, `provider.h`, `api.h` and
 `checks.h` from `tests/own/c23/expressions/`.
 
