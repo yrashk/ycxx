@@ -106,6 +106,53 @@ void read_mismatch(std::vector<std::uint8_t> file) {
   check(!read && read.error().contains("on an instruction of another kind"), "LDST8 on an ADD is refused");
 }
 
+void read_comment_mappings() {
+  obj::object o;
+  o.arch = obj::target::aarch64_linux;
+  const auto data = o.add_section(obj::standard_section::data);
+  const auto comment = o.add_section(obj::standard_section::data_const);
+  o.sections[data].emit64(0);
+  o.sections[comment].emit("producer");
+  o.define("$d.allocated", obj::binding::local, data, 0);
+  o.define("$d", obj::binding::local, comment, 0);
+  o.define("$d.producer", obj::binding::local, comment, 4);
+  const auto exported = o.define("exported", obj::binding::global, data, 0);
+  o.sections[data].relocate(reloc_kind::abs64, exported);
+  auto file = obj::elf::write_object(o);
+  check(file.has_value(), "write input for discarded AArch64 mapping metadata");
+  if (!file) return;
+
+  // Convert the second PROGBITS section into ordinary non-allocated producer metadata.
+  const auto shoff = field(*file, 40, 8);
+  const auto shstrtab = field(*file, 62, 2);
+  const auto comment_name = shdr(*file, shstrtab, 24, 8) + shdr(*file, 2, 0, 4);
+  std::ranges::copy(std::string_view(".comment\0", 9), file->begin() + comment_name);
+  std::fill_n(file->begin() + shoff + 2 * 64 + 8, 8, 0);  // sh_flags
+
+  const auto read = obj::elf::read_object(*file, "comment.o");
+  check(read && read->sections.size() == 1 && read->symbols.size() == 2 &&
+            read->symbols.front().name_view() == "$d.allocated",
+        "drop short and long comment mappings but retain an allocated mapping");
+
+  const auto symtab = shdr(*file, 5, 24, 8);
+  const auto strtab = shdr(*file, 6, 24, 8);
+  const auto short_mapping = symtab + 2 * 24;
+  const auto long_mapping = symtab + 3 * 24;
+  const auto rela = shdr(*file, 3, 24, 8);
+  const auto reject = [&](std::size_t at, std::uint8_t byte, std::string_view reason) {
+    auto bad = *file;
+    bad[at] = byte;
+    const auto rejected = obj::elf::read_object(bad, "comment.o");
+    check(!rejected && rejected.error().contains(reason), reason);
+  };
+  reject(strtab + field(*file, short_mapping, 4) + 1, 'x', "unsupported section index");
+  reject(strtab + field(*file, long_mapping, 4) + 2, '_', "unsupported section index");
+  reject(short_mapping, 0, "unsupported section index");  // st_name is a single-byte offset in this fixture.
+  reject(short_mapping + 8, static_cast<std::uint8_t>(o.sections[comment].size()), "out-of-section value or size");
+  reject(short_mapping + 16, 1, "unsupported type, size, binding or visibility");
+  reject(rela + 12, 2, "invalid ELF relocation symbol");
+}
+
 }  // namespace
 
 int main() {
@@ -129,6 +176,7 @@ int main() {
     }
     read_mismatch(*file);
   }
+  read_comment_mappings();
 
   auto bad = o;
   bad.sections[0].bytes[0] = 0;  // the BL becomes a word that is not a branch

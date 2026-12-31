@@ -771,6 +771,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: start a background build or gate with the longest time limit, since the lock wait counts
     toward it. After a killed build, rebuild before reading any error.
 
+- **A discarded ELF section can still have mapping symbols.** On #3452, Clang's AArch64
+  relocatable had a local `$d` symbol in `.comment`. Reading its section and symbol tables together
+  identified why the object failed before linking. `-fno-ident` removed that section and isolated
+  the failure in the reader.
+  - Do: compare the section and symbol metadata with and without producer identification. Check
+    that relocations to any discarded symbols still fail.
+
 - **An LSDA without a call-site row terminates `pthread_exit` too.** On #1991, frames whose cleanups
   ycxx does not model (constructors, partly built aggregates) got an LSDA with no rows so that an
   exception would terminate there. GCC's personality terminates forced unwinding the same way, so

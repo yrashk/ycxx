@@ -870,6 +870,14 @@ std::expected<object, std::string> read_object(std::span<const std::uint8_t> fil
       // relocation against one finds no retained symbol and is refused below.
       if (index < shnum && dropped_sections[index]) continue;
     }
+    // AAELF64 mapping symbols label byte ranges. A data mapping in a discarded `.comment`
+    // has no retained address. As with dropped section symbols, a relocation to it is refused.
+    if (arch == target::aarch64_linux && local && type == stt_notype && name_index != 0 && index < shnum &&
+        dropped_sections[index] && value < headers[index].size &&
+        name_at(names, headers[index].name) == ".comment") {
+      const auto name = read_name(i, name_index).view();
+      if (name == "$d" || (name.starts_with("$d.") && name.size() > 3)) continue;
+    }
     if (gnu_property_section == index) return fail("ELF GNU property notes cannot define symbols");
     if (index == 0) {
       if (local || value != 0 || size != 0) return fail(std::format("invalid undefined ELF symbol {}", i));
