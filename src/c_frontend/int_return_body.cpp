@@ -51,6 +51,16 @@ bool prepare_static_row(ast::Interners& in, const ast::Target& target, ast::Comp
   return true;
 }
 
+// N3096 §§6.3.1.3, 6.7.10. Only ordinary int fields reach this
+// conversion. Width zero never has a member or initializer ordinal.
+ast::ConstId static_member_value(ast::Interners& in, const ast::Target& target,
+                                 const sema::FieldRec& field, ast::ConstId value) {
+  if (!field.bit_width) return value;
+  const auto type = in.canonical(field.type);
+  const bool sign = ast::is_signed(target, *ast::builtin_of(in, type));
+  return ast::int_value(in, target, type, ast::wrap(ast::int_bits(in, value), field.bit_width, sign));
+}
+
 ast::ConstId static_scalar_zero(ast::Interners& in, const ast::Target& target, ast::QualType type) {
   type = ast::without_cv(type);
   if (!ast::is_pointer(in, type)) return ast::int_value(in, target, type, 0);
@@ -1036,9 +1046,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto type = in.canonical(member.type);
       const bool pointer = ast::is_pointer(in, type);
       const bool callback = pointer && ast::is_function(in, ast::pointee_of(in, type));
-      // Automatic InitList lowering already stores into the physical
-      // field at its declared width. Static packing is checked separately.
-      if ((is_static && member.bit_width) || ast::cv_of(type) != ast::Cv::none)
+      if (ast::cv_of(type) != ast::Cv::none)
         return failure(unsupported_local_initializer, pos);
       // The record declaration checked the nonfixed enum's compatible
       // integer. Keep its nominal type through assignment conversion.
@@ -1087,7 +1095,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!range) return failure(unsupported_local_initializer, range.error());
         const auto value = static_initializer(type, *range);
         if (!value) return std::unexpected(value.error());
-        constants[i] = *value;
+        constants[i] = static_member_value(in, target, member, *value);
         pos = range->next;
       } else if (array || child) {
         if (kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
@@ -1200,7 +1208,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (record.members.empty()) return failure(unsupported_local_declarator, bound_at);
       for (const auto& field : record.members) {
         const auto type = in.canonical(field.type);
-        if (field.bit_width || ast::cv_of(type) != ast::Cv::none || !admitted_scalar_object(in, type))
+        if (ast::cv_of(type) != ast::Cv::none || !admitted_scalar_object(in, type))
           return failure(unsupported_local_initializer, name_token);
         zero_fields.push_back(static_scalar_zero(in, target, type));
       }

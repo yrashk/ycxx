@@ -6106,6 +6106,44 @@ void published_record_reads(const ast::Target& target, ast::Compatibility mode) 
   check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts the same integer and pointer field reads");
 }
 
+// #4824. N3096 §§6.3.1.3, 6.7.10. The semantic value and the
+// physical image must both reflect the final field width.
+void static_bit_field_edits(const ast::Target& target, ast::Compatibility mode) {
+  pl::Session warm;
+  const auto root = "#include \"bits.h\"\nstruct Bits global = { .hi = 1, .lo = 13, .hi = 29 };\n";
+  const auto path = pp::path_id("/c23-named-int-bit-fields/bits.h");
+  const auto inspect = [&](pl::Session& session, bool moved) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.variables.size() != 1 || !object || object->symbols.size() != 1) return false;
+    auto& in = session.interners();
+    const auto init = unit.variables.front().init;
+    if (init == ast::ConstId::none || !in.values.is<ast::VAggregate>(init)) return false;
+    const auto elems = in.values.get<ast::VAggregate>(init).elems;
+    if (in.seqs.size(elems) != 2 ||
+        in.seqs.at(elems, 0) != ast::int_value(in, target, ast::Builtin::unsigned_int, moved ? 13 : 5) ||
+        in.seqs.at(elems, 1) != ast::int_value(in, target, ast::Builtin::int_, -3)) return false;
+    const auto& symbol = object->symbols.front();
+    if (!symbol.section || *symbol.section >= object->sections.size()) return false;
+    const auto& bytes = object->sections[*symbol.section].bytes;
+    // Only the low byte is occupied by named fields in both layouts.
+    return symbol.offset < bytes.size() && bytes[symbol.offset] == (moved ? 0xdd : 0xed);
+  };
+  bit_field_source(warm, root, target, mode);
+  for (bool moved : {false, true, false}) {
+    pl::Session cold;
+    bit_field_source(cold, root, target, mode);
+    const std::string text = moved ? "struct Bits { unsigned lo:4; signed int hi:4; };\n"
+                                   : "struct Bits { unsigned lo:3; signed int hi:5; };\n";
+    for (auto* s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(path, text);
+      check(inspect(*s, moved), "store the converted adjacent fields without clobbering the preceding bits");
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, "cold and resident bit images agree");
+  }
+}
+
+
 // #4500. N3096 §§6.6, 6.7.10 and 6.9.2. A designator resets the
 // cursor. An override changes just that field, not the preceding clauses.
 void static_record_edits(const ast::Target& target, ast::Compatibility mode) {
@@ -11772,6 +11810,7 @@ int main() {
       static_block_uint_arrays(*target, mode);
       extern_record_edits(*target, mode);
       static_record_edits(*target, mode);
+      static_bit_field_edits(*target, mode);
       published_record_reads(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);

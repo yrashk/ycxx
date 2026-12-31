@@ -2124,7 +2124,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         values.push_back(complete_static_array(in, target, leaf, empty));
         continue;
       }
-      if (field.bit_width || !static_scalar_field(leaf))
+      if (!static_scalar_field(leaf))
         return failure(at, unsupported_object_initializer, ast::Loc{source_item, field.name_token});
       values.push_back(static_scalar_zero(in, target, leaf));
     }
@@ -2158,7 +2158,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         values.push_back(*zero);
         continue;
       }
-      if (member.bit_width || !static_scalar_field(field))
+      if (!static_scalar_field(field))
         return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
       values.push_back(static_scalar_zero(in, target, field));
     }
@@ -2254,7 +2254,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             const auto& leaf = result.records[rows->record->index].members[cursor.field];
             const auto value = leaf_value(in.canonical(leaf.type), rows->zero[cursor.field]);
             if (!value) return std::unexpected(value.error());
-            rows->writes[first + cursor.field] = *value;
+            rows->writes[first + cursor.field] = static_member_value(in, target, leaf, *value);
             if (++cursor.field == width && start.level != Level::field) {
               cursor.field = 0;
               ++cursor.element;
@@ -2266,7 +2266,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } else {
           const auto value = leaf_value(field, values[cursor.member]);
           if (!value) return std::unexpected(value.error());
-          values[cursor.member] = *value;
+          values[cursor.member] = static_member_value(in, target, members[cursor.member], *value);
           ++cursor.member;
         }
         if (kind(next) == r_brace) break;
