@@ -3208,7 +3208,7 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C indexed member access requires a fixed array of structures or supported integers, or a pointer to a supported integer";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-               "short, unsigned short, ordinary enum, integer pointer, record pointer, or C function pointer field";
+               "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
       case expected_member_assignment_operator: return "unsupported C member assignment operator for this field";
       case unsupported_member_chain:
         return "C chained member assignment currently requires distinct integer fields of one structure "
@@ -3236,7 +3236,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::invalid_update_target)
       return "C increment or decrement requires a supported modifiable integer or object pointer";
     if (*problem == IntExpressionProblem::invalid_pointer_compound)
-      return "C pointer compound assignment requires += or -= with an integer offset";
+      return "C pointer compound assignment requires += or -= with an integer offset and a complete object pointee";
     if (*problem == IntExpressionProblem::invalid_assignment_target)
       return "C assignment requires a supported modifiable integer or pointer lvalue";
     if (*problem == IntExpressionProblem::nonzero_null_pointer_cast)

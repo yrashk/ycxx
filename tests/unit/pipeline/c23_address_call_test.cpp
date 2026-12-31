@@ -11799,6 +11799,97 @@ void assigned_pointer_field_conditions() {
   }
 }
 
+// #4764. N3096 §§6.3.2.3, 6.5.2.3 and 6.5.16.1. Erasing the
+// pointed-to object type preserves the source's pointee qualifications.
+void void_pointer_member_assignments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Buffer { void *data; const void *view; };\n";
+  const std::string moved = "struct Buffer { const void *view; void *data; };\n";
+  const auto root = std::string(field_include) +
+      "void bind(struct Buffer *p, unsigned char *dst, const unsigned char *src) { "
+      "p->data = dst; p->view = src; }\n";
+  field_edits(root, first, moved,
+      {{"struct Buffer { void *data; void *view; };\n", "src;"},
+       {"struct Buffer { void *const data; const void *view; };\n", "data"},
+       {"struct Buffer { void *volatile data; const void *view; };\n", "data"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (body.size() < 2 || !generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    if (std::ranges::count(g.nodes, ir::Op::ptr_member, &ir::Node::op) != 2) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto pointer = [&](ast::Builtin base) {
+        return ast::pointer_to(in, i ? ast::builtin(in, base, ast::Cv::const_) : ast::builtin(in, base));
+      };
+      const auto type = pointer(ast::Builtin::void_);
+      const auto from = pointer(ast::Builtin::unsigned_char);
+      const auto ordinal = layout == first ? i : 1 - i;
+      if (!tree.is<ast::ExprStmt>(body[i].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(body[i].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (store.op != ast::AssignOp::assign || store.info.type != type || !tree.is<ast::Member>(store.lhs.id) ||
+          !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+      const auto field = tree.get<ast::Member>(store.lhs.id);
+      const auto cast = tree.get<ast::ImplicitConversion>(store.rhs.id);
+      const auto name = i ? "view" : "data";
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find(name))});
+      if (!field.arrow || field.field != ordinal || field.info.type != type || field.info.category != ast::ValueCategory::lvalue ||
+          !site || site->path != field_header || site->offset != layout.find(name) ||
+          cast.conversion != ast::ConversionKind::pointer || cast.info.type != type ||
+          !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != from ||
+          !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != i + 1)
+        return false;
+      std::optional<ir::ValueId> address;
+      unsigned writes = 0;
+      for (auto node : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(node).op;
+        if (op == ir::Op::ptr_member && g.imms_of(node).back() == ir::encode({ir::Step::field, ordinal}))
+          address = g.results_of(node).front();
+        if (!address || (op != ir::Op::store && op != ir::Op::load)) continue;
+        const auto args = g.operands_of(node);
+        if (args[1] != *address) continue;
+        if (op != ir::Op::store || g.value(args.back()).type != ir::Ty::of(type)) return false;
+        const auto conversion = ir::NodeId(g.value(args.back()).def);
+        if (g.node(conversion).op != ir::Op::ptr_cast ||
+            g.value(g.operands_of(conversion).front()).type != ir::Ty::of(from)) return false;
+        ++writes;
+      }
+      if (writes != 1) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto reset = first + "void reset(struct Buffer *p, void *v) { "
+      "p->data = v; p->view = v; p->data = 0; p->view = nullptr; }";
+  source(s, field_file, reset);
+  check(s.get<pl::Tu>({tu}).object.has_value(), reset);
+  const auto reject = [&](std::string statement, std::string_view token) {
+    const auto text = first + "typedef int (*Callback)(int); int bad(struct Buffer *p, Callback cb) { " +
+                      statement + " return 0; }";
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject("p->data = cb;", "cb;");
+  reject("p->data = 1;", "1;");
+  reject("p->data += 1;", "+=");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -12273,7 +12364,7 @@ void null_pointer_member_stores() {
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "short, unsigned short, ordinary enum, integer pointer, record pointer, or C function pointer field";
+          "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
       constexpr auto callback_rhs = "C callback member assignment currently requires one visible C function name";
       check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
@@ -12528,7 +12619,7 @@ void integer_member_store_sequences() {
       constexpr auto immutable = "C assignment requires a modifiable struct member";
       constexpr auto wrong_field =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "short, unsigned short, ordinary enum, integer pointer, record pointer, or C function pointer field";
+          "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
@@ -13174,7 +13265,7 @@ void callback_member_stores() {
       check(object(warm).has_value(), "the same callback conversion works outside an if");
       check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
                    "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-                   "short, unsigned short, ordinary enum, integer pointer, record pointer, or C function pointer field"),
+                   "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field"),
             "the volatile field is diagnosed at the store independently of a guarded read");
       check(verify(original, layout, "default_alloc", 1) == first, "repair restores the original callback binding and object");
     }
@@ -15603,7 +15694,7 @@ void integer_pointer_member_steps() {
       verify(root, "struct Cursor { const unsigned char *const source; int *target; };", "source");
       verify(root, "struct Cursor { const unsigned char *volatile source; int *target; };", "source");
       if (mode == ast::Compatibility::spec)
-        verify(root, "struct Cursor { void *source; int *target; };", "source");
+        verify(root, "struct Cursor { void *source; int *target; };", "+=");
       verify(root, first);
       check(before && object(warm) == before, "repair restores both pointer updates and their strides");
       config.standard = ycxx::lex::SourceStandard::cxx26;
@@ -20189,6 +20280,7 @@ int main(int argc, char** argv) {
     opaque_field_first_assignment();
     named_enum_results();
     assigned_pointer_field_conditions();
+    void_pointer_member_assignments();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

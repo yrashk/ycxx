@@ -515,7 +515,10 @@ private:
   }
 
   bool matching_pointees(ast::QualType a, ast::QualType b) const {
-    return same_unqualified(a, b) || ast::is_void(in_, a) || ast::is_void(in_, b);
+    // N3096 §6.3.2.3/1. A void pointer interconverts with object
+    // pointers only. A function pointer is not an object pointer.
+    return same_unqualified(a, b) || (ast::is_void(in_, a) && !ast::is_function(in_, b)) ||
+           (ast::is_void(in_, b) && !ast::is_function(in_, a));
   }
 
   // Preserve pointer designators until the enclosing operator either
@@ -1808,12 +1811,13 @@ private:
       if (kind() != Tk::equal && !integer_field_store(type) && !displacement)
         return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
+      if (displacement && context_pointer(type)) return failure(invalid_pointer_compound);
       if (displacement && !integer_pointer_field(type))
         return reject(unsupported_assignment_member_type);
       // N3096 §6.5.16.1. Keep the qualified pointee for the same
       // assignment conversion as a pointer slot of the declared type.
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer_store && !displacement && !integer_pointer_field(type) &&
+          (!integer_store && !displacement && !integer_pointer_field(type) && !context_pointer(type) &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
