@@ -4,6 +4,8 @@
 
 No programs are executed. A matched rejection means the driver markers
 matched, not that the diagnostic explains the intended constraint.
+Every profile is forced once per target. A fixture selector is recorded
+separately so disagreements stay visible in the raw totals (#4848).
 """
 import argparse
 from collections import Counter
@@ -96,14 +98,20 @@ def fixtures(root, hashes):
             continue
         text = path.read_text(encoding='utf-8')
         flags = shlex.split(' '.join(directives_of(text).get('FLAGS', [])))
-        if set(flags) - {'-pedantic-errors'}:
+        selectors = [flag for flag in flags if flag.startswith('-fcompat=')]
+        profile = selectors[0].removeprefix('-fcompat=') if selectors else None
+        if selectors:
+            if len(selectors) != 1 or profile not in MODES:
+                raise ValueError(f'invalid profile for {name}: {selectors}')
+            flags.remove(selectors[0])
+        if set(flags) - {'-pedantic-errors', '-Werror', '-D_POSIX_C_SOURCE=200809L'}:
             raise ValueError(f'unhandled flags for {name}: {flags}')
         markers = expected_errors(with_headers(path, flags), compiler='ycxx', standard='c23')
         if bool(markers) != (kind == 'reject'):
             raise ValueError(f'inconsistent diagnostic markers: {name}')
         if not ANGLED_INCLUDE.search(text):
             flags.append('-nostdinc')
-        yield name, kind, flags, markers
+        yield name, kind, flags, markers, profile
 
 
 def signature(blob, target):
@@ -142,7 +150,7 @@ def run(world, target, mode, cases):
     rows = []
     counts = Counter()
     obj = world.scope / 'result.o'
-    for name, kind, flags, markers in cases:
+    for name, kind, flags, markers, profile in cases:
         corpus = name.split('/')[0]
         for stage in STAGES[kind]:
             action = ['-c', name, '-o', obj.name] if stage == 'run-object' else ['-fsyntax-only', name]
@@ -150,7 +158,7 @@ def run(world, target, mode, cases):
             locations = [[str(Path(file).relative_to(world.scope.resolve())), line, col]
                          for file, line, col in sorted(markers, key=lambda m: (m[0], m[1], m[2] or 0))]
             row = dict(stage=stage, name=name, args=args, expected='reject' if markers else 'success',
-                       expected_locations=locations)
+                       expected_locations=locations, fixture_profile=profile)
             pair = []
             for key, env in [('cold', world.cold), ('resident', world.daemon)]:
                 row[key], raw = measure(world, env, args, markers, target, obj)
@@ -161,10 +169,15 @@ def run(world, target, mode, cases):
             counts[corpus, stage, 'attempted'] += 1
             counts[corpus, stage, 'infrastructure'] += infra
             counts[corpus, stage, 'identical'] += row['identical']
-            counts[corpus, stage, 'both'] += row['identical'] and row['cold']['outcome'] == 'pass'
+            passed = row['identical'] and row['cold']['outcome'] == 'pass'
+            counts[corpus, stage, 'both'] += passed
+            if profile is not None and profile != mode:
+                counts[corpus, stage, 'different_profile'] += 1
+                counts[corpus, stage, 'different_profile_failed'] += not passed
             rows.append(row)
     summary = {base.parts[0]: {stage: {key: counts[base.parts[0], stage, key]
-                                       for key in ('attempted', 'infrastructure', 'cold', 'resident', 'both', 'identical')}
+                                       for key in ('attempted', 'infrastructure', 'cold', 'resident', 'both', 'identical',
+                                                   'different_profile', 'different_profile_failed')}
                                for stages in STAGES.values() for stage in stages} for base in C23_ROOTS}
     print(target, mode, json.dumps(summary), flush=True)
     return dict(target=target, profile=mode, summary=summary, rows=rows)
