@@ -5279,6 +5279,10 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
       const auto unit = analyze(words.region);
       check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.rfind(site), text);
     };
+    // #4861. ABI eligibility alone cannot enable initialization
+    // of a compound literal containing an array of structures.
+    reject_result("struct Item { int x; int y; }; struct Pair { struct Item elements[2]; }; "
+                  "int use(struct Pair value); int f(void) { return use((struct Pair){}); }", "Pair");
     // #4836. N3096 §§6.5.2.2 and 6.7.10. An aggregate call already
     // produces a value. The local consumes the call without a second read.
     const auto caller = [&](unsigned count) {

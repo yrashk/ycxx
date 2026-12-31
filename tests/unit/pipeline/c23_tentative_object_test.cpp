@@ -6205,6 +6205,14 @@ void record_value_edits(const ast::Target& target, ast::Compatibility mode, bool
     check(edit(callback, true) != small, "adding a callback moves the return into memory");
     edit("struct Envelope { int *slot; volatile unsigned int id; };\n", false);
     check(edit(pointer, true) == small, "repair restores pointer transport");
+    // #4861. The embedded array retains its bound across a call.
+    const auto table = [](int count) {
+      return std::format("struct Item {{ int x; int y; }}; struct Envelope {{ struct Item data[{}]; }};\n", count);
+    };
+    const auto pair = edit(table(2), true);
+    check(edit(table(3), true) != pair, "a third element moves the return into memory");
+    edit(table(5), false);
+    check(edit(table(2), true) == pair, "repair restores the two-element array layout");
     return;
   }
   // N3096 §§6.5.2.2–3, 6.7.2.1, 6.9.1. The union tag survives a

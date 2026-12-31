@@ -1273,7 +1273,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // use the same ABI classifier as C++. A structure parameter
     // keeps its array subobject. Only an array parameter would decay.
     // Admit up to four fields per level or one fixed array of up
-    // to eight ints. Bound both the bytes and the depth. Overlapping
+    // to eight ints or structures. Bound both bytes and depth. Overlapping
     // union arms can multiply the work of recursive classification
     // even when the object itself stays small (#4859).
     const auto integer = ast::builtin(in, ast::Builtin::int_);
@@ -1285,10 +1285,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // descend into a pointee, which may be incomplete or recursive.
       if (field == integer || field == ast::builtin(in, ast::Builtin::unsigned_int) ||
           ast::is_pointer(in, field)) return true;
-      if (types.is_class(field)) return completed.at(types.class_of(field)).copy_limits.integer_parameter_shape;
-      if (is_union || members.size() != 1 || !types.is_array(field)) return false;
-      const auto array = types.rec(field);
-      return array.bound > 0 && array.bound <= 8 && in.canonical(array.inner) == integer;
+      if (types.is_array(field)) {
+        if (is_union || members.size() != 1) return false;
+        const auto array = types.rec(field);
+        if (!array.bound || array.bound > 8) return false;
+        // A record's array subobject keeps its bound and element
+        // qualification. Only a parameter itself would decay.
+        field = in.canonical(array.inner);
+        if (field == integer) return true;
+        if (ast::cv_of(field) != ast::Cv::none) return false;
+      }
+      return types.is_class(field) && completed.at(types.class_of(field)).copy_limits.integer_parameter_shape;
     };
     limits.integer_parameter_shape = native_layout && tagged && !flexible && padding.empty() &&
                                      members.size() <= 4 && depth <= 3 && layout.placed.size <= 32;
