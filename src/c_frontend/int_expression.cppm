@@ -305,7 +305,12 @@ struct EnumCallResult {
 using LookupEnumCall = std::function_ref<EnumCallResult(ast::NameId, ast::QualType)>;
 
 struct LiteralStorage {
-  std::function_ref<std::expected<IntExpression, IntExpressionError>(ast::u32, ast::u32)> record;
+  struct Record {
+    ast::QualType type;
+    ast::NodeId node;
+    ast::ConstId constant;
+  };
+  std::function_ref<std::expected<Record, IntExpressionError>(ast::u32, ast::u32, bool)> record;
   using StaticInteger = std::function_ref<std::expected<ast::ConstId, IntExpressionError>(ScalarInitializerRange)>;
   std::optional<StaticInteger> static_integer;
   struct Slot {

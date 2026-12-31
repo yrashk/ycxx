@@ -1605,7 +1605,7 @@ private:
     if (!pending_literals_) return failure(unsupported_compound_literal_context);
     const bool persistent = region_.tokens[begin + 1].kind == Tk::kw_static;
     const auto type_at = begin + 1 + persistent;
-    if (persistent && (!pending_literals_->static_integer || region_.tokens[type_at].kind != Tk::kw_int))
+    if (persistent && !pending_literals_->static_integer)
       return failure_at(begin + 1, unsupported_compound_literal_storage);
     switch (region_.tokens[type_at].kind) {
       case Tk::kw_void:
@@ -1632,15 +1632,16 @@ private:
         const bool address = begin && record_operand_site_ == begin - 1 &&
                              region_.tokens[begin - 1].kind == Tk::amp;
         if (!copy_source && !address && kind() != Tk::period) return failure_at(begin, unsupported_compound_literal_context);
-        const auto value = pending_literals_->record(name, brace);
-        if (!value) return value;
+        const auto value = pending_literals_->record(name, brace, persistent);
+        if (!value) return std::unexpected(value.error());
         depth += 2;
         if (depth > max_depth) return failure_at(begin, nested_too_deeply);
         const auto type = value->type;
         const auto slot = u32(calls_->locals.size() + pending_literals_->slots.size());
-        pending_literals_->slots.push_back({type});
+        pending_literals_->slots.push_back({type, value->constant, begin});
+        const auto place = int_local_designator(builder_, type, slot, pos_ - begin);
+        if (persistent) return place;
         ++effects_;
-        const auto place = int_local_designator(builder_, type, slot);
         // Internal aggregate initialization yields the storage lvalue,
         // independently of the C assignment operator's result category.
         const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0};
@@ -2448,7 +2449,10 @@ private:
     const bool member_read = indexed_member == FieldUse::indexed_read;
     auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
-    if (left && kind() == Tk::period && ast::kind_of(left->node) == ast::Nodes::index_of<ast::Assign>())
+    if (left && kind() == Tk::period &&
+        (ast::kind_of(left->node) == ast::Nodes::index_of<ast::Assign>() ||
+         (region_.tokens[begin].kind == Tk::l_paren && region_.tokens[begin + 1].kind == Tk::kw_static &&
+          ast::kind_of(left->node) == ast::Nodes::index_of<ast::LocalRef>() && in_.types.is<ast::TClass>(left->type))))
       return field_suffix(left, begin, depth, FieldUse::scalar);
     // N3096 §§6.3.2.1, 6.5.2.1. A buffer field already has
     // pointer type. The subscript reads it once via pointer_binary.

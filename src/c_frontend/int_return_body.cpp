@@ -1293,6 +1293,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto supported_static_record_field = [&](ast::QualType type) {
     return ast::cv_of(type) == ast::Cv::none && admitted_scalar_object(in, type);
   };
+  const auto ordinary_static_field = [&](const auto& field) {
+    const auto type = in.canonical(field.type);
+    return !field.bit_width && !ast::is_pointer(in, type) && supported_static_record_field(type);
+  };
   // N3096 §§6.2.1/7, 6.7.6.2, 6.7.10. The bound sees the outer
   // name. An unknown bound remains incomplete through the last row.
   const auto record_array_initializer = [&](u32 index, u32 name_token, u32& pos, const LocalStructBinding& record,
@@ -1459,7 +1463,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return *value;
   };
   const auto persistent_integer = statics ? std::optional{LiteralStorage::StaticInteger{static_integer}} : std::nullopt;
-  const auto literal_record = [&](u32 tag, u32 brace, ast::NameId initializing) -> std::expected<IntExpression, IntExpressionError> {
+  const auto literal_record = [&](u32 tag, u32 brace, ast::NameId initializing, bool persistent)
+      -> std::expected<LiteralStorage::Record, IntExpressionError> {
     using enum IntExpressionProblem;
     // N3096 §§6.2.3, 6.5.2.5. Only an explicit struct specifier
     // bypasses ordinary shadowing of an alias with the same spelling.
@@ -1482,11 +1487,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }();
     if (record->flexible || (!array_record && !simple_integer_record(*record, true)))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
-    // Charge both the automatic slot and aggregate copy scratch. Reuse
-    // the local declaration initializer's expansion and storage checks.
+    // Static storage needs one dense image. Automatic storage also
+    // needs copy scratch for every evaluation of the expression.
+    if (persistent) {
+      if (record->union_ || record->members.empty() ||
+          !std::ranges::all_of(record->members, ordinary_static_field) || !charge_static_records(*record, 1))
+        return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
+    } else if (!charge_records(*record, 2)) {
+      return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
+    }
     auto pos = brace - begin;
-    if (!charge_records(*record, 2)) return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
-    const auto init = record_initializer(initializing, *record, pos);
+    const auto init = record_initializer(initializing, *record, pos, persistent);
     if (!init) {
       const auto& error = init.error();
       if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
@@ -1494,7 +1505,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                   error.prior_token, error.callee_token});
       return std::unexpected(IntExpressionError{error.token, unsupported_compound_literal_initializer});
     }
-    return IntExpression{init->node, record->type};
+    return LiteralStorage::Record{record->type, init->node, init->constant};
   };
   const auto publish_literals = [&](Scope& owner, const LiteralStorage& pending, u32 at) -> std::expected<void, IntReturnBodyError> {
     const auto count = pending.slots.size();
@@ -1768,14 +1779,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!record_array) {
           if (is_static) {
             if (tagged->members.empty()) return failure(unsupported_local_declarator, pos);
-            const auto ordinary_field = [&](const auto& field) {
-              const auto type = in.canonical(field.type);
-              return !field.bit_width && !ast::is_pointer(in, type) && supported_static_record_field(type);
-            };
             // N3096 §§6.2.4, 6.7.10. A designated union checks the
             // selected field in record_initializer, independently of
             // the first field. Charge the complete image in either case.
-            if ((!tagged->union_ && !std::ranges::all_of(tagged->members, ordinary_field)) ||
+            if ((!tagged->union_ && !std::ranges::all_of(tagged->members, ordinary_static_field)) ||
                 !charge_static_records(*tagged, 1))
               return failure(unsupported_local_initializer, pos);
           } else if (!charge_records(*tagged, 1)) {
@@ -1954,7 +1961,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // block-entry storage, independent of the destination type.
       // Member expressions still occur in the enclosing initializer.
       // Retain its restriction on reads of the just-declared object.
-      const auto record_operand = [&](u32 tag, u32 brace) { return literal_record(tag, brace, name); };
+      const auto record_operand = [&](u32 tag, u32 brace, bool persistent) {
+        return literal_record(tag, brace, name, persistent);
+      };
       LiteralStorage pending{record_operand, persistent_integer};
       const auto init = record_list ? record_initializer(name, *tagged, pos, is_static)
                       : record_array ? record_array_initializer(index, name_token, pos, *tagged, is_static)
@@ -2322,7 +2331,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // switch contexts independently of the depth comparison.
     // A label preserves its enclosing block. Unbraced control
     // substatements have their own scope and receive no allocator.
-    const auto record_operand = [&](u32 tag, u32 brace) { return literal_record(tag, brace, in.names.intern("")); };
+    const auto record_operand = [&](u32 tag, u32 brace, bool persistent) {
+      return literal_record(tag, brace, in.names.intern(""), persistent);
+    };
     LiteralStorage pending{record_operand, persistent_integer};
     auto* literals = block && block->literal_storage ? &pending : nullptr;
     const bool straight = !enclosing && nesting == path.size();

@@ -46,6 +46,9 @@ set_tests_properties(daemon.c23_static_file_literals PROPERTIES LABELS "daemon;c
 add_test(NAME daemon.c23_static_block_literals
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_static_block_literals.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_static_block_literals PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_static_record_literals
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_static_record_literals.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_static_record_literals PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_literal_pointer_init
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_literal_pointer_init.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_literal_pointer_init PROPERTIES LABELS "daemon;compat")
