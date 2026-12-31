@@ -3222,7 +3222,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_member_assignment_value:
         return "C pointer member assignment requires a compatible pointer or null pointer constant";
       case unsupported_callback_assignment_value:
-        return "C callback member assignment currently requires one visible C function name";
+        return "C callback assignment requires a visible function or callback parameter";
       case incompatible_callback_assignment_value:
         return "C callback member assignment currently requires an exactly matching function type";
       default: break;

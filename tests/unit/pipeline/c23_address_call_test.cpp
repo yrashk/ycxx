@@ -12488,6 +12488,85 @@ void automatic_named_enums() {
   fixed("enum Mode : int { A }; int test(void) { enum Mode x; return 0; }", "unsupported C local declarator");
 }
 
+// #4772. N3096 §§6.5.2.2, 6.5.16.1, 6.7.6.3 and 6.9.1.
+// The parameter object retains its const qualifier. The adjusted
+// prototype and the value copied into the member do not.
+void enum_provider_callback_parameters() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "typedef enum { Error = -1, Done = 4 } Status;\n"
+                            "typedef int (*Visit)(void *); typedef Visit Handler;\n";
+  const std::string decl = "Status bind(struct Job *, Visit);\n";
+  const auto first = types + "struct Job { Visit visit; int pad; };\n" + decl;
+  const auto moved = types + "struct Job { int pad; Handler visit; };\n" + decl;
+  const auto root = std::string(field_include) +
+      "Status bind(struct Job *p, const Handler cb) { p->visit = cb; return Done; }\n";
+  field_edits(root, first, moved,
+      {{types + "typedef int (*Other)(int); struct Job { Other visit; };\n" + decl, "cb;"},
+       {types + "struct Job { const Visit visit; };\n" + decl, "visit"},
+       {types + "struct Job { volatile Visit visit; };\n" + decl, "visit"},
+       {types + "struct Job { Visit visit; }; Status bind(struct Job *, int);\n", "bind"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    const auto entity = std::ranges::find(unit.entities, fn.entity, &pl::Entity::id);
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (entity == unit.entities.end() || !tree.is<ast::Compound>(fn.body.tree) || slots.size() != 2) return false;
+    const auto sig = in.types.get<ast::TFunction>(in.canonical(entity->type));
+    const auto params = in.seqs.elements(sig.params);
+    const auto nominal = in.canonical(sig.ret);
+    if (!in.types.is<ast::TEnum>(nominal) || params.size() != 2) return false;
+    const auto pointer = in.canonical(params[1]);
+    if (!ast::is_pointer(in, pointer) || ast::cv_of(pointer) != ast::Cv::none ||
+        !in.types.is<ast::TFunction>(in.canonical(ast::pointee_of(in, pointer))) ||
+        in.canonical(slots[1].type) != ast::with_cv(pointer, ast::Cv::const_)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 2 || !tree.is<ast::ExprStmt>(body.front().id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(body.front().id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (store.op != ast::AssignOp::assign || in.canonical(store.info.type) != pointer ||
+        !tree.is<ast::Member>(store.lhs.id) || !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+    const auto field = tree.get<ast::Member>(store.lhs.id);
+    const auto read = tree.get<ast::ImplicitConversion>(store.rhs.id);
+    if (!field.arrow || field.field != (layout == first ? 0u : 1u) || in.canonical(field.info.type) != pointer ||
+        read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+        !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 1) return false;
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find("visit"))});
+    const auto at = fn.body_offset + body.front().at + expr.at + discard.operand.at + store.rhs.at;
+    if (!site || site->path != field_header || site->offset != layout.find("visit") ||
+        s.byte_offset(tu, {fn.item, at}) != root.find("cb;")) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::func_addr) || count(ir::Op::call) || count(ir::Op::call_ind) ||
+        count(ir::Op::ptr_member) != 1 || count(ir::Op::load) != 2) return false;
+    const auto member = ir::NodeId(std::ranges::find(g.nodes, ir::Op::ptr_member, &ir::Node::op) - g.nodes.begin());
+    const auto entry = ir::BlockId{0};
+    unsigned writes = 0;
+    for (auto node : g.nodes_of(entry)) {
+      const auto args = g.operands_of(node);
+      if (g.node(node).op != ir::Op::store || args[1] != g.results_of(member).front()) continue;
+      const auto value = g.value(args.back());
+      if (value.type != ir::Ty::of(pointer) || value.param || g.node(ir::NodeId(value.def)).op != ir::Op::load)
+        return false;
+      ++writes;
+    }
+    return writes == 1 && g.value(g.operands_of(g.terminator(entry)).back()).type == ir::Ty::of(nominal);
+  });
+  pl::Session s;
+  const auto invoke = first + "int run(struct Job *p, void *ctx) { return p->visit(ctx); }";
+  source(s, field_file, invoke);
+  check(s.get<pl::Tu>({tu}).object.has_value(), invoke);
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -12963,7 +13042,7 @@ void null_pointer_member_stores() {
       constexpr auto wrong_kind =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
           "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
-      constexpr auto callback_rhs = "C callback member assignment currently requires one visible C function name";
+      constexpr auto callback_rhs = "C callback assignment requires a visible function or callback parameter";
       check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
             rejected("ReadEntryRef", "box->memo = ((void *)0);", "memo", immutable, layout, "memo;"),
@@ -13839,7 +13918,7 @@ void callback_member_stores() {
                           diagnostic.notes.front().source->first.line == 4 &&
                           diagnostic.notes.front().source->first.column == 19));
       };
-      constexpr auto needs_name = "C callback member assignment currently requires one visible C function name";
+      constexpr auto needs_name = "C callback assignment requires a visible function or callback parameter";
       constexpr auto mismatch = "C callback member assignment currently requires an exactly matching function type";
       const auto wrong = replace(layout, "int default_alloc", "long default_alloc");
       check(reject(original, wrong, "default_alloc", mismatch, true),
@@ -20891,6 +20970,7 @@ int main(int argc, char** argv) {
     forward_enum_call_results();
     named_enum_call_results();
     automatic_named_enums();
+    enum_provider_callback_parameters();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

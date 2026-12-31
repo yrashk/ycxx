@@ -240,7 +240,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.7.6.3, 6.9.1. A named callback is a pointer object.
     // Its signature was checked with the prototype. Preserve the slot's cv.
     const bool callback_parameter = param.name &&
-        (returns_void || admitted_callback_integer(in, ast::without_cv(function.ret))) &&
+        (returns_void || returns_enum || admitted_callback_integer(in, ast::without_cv(function.ret))) &&
         ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type)) &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_);
     const bool record_value = in.types.is<ast::TClass>(type) && lookup_member &&

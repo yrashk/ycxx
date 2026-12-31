@@ -691,6 +691,17 @@ private:
     return DirectName{site, cursor};
   }
 
+  // N3096 §§6.2.1, 6.3.2.1. A parameter hides an outer function.
+  // Keep its qualified object until the call or store reads the slot.
+  std::optional<IntExpression> callback_parameter(ast::NameId name) {
+    if (!calls_ || !calls_->find_slot) return std::nullopt;
+    const auto slot = (*calls_->find_slot)(name);
+    if (!slot || *slot >= calls_->locals.size()) return std::nullopt;
+    const auto& local = calls_->locals[*slot];
+    if (!(local.flags & sema::local_flag::parameter) || !callback_pointer(local.type)) return std::nullopt;
+    return int_local_designator(builder_, local.type, *slot);
+  }
+
   std::expected<const ast::DeclSema*, DirectIntCallProblem> visible_function(ast::NameId name) const {
     using enum DirectIntCallProblem;
     if (!calls_ || !calls_->lookup || (calls_->hidden && (*calls_->hidden)(name)))
@@ -840,22 +851,16 @@ private:
     // function. Preserve parentheses and load its pointer just once,
     // using the same indirect call as a callback field.
     std::optional<IntExpression> parameter;
-    if (!indirect && calls_->find_slot) {
-      const auto slot = (*calls_->find_slot)(name);
-      if (slot && *slot < calls_->locals.size()) {
-        const auto& local = calls_->locals[*slot];
-        if ((local.flags & sema::local_flag::parameter) && callback_pointer(local.type)) {
-          parameter = int_local_designator(builder_, local.type, *slot);
-          if (designator.dereferenced) {
-            pos_ = designator.token + 1;
-            parameter = grouped_indirection(*parameter, begin);
-          } else {
-            const ast::ExprInfo info{local.type, ast::ValueCategory::lvalue, 0};
-            parameter->node = group_designator(parameter->node, info, begin, designator.token);
-          }
-          indirect = &*parameter;
-        }
+    if (!indirect) parameter = callback_parameter(name);
+    if (parameter) {
+      if (designator.dereferenced) {
+        pos_ = designator.token + 1;
+        parameter = grouped_indirection(*parameter, begin);
+      } else {
+        const ast::ExprInfo info{parameter->type, ast::ValueCategory::lvalue, 0};
+        parameter->node = group_designator(parameter->node, info, begin, designator.token);
       }
+      indirect = &*parameter;
     }
     if (!indirect) {
       if (designator.dereferenced) return fail(designator.token, unsupported_designator);
@@ -2567,6 +2572,13 @@ private:
   Expression callback_designator(ast::QualType destination, std::optional<u32> declaration = {}) {
     using enum IntExpressionProblem;
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
+    if (const auto parameter = callback_parameter(name)) {
+      if (!in_.same_type(ast::without_cv(parameter->type), ast::without_cv(destination)))
+        return Expression(std::unexpect, pos_, incompatible_callback_assignment_value,
+                          std::nullopt, std::nullopt, declaration);
+      ++pos_;
+      return pointer_value(*parameter);
+    }
     const auto decl = visible_function(name);
     if (!decl) return failure(unsupported_callback_assignment_value);
     const auto type = in_.canonical((*decl)->type);
