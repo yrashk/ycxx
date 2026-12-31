@@ -331,7 +331,7 @@ public:
       return result;
     }
     const auto begin = pos_;
-    // N3096 §6.8.6.4/3. Read the parameter before its lifetime ends.
+    // N3096 §6.8.6.4/3. Read the source object before its lifetime ends.
     // The common Return lowering initializes the caller's result object.
     if (use == ExpressionUse::returned_value && calls_ && calls_->destination &&
         in_.types.is<ast::TClass>(in_.canonical(*calls_->destination)))
@@ -2920,7 +2920,7 @@ private:
     const auto designator = [&]() -> Expression {
       // N3096 §§6.3.2.1, 6.5.2.2, 6.5.16.1. Check literal
       // identity and load the lvalue just like a named source.
-      if ((argument || assignment) && kind() == Tk::l_paren)
+      if ((argument || assignment || result) && kind() == Tk::l_paren)
         if (const auto brace = compound_literal_brace(region_, pos_, end_))
           return compound_literal(depth, *brace, true);
       if (kind() == Tk::identifier && calls_->find_slot &&

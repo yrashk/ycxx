@@ -9761,6 +9761,119 @@ void record_literal_copies(const ast::Target& target, ast::Compatibility mode) {
   check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ retains its own aggregate argument and assignment conversions");
 }
 
+// #4803. N3096 §§6.5.2.5 and 6.8.6.4. Both return paths read a
+// complete record into the result object before ending the source lifetime.
+void returned_record_literals(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/return-literal/use.c";
+  constexpr auto header = "/return-literal/block.h";
+  const std::string root =
+      "#include \"block.h\"\n"
+      "Result make(void) { return (struct Block){}; }\n"
+      "struct Block echo(struct Block input) { return input; }\n";
+  const std::string block = "struct Block { int lane[2]; };\n";
+  const std::string alias = "typedef struct Block Result;\n";
+  const auto small = block + alias;
+  const auto large = "struct Block { int lane[5]; };\n" + alias;
+  const auto other = block + "typedef struct Other { int lane[2]; } Result;\n";
+  const auto inspect = [&](pl::Session& session, unsigned lanes) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& shapes = session.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 2 || shapes.size() != 1) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto record = in.intern_type(ast::TClass{shapes.front().entity});
+    const auto array = ast::array_of(in, target, ast::builtin(in, ast::Builtin::int_),
+                                     ast::int_value(in, target, target.size_type, lanes));
+    if (shapes.front().fields != std::vector{array}) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 1 || in.canonical(slots.front().type) != record ||
+          !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      const auto returned = tree.get<ast::Return>(body.back().id).value;
+      if (!tree.is<ast::ImplicitConversion>(returned.id)) return false;
+      const auto value = tree.get<ast::ImplicitConversion>(returned.id);
+      if (value.conversion != ast::ConversionKind::lvalue_to_rvalue ||
+          value.info.category != ast::ValueCategory::prvalue || in.canonical(value.info.type) != record)
+        return false;
+      auto source = value.operand.id;
+      if (!i) {
+        if (!tree.is<ast::Assign>(source) || !tree.is<ast::LocalVar>(slots.front().decl) ||
+            tree.get<ast::LocalVar>(slots.front().decl).init.id != ast::NodeId::none) return false;
+        const auto init = tree.get<ast::Assign>(source);
+        if (init.op != ast::AssignOp::trivial_class_copy || init.info.category != ast::ValueCategory::lvalue ||
+            !tree.is<ast::InitList>(init.rhs.id)) return false;
+        const auto fields = tree.children(tree.get<ast::InitList>(init.rhs.id).elems);
+        if (fields.size() != 1 || !tree.is<ast::ValueInit>(fields.front().id) ||
+            tree.get<ast::ValueInit>(fields.front().id).info.type != array) return false;
+        source = init.lhs.id;
+      }
+      if (!tree.is<ast::LocalRef>(source) || tree.get<ast::LocalRef>(source).local != 0) return false;
+      const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lowered.body || !ir::verify(*lowered.body)) return false;
+      const auto& graph = *lowered.body;
+      // The shared IR reserves entry position zero for the result,
+      // even when the native ABI can use registers for this record.
+      if (graph.byval_params != (i ? 2u : 0u)) return false;
+      const auto& nodes = graph.nodes;
+      const auto copy = std::ranges::find_last(nodes, ir::Op::copy, &ir::Node::op).begin();
+      const auto ret = std::ranges::find(nodes, ir::Op::ret, &ir::Node::op);
+      if (copy == nodes.end() || ret == nodes.end() || copy >= ret) return false;
+      const auto args = graph.operands_of(ir::NodeId(copy - nodes.begin()));
+      if (args.size() < 3 || !graph.value(args[1]).param || args[1] == args[2]) return false;
+      if (!i) {
+        const auto source_slot = args[2];
+        if (graph.value(source_slot).param) return false;
+        auto end = copy + 1;
+        for (; end != ret; ++end)
+          if (end->op == ir::Op::obj__end &&
+              std::ranges::contains(graph.operands_of(ir::NodeId(end - nodes.begin())), source_slot)) break;
+        if (end == ret) return false;
+      }
+    }
+    return true;
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "use.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "use.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == other)
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find("(struct Block)") &&
+              !session->get<pl::Tu>({tu}).object, "the return rejects an unrelated record with identical layout");
+      else
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text == small ? 2 : 5),
+              "literal and parameter returns both read the record into the caller's result object");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident record literal returns match cold compilation");
+    return object;
+  };
+  const auto before = edit(small);
+  const auto after = edit(large);
+  check(before && after && before != after, "the header edit crosses the native indirect result threshold");
+  edit(other);
+  check(edit(small) == before, "repair restores the result identity and original return convention");
+  const std::string pair = "struct Pair { int first; int last; };\n";
+  warm.set_source(tu, file, pair + "struct Pair make(int n) { return (struct Pair){.last = 9, .first = n}; }",
+                  "use.o", {}, config);
+  check(warm.get<pl::Tu>({tu}).object.has_value(), "return a nonempty literal with the parameter and constant fields");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "pair.cpp", pair + "Pair make(int n) { return Pair{n, 9}; }", "pair.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ aggregate returns retain their own initialization path");
+}
+
 // #4796. N3096 §§6.5.2.1, 6.6 and 7.21. The stride includes
 // trailing padding between records, even when the leaf is a char.
 void indexed_record_offsets(const ast::Target& target, ast::Compatibility mode) {
@@ -10697,6 +10810,7 @@ int main() {
       record_literal_typedefs(*target, mode);
       mixed_integer_record_literals(*target, mode);
       record_literal_copies(*target, mode);
+      returned_record_literals(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
