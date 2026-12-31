@@ -10790,6 +10790,92 @@ void tagless_pointer_results() {
   }
 }
 
+// #4750. N3096 §§6.3.2.3, 6.5.2.2–3 and 6.5.3.2. The incoming
+// pointer is read once per call. No Inner value is loaded or copied.
+void embedded_record_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string inner = "struct Inner { int key; };\n";
+  const std::string fields = "struct Outer { struct Inner inner; int pad; };\n";
+  const std::string calls = "int typed(struct Inner *); int inspect(const void *);\n";
+  const auto first = inner + fields + calls;
+  const auto moved = inner + "struct Outer { int pad; struct Inner inner; };\n" + calls;
+  const auto root = std::string(field_include) +
+      "int change(struct Outer *p) { return typed(&p->inner); }\n"
+      "int view(const struct Outer *p) { return inspect(&p->inner); }\n";
+  field_edits(root, first, moved,
+      {{inner + "struct Outer { const struct Inner inner; };\n" + calls, "&p->inner"},
+       {inner + "struct Outer { struct Inner other; };\n" + calls, "inner"},
+       {inner + fields + "struct Other { int key; }; int typed(struct Other *); int inspect(const void *);\n", "&p->inner"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto ordinal = layout == first ? 0u : 1u;
+    const auto erased = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, ast::Cv::const_));
+    std::optional<ast::QualType> inner_type;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto value = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::Call>(value.id)) return false;
+      const auto call = tree.get<ast::Call>(value.id);
+      const auto args = tree.children(call.args);
+      if (args.size() != 1 || call.function == ast::EntityId::none) return false;
+      auto arg = args.front();
+      if (i) {
+        if (!tree.is<ast::ImplicitConversion>(arg.id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(arg.id);
+        if (cast.conversion != ast::ConversionKind::pointer || cast.info.type != erased) return false;
+        arg = cast.operand;
+      }
+      if (!tree.is<ast::Unary>(arg.id)) return false;
+      const auto addr = tree.get<ast::Unary>(arg.id);
+      if (addr.op != ast::UnaryOp::address_of || !tree.is<ast::Member>(addr.operand.id)) return false;
+      const auto member = tree.get<ast::Member>(addr.operand.id);
+      const auto type = in.canonical(member.info.type);
+      if (!inner_type) inner_type = type;
+      if (!member.arrow || member.field != ordinal || member.info.category != ast::ValueCategory::lvalue ||
+          !in.types.is<ast::TClass>(type) || type != (i ? in.qualified(*inner_type, ast::Cv::const_) : *inner_type) ||
+          in.canonical(addr.info.type) != ast::pointer_to(in, type)) return false;
+      const auto pos = i ? root.rfind("&p") : root.find("&p");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos + 4)});
+      const auto at = fn.body_offset + body.front().at + value.at + args.front().at;
+      if (!site || site->path != field_header || site->offset != layout.find("inner") ||
+          s.byte_offset(tu, {fn.item, at}) != pos || s.byte_offset(tu, {fn.item, at + 3}) != pos + 4) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::load) != 1 || count(ir::Op::ptr_member) != 1 ||
+          count(ir::Op::copy)) return false;
+      const auto invoke = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call, &ir::Node::op) - g.nodes.begin());
+      auto input = g.operands_of(invoke).back();
+      if (i) {
+        const auto cast = ir::NodeId(g.value(input).def);
+        if (g.value(input).type != ir::Ty::of(erased) || g.node(cast).op != ir::Op::ptr_cast) return false;
+        input = g.operands_of(cast).front();
+      }
+      const auto field = ir::NodeId(g.value(input).def);
+      if (g.node(field).op != ir::Op::ptr_member || g.imms_of(field).back() != ir::encode({ir::Step::field, ordinal}) ||
+          g.value(input).type != ir::Ty::of(ast::pointer_to(in, type))) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto raw = first + "int clear(void *); int f(struct Outer *p) { return clear(&p->inner); }";
+  source(s, field_file, raw);
+  check(s.get<pl::Tu>({tu}).object.has_value(), raw);
+  const auto lost = first + "int clear(void *); int f(const struct Outer *p) { return clear(&p->inner); }";
+  source(s, field_file, lost);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == lost.find("&p"), lost);
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -19167,6 +19253,7 @@ int main(int argc, char** argv) {
     automatic_record_sizeof();
     assigned_integer_callback_arguments();
     tagless_pointer_results();
+    embedded_record_arguments();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

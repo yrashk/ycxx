@@ -1710,7 +1710,10 @@ private:
     const bool integer = member->enum_integer || admitted_integer_value(in_, ast::without_cv(type));
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
     // designator without loading its value or choosing a union arm.
-    const bool payload = kind() == Tk::period && in_.types.is<ast::TClass>(type) &&
+    // N3096 §6.5.3.2. Taking an embedded object's address likewise
+    // preserves its qualified field designator through the unary operator.
+    const bool payload = (kind() == Tk::period || address_name_ == begin) &&
+                         in_.types.is<ast::TClass>(type) &&
                          (use == FieldUse::scalar || use == FieldUse::link_value || use == FieldUse::store || guard);
     const bool scalar = (use == FieldUse::scalar && !payload) ||
                         (guard && integer && kind() != Tk::l_paren);
