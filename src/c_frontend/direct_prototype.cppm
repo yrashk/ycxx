@@ -37,7 +37,8 @@ struct GroupedFunctionPointer {
   std::optional<ast::u32> restricted;
   ast::Cv qualifiers;
 };
-std::optional<GroupedFunctionPointer> grouped_function_pointer(std::span<const lex::Tok> tokens, ast::u32 pos);
+std::optional<GroupedFunctionPointer> grouped_function_pointer(std::span<const lex::Tok> tokens, ast::u32 pos,
+                                                               bool allow_table = false);
 
 struct ParameterDeclaration {
   ast::QualType object_type;

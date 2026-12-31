@@ -2947,7 +2947,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // function type for typedefs and objects. Only a grouped star wraps
       // that type in a pointer. Leave (*p) and (*p)[n] to object_name.
       {
-        const auto group = grouped_function_pointer(tokens, pos);
+        const auto group = grouped_function_pointer(tokens, pos, !is_typedef);
         const bool direct = is_typedef && kind(pos) == identifier && kind(pos + 1) == l_paren &&
                             !record_alias && !enum_alias && !record_pointer(in, declared);
         if (direct || (group && group->name)) {
@@ -2955,6 +2955,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto bound = bind_function_type(pos, declared, name, group, unsupported, !is_typedef);
           if (!bound) return std::unexpected(bound.error());
           declared = *bound;
+          if (group && kind(name + 1) == l_square) {
+            auto suffix = name + 1;
+            const auto table = fixed_array(declared, suffix, ArraySite::object);
+            if (!table) return std::unexpected(table.error());
+            if (suffix + 1 != group->prototype_open) return failure(suffix, unsupported);
+            declared = *table;
+          }
           --pos;  // file_name leaves pos on the last token of the declarator.
           return name;
         }
@@ -3177,7 +3184,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §6.7.6.2/1,4,6, N3220 §6.7.7.3/1,4,6. Check the
         // magnitude before conversion to size_t or native data allocation.
         const bool internal = linkage == ast::Linkage::internal;
-        const auto element = array_alias ? types.innermost_array_element(object_type) : in.canonical(object_type);
+        const auto element = types.innermost_array_element(in.canonical(object_type));
         const auto base = ast::builtin_of(in, element);
         // N3096 §§6.7.6.1–2, 6.9.2. Declaring an array requires
         // layout, not a load. Preserve cv on the element separately
@@ -3185,7 +3192,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §§6.7.6.2, 6.7.10. Each callback element uses the
         // same symbolic address or null value as a scalar slot. The
         // array supplies the stride, never the function itself.
-        const bool callbacks = alias_specifier && callback_object(element) && !types.is_volatile(element);
+        const bool callbacks = callback_object(element) && !types.is_volatile(element);
         const bool pointer_array = ast::is_pointer(in, element) && pointer_depth(in, element) < max_pointer_depth &&
                                    !unsupported_leaf(element);
         const bool layout_only = pointer_array && !admitted_call_pointer(in, element);

@@ -1509,7 +1509,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const u32 first = vars.empty() ? at : pos;
       auto type = in.canonical(**resolved);
       const auto declarator = pos;
-      const auto group = grouped_function_pointer(tokens, pos);
+      const auto group = grouped_function_pointer(tokens, pos, true);
       if (group) {
         // N3096 §§6.2.1/7, 6.7.6.1, 6.7.6.3. Parse the complete
         // signature before binding the local name. The grouped star
@@ -1708,6 +1708,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies
       // the same element and extent as a written fixed declarator.
       std::optional<ast::u64> alias_bound;
+      if (group && kind(name_token + 1) == l_square) {
+        // N3096 §§6.7.6.1–3. The bound in (*slots[n])(T) precedes
+        // the name's scope. Check it like any other automatic extent.
+        auto suffix = name_token + 1;
+        const auto layout = sema::Types(in, target).fixed_scalar_placement(type);
+        if (!layout) return failure(unsupported_local_declarator, suffix);
+        const auto table = fixed_rows(type, suffix, layout->size, 0);
+        if (!table) return std::unexpected(table.error());
+        if (suffix + 1 != group->prototype_open) return failure(unsupported_local_declarator, suffix);
+        type = *table;
+      }
       if (ast::is_array(in, type)) {
         const sema::Types types(in, target);
         if (kind(pos) == l_square) {
