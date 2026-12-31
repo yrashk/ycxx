@@ -555,6 +555,184 @@ void gnu_noreturn_prototype_trace(const ast::Target& target) {
   }
 }
 
+// #3883. N3096 §§6.2.7, 6.7.3/11, 6.7.6.1/2, 6.7.6.3/14 and 6.7.8/3.
+// Adapt the navigation and use controls from 1de8e85d0 and ec54a47db.
+void enum_pointer_prototype_source_facts(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId tu{0};
+  constexpr auto file = "/c23-enum-pointer/consumer.c";
+  constexpr auto header = "/c23-enum-pointer/api.h";
+  const std::string types = "typedef enum { TaskIdle = 0, TaskFailed = 7 } TaskStatus;\n"
+                            "typedef enum { OtherIdle = 0, OtherFailed = 7 } OtherStatus;\n"
+                            "typedef TaskStatus TaskAlias;\n"
+                            "typedef const volatile TaskAlias ReadStatus;\n";
+  const std::string root = "#include \"api.h\"\n";
+  const std::string ordinary = "extern int consume(const volatile unsigned int *);\n";
+  const std::string alias = "extern int consume(ReadStatus *const item);\n";
+  const std::string spelled = "extern int consume(const volatile TaskStatus *);\n";
+  const auto forward = root + ordinary + alias + spelled;
+  const auto reverse = root + spelled + alias + ordinary;
+  // Only CV on the pointer object is adjusted away. N3096 §§6.7.6.1p2, 6.7.6.3p14
+  // and N3220 §§6.7.7.2p2, 6.7.7.4p14.
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto open = [&](pl::Session& session, const std::string& text, const std::string& includes) {
+    session.db().set<pp::FileContent>(pp::path_id(header), includes);
+    session.set_source(tu, file, text, "enum-pointer.o", {}, config);
+  };
+  const auto function = [&](pl::Session& session) -> std::optional<pl::Entity> {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entity = std::ranges::find(unit.entities, std::string_view("consume"), &pl::Entity::name);
+    return entity == unit.entities.end() ? std::nullopt : std::optional{*entity};
+  };
+  struct Snapshot {
+    ast::Fp128 signature, pointee;
+    std::string trace;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto observe = [&](pl::Session& session, const std::string& text, const std::string& includes,
+                           unsigned alias_line) -> std::optional<Snapshot> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& in = session.interners();
+    const auto entity = function(session);
+    if (front.has_errors() || !entity || !in.types.is<ast::TFunction>(entity->type) || front.shapes.enums.size() != 2)
+      return std::nullopt;
+    const auto type = in.types.get<ast::TFunction>(entity->type);
+    const auto parameters = in.seqs.elements(type.params);
+    if (type.linkage != ast::LangLinkage::c || parameters.size() != 1 || !ast::is_pointer(in, parameters.front()) ||
+        ast::cv_of(parameters.front()) != ast::Cv::none)
+      return std::nullopt;
+    const auto pointee = in.canonical(ast::pointee_of(in, parameters.front()));
+    if (!in.types.is<ast::TEnum>(pointee) || ast::cv_of(pointee) != ast::Cv::const_volatile ||
+        in.types.get<ast::TEnum>(pointee).entity != front.shapes.enums.front().entity ||
+        ast::builtin_of(in, front.shapes.enums.front().underlying) != ast::Builtin::unsigned_int)
+      return std::nullopt;
+    const auto reference = definition(session, tu, file, text.find("ReadStatus"));
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    const auto trace = front.source_declaration_trace;
+    if (!reference || reference->path != header || reference->offset != includes.find("ReadStatus") ||
+        !trace.contains(std::format("C prototype enum typedef ReadStatus at {}:3:20 declared at {}:{}:34",
+            file, header, alias_line)) || !trace.contains("compatible with unsigned int") || !object ||
+        !object->symbols.empty() || std::ranges::any_of(object->sections, [](const auto& section) { return !section.relocs.empty(); }))
+      return std::nullopt;
+    return Snapshot{in.types.fp(entity->type), in.types.fp(pointee), trace};
+  };
+
+  pl::Session resident;
+  open(resident, root + ordinary, types);
+  const auto scalar = function(resident);
+  open(resident, forward, types);
+  const auto mixed = function(resident);
+  const auto initial = observe(resident, forward, types, 4);
+  const auto object = resident.get<pl::Tu>({tu}).object;
+  check(scalar && mixed && initial && scalar->id == mixed->id && scalar->type != mixed->type,
+        "a qualified enum pointee refines the earlier integer pointer while preserving linkage identity and typedef navigation");
+
+  const auto moved = '\n' + types;
+  open(resident, reverse, moved);
+  pl::Session cold;
+  open(cold, reverse, moved);
+  const auto reversed = observe(resident, reverse, moved, 5);
+  check(initial && reversed && reversed->signature == initial->signature && reversed->pointee == initial->pointee &&
+        reversed == observe(cold, reverse, moved, 5) && object && resident.get<pl::Tu>({tu}).object == object &&
+        cold.get<pl::Tu>({tu}).object == object,
+        "reversing compatible prototypes and moving the typedef keeps its nominal type and agrees with cold navigation and emission");
+
+  const auto rejects = [&](const std::string& text, const std::string& includes, unsigned line, unsigned prior_line) {
+    open(resident, text, includes);
+    const auto& front = resident.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().text == "incompatible declarations of C function" &&
+          front.messages.front().where == std::format("{}:{}:12", file, line) &&
+          front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+          front.messages.front().notes.front().source->file == file &&
+          front.messages.front().notes.front().source->first.line == prior_line &&
+          front.messages.front().notes.front().source->first.column == 12 && !resident.get<pl::Tu>({tu}).object,
+          "diagnose the later declaration and cite the actual incompatible prior witness");
+  };
+  auto redirected = types;
+  redirected.replace(redirected.find("TaskStatus TaskAlias"), std::string_view{"TaskStatus"}.size(), "OtherStatus");
+  rejects(reverse, redirected, 3, 2);
+  rejects(forward, redirected, 4, 3);
+  auto signed_enum = types;
+  signed_enum.replace(signed_enum.find("= 0"), 3, "= -1");
+  rejects(forward, signed_enum, 3, 2);
+  rejects(root + alias + "extern int consume(TaskStatus *);\n", types, 3, 2);
+  // The two enum pointers are incompatible in every order. An intervening
+  // integer declaration must never stand in for the incompatible witness.
+  const std::string one = "extern int consume(TaskStatus *);\n";
+  const std::string two = "extern int consume(OtherStatus *);\n";
+  const std::string number = "extern int consume(unsigned int *);\n";
+  for (const auto& first : {one, two}) {
+    const auto& second = first == one ? two : one;
+    rejects(root + first + second + number, types, 3, 2);
+    rejects(root + first + number + second, types, 4, 2);
+    rejects(root + number + first + second, types, 4, 3);
+  }
+  open(resident, forward, types);
+  pl::Session repair_cold;
+  open(repair_cold, forward, types);
+  check(initial && observe(resident, forward, types, 4) == initial && observe(repair_cold, forward, types, 4) == initial &&
+        object && resident.get<pl::Tu>({tu}).object == object && repair_cold.get<pl::Tu>({tu}).object == object,
+        "repair restores the composite, typedef locations and declaration-only native output");
+}
+
+void enum_pointer_prototype_fences(ast::Compatibility mode) {
+  constexpr pl::TuId tu{0};
+  constexpr auto file = "/c23-enum-pointer/fences.c";
+  const std::string type = "typedef enum { TaskIdle = 0, TaskFailed = 7 } TaskStatus;\n";
+  const std::string enumeration = "extern int consume(TaskStatus *);\n";
+  const std::string scalar = "extern int consume(unsigned int *);\n";
+  const std::string call = "int invoke(void) { return consume(0); }\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &ast::x86_64_linux;
+  config.compatibility = mode;
+  pl::Session session;
+  const auto set = [&](const std::string& text) { session.set_source(tu, file, text, "enum-fences.o", {}, config); };
+  const auto rejects = [&](const std::string& text, std::string_view reason, unsigned line, std::size_t column,
+                           unsigned prior_line = 0, std::size_t prior_column = 0) {
+    set(text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().text == reason &&
+          front.messages.front().where == std::format("{}:{}:{}", file, line, column) &&
+          (!prior_line || (front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+            front.messages.front().notes.front().source->file == file &&
+            front.messages.front().notes.front().source->first.line == prior_line &&
+            front.messages.front().notes.front().source->first.column == prior_column)) && !session.get<pl::Tu>({tu}).object,
+          "declaration-only enum pointer support fences function uses and definitions at the written source");
+  };
+  for (const auto* outside : {"int consume(TaskStatus **);", "TaskStatus *consume(void);",
+                              "int install(int (*callback)(TaskStatus *));"}) {
+    set(type + outside);
+    check(session.get<pl::TuFront>(tu).has_errors() && !session.get<pl::Tu>({tu}).object,
+          "a direct enum pointer parameter does not admit deeper pointers, pointer results or callback parameters");
+  }
+  set(type + scalar + call);
+  check(session.get<pl::Tu>({tu}).object.has_value(), "the same null call to the ordinary unsigned pointer emits an object");
+  rejects(type + scalar + call + enumeration,
+          "C prototypes with an enum parameter or result are currently unsupported after a use of the function",
+          4, 12, 3, call.find("consume") + 1);
+  set(type + enumeration);
+  const auto declarations = session.get<pl::Tu>({tu}).object;
+  check(declarations && declarations->symbols.empty(), "the enum-pointer prototype emits an empty object before use");
+  rejects(type + enumeration + call, "calls to C functions with a pointer to an enum parameter are unsupported",
+          3, call.find("consume") + 1);
+  auto nullptr_call = call;
+  nullptr_call.replace(nullptr_call.find('0'), 1, "nullptr");
+  rejects(type + scalar + enumeration + nullptr_call, "calls to C functions with a pointer to an enum parameter are unsupported",
+          4, call.find("consume") + 1);
+  const std::string body = "int consume(TaskStatus *status) { return 7; }\n";
+  rejects(type + body, "C functions with a pointer to an enum parameter are currently supported only in prototypes",
+          2, body.find("TaskStatus") + 1, 1, type.find("TaskStatus") + 1);
+  rejects(type + enumeration + "int consume(unsigned int *status) { return 7; }\n",
+          "C definitions with mixed integer and enum prototypes are unsupported", 3, 5, 2, 12);
+  set(type + enumeration);
+  check(declarations && session.get<pl::Tu>({tu}).object == declarations,
+        "removing a forbidden use restores declaration-only emission");
+}
+
 // #3852. N3096 §§6.2.7, 6.7/4, 6.7.2.2/12 and 6.7.6.3/14.
 // #3870. Adapt cbc26cb15 and 6778098ad to the registered prototype and
 // declaration reference tests, varying the component at the source site.
@@ -1890,6 +2068,8 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       callback_definition_edits(*target, mode);
+      enum_pointer_prototype_source_facts(*target, mode);
+      if (target == &ast::x86_64_linux) enum_pointer_prototype_fences(mode);
       enum_prototype_source_facts(*target, mode, false);
       enum_prototype_source_facts(*target, mode, true);
       record_typedef_references(*target, mode);

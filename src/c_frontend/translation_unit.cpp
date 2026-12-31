@@ -1636,6 +1636,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A pointer typedef can hide a star. Check the adjusted type
       // independently of the spelling and keep arrays out of this
       // subset (N3096 §§6.7.6.3/6, 6.7.8/3).
+      if (const auto pointee = enum_pointee(in, parameter.object_type)) {
+        // #3883. Only a visibly completed nonfixed tagless enum under
+        // one written star. Do not admit a pointer alias or array adjustment.
+        const auto found = enum_integers.find(types.enum_of(*pointee));
+        if (!parameter.enum_typedef || parameter.array || !allow_grouped_callback ||
+            found == enum_integers.end() || !found->second.tagless)
+          return failure(parameter.begin, PrototypeError{parameter.begin, PrototypeProblem::unsupported_parameter_type, {}});
+      }
       if (record_double_pointer(in, parameter.object_type)) {
         const auto leaf = ast::pointee_of(in, ast::pointee_of(in, parameter.object_type));
         if (parameter.array || !allow_grouped_callback || !struct_referent(leaf, true))
@@ -1894,6 +1902,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          {prototype->function_type, {source_item, name_token}}, {}});
       }
       for (const auto& parameter : prototype->parameters) {
+        if (const auto alias = parameter.enum_typedef; alias && enum_pointee(in, parameter.object_type)) {
+          const auto problem = PrototypeProblem::unsupported_enum_pointer_parameter_definition;
+          return failure(alias->use_token, PrototypeError{alias->use_token, problem, alias->declaration_token},
+                         ast::Loc{source_item, alias->declaration_token});
+        }
         const auto& record = parameter.struct_tag ? parameter.struct_tag : parameter.record_typedef;
         if (record && types.is_class(parameter.object_type) && !admits_record(parameter.object_type)) {
           // N3096 §6.7.6.3/3. A later completion cannot repair the
@@ -3280,6 +3293,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_callback_signature: return "unsupported C callback signature";
       case incomplete_record_value_parameter_definition:
         return "incomplete by-value record parameter in C function definition";
+      case unsupported_enum_pointer_parameter_definition:
+        return "C functions with a pointer to an enum parameter are currently supported only in prototypes";
       case unsupported_record_value_parameter_definition:
         return "unsupported by-value record parameter in C function definition";
       case unsupported_callback_parameter_definition:
@@ -3302,6 +3317,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     using enum DirectIntCallProblem;
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
+      case unsupported_pointer_to_enum_parameter:
+        return "calls to C functions with a pointer to an enum parameter are unsupported";
       case unsupported_callback_prototype:
         return "C callback call currently requires an int, long long, void pointer, supported structure or discarded void result and fixed int, "
                "long long, unsigned long, integer pointer, void pointer, record pointer or supported integer structure parameters";

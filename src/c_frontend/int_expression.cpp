@@ -88,6 +88,13 @@ std::optional<ast::u32> ordinary_string_end(const pp::Region& region, ast::u32 a
   return at;
 }
 
+std::optional<ast::QualType> enum_pointee(const ast::Interners& in, ast::QualType type) {
+  if (!ast::is_pointer(in, type)) return std::nullopt;
+  const auto pointee = in.canonical(ast::pointee_of(in, type));
+  if (!in.types.is<ast::TEnum>(pointee)) return std::nullopt;
+  return pointee;
+}
+
 bool record_pointer(const ast::Interners& in, ast::QualType type) {
   return ast::is_pointer(in, type) && in.types.is<ast::TClass>(in.canonical(ast::pointee_of(in, type)));
 }
@@ -913,6 +920,10 @@ private:
     const auto type = in_.canonical(indirect ? ast::pointee_of(in_, indirect->type) : decl->type);
     const auto fn = in_.types.get<ast::TFunction>(type);
     const auto params = in_.seqs.elements(fn.params);
+    // #3883. Check the declaration before permitting null arguments
+    // to otherwise opaque pointer parameters (N3096 §6.5.2.2).
+    if (!indirect && std::ranges::any_of(params, [&](auto p) { return enum_pointee(in_, p).has_value(); }))
+      return fail(designator.token, unsupported_pointer_to_enum_parameter);
     const bool returns_void = ast::is_void(in_, fn.ret);
     const bool discarded_void = returns_void && accepts_void(begin);
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);

@@ -264,8 +264,7 @@ private:
       return result;
     }
     // N3096 §§6.7.6.1/1–2, 6.7.8/3, 6.9.1. Preserve the ordinary
-    // typedef spelling. Enums require a direct by-value declarator
-    // in a nondefining prototype.
+    // typedef spelling, including under one direct enum pointer.
     std::optional<PrototypeTypedefUse> record_typedef, enum_typedef;
     const bool enumeration = in_.types.is<ast::TEnum>(in_.canonical(type));
     if (!struct_tag && (enumeration || in_.types.is<ast::TClass>(in_.canonical(type)))) {
@@ -278,7 +277,7 @@ private:
       if (enumeration) {
         if (context_ != PrototypeContext::direct_declaration)
           return failure(PrototypeProblem::unsupported_parameter_type, *alias_site);
-        if (kind() == Tk::star || kind() == Tk::l_paren)
+        if (kind() == Tk::l_paren)
           return failure(PrototypeProblem::unsupported_parameter_declarator, token(), *declaration);
         enum_typedef = use;
       } else {
@@ -318,15 +317,17 @@ private:
       grouped = type;
     }
     std::vector<u32> restrict_tokens;
-    if (!pointer_declarator(in_, grouped ? *grouped : type, tokens_, pos_, RowPointers::bind,
-                            record ? record_pointer_limit : max_pointer_depth, &restrict_tokens)) {
+    const auto limit = enum_typedef ? 1u : (record ? record_pointer_limit : max_pointer_depth);
+    if (!pointer_declarator(in_, grouped ? *grouped : type, tokens_, pos_, RowPointers::bind, limit, &restrict_tokens)) {
+      if (enum_typedef)
+        return failure(PrototypeProblem::unsupported_parameter_declarator, token(), enum_typedef->declaration_token);
       if (!restrict_tokens.empty())
         return failure(PrototypeProblem::unsupported_parameter_restrict, first_token_ + restrict_tokens.front());
       return failure(PrototypeProblem::unsupported_parameter_declarator, grouped ? declarator : token(),
                      record.transform([](auto tag) { return tag.declaration_token; }));
     }
     for (auto& site : restrict_tokens) site += first_token_;
-    if (!grouped && !record && kind() == Tk::l_paren && context_ == PrototypeContext::direct_declaration) {
+    if (!grouped && !record && !enum_typedef && kind() == Tk::l_paren && context_ == PrototypeContext::direct_declaration) {
       if (const auto group = grouped_function_pointer(tokens_, pos_)) {
         if (!restrict_tokens.empty())
           return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
@@ -349,7 +350,8 @@ private:
     if (!grouped && !restrict_tokens.empty() && kind() == Tk::l_square)
       return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
     if (enum_typedef && (kind() == Tk::l_square || kind() == Tk::l_paren))
-      return failure(PrototypeProblem::unsupported_parameter_declarator, token(), enum_typedef->declaration_token);
+      return failure(PrototypeProblem::unsupported_parameter_declarator, ast::is_pointer(in_, type) ? declarator : token(),
+                     enum_typedef->declaration_token);
     if (record && (kind() == Tk::l_square || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
     if (kind() == Tk::l_square) {
@@ -407,7 +409,7 @@ private:
     }
     // A pointer alias can supply the inner star. Preserve its own
     // declaration anchor without requiring another written star.
-    if (alias_site && !record_typedef && context_ == PrototypeContext::direct_declaration &&
+    if (alias_site && !record_typedef && !enum_typedef && context_ == PrototypeContext::direct_declaration &&
         nominal_typedef_site_ && ast::is_pointer(in_, type)) {
       if (const auto prior = (*nominal_typedef_site_)(*alias_site))
         record_typedef = PrototypeTypedefUse{*alias_site, *prior};

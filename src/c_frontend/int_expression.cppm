@@ -169,6 +169,7 @@ enum class DirectIntCallProblem {
   wrong_argument_count,
   unexpected_token_after_call,
   unsupported_callback_prototype,
+  unsupported_pointer_to_enum_parameter,
 };
 
 struct DirectIntCallError {
@@ -332,6 +333,9 @@ struct IntCallContext {
   // them only after a complete statement succeeds, never during lookup.
   LiteralStorage* pending_literals = nullptr;
 };
+
+// A single pointer layer with a nominal, possibly qualified enum referent.
+std::optional<ast::QualType> enum_pointee(const ast::Interners& in, ast::QualType type);
 
 // A direct pointer to a nominal record may be passed without access to
 // its pointee. It is not yet a general scalar expression operand.

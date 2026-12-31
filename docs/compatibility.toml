@@ -429,6 +429,20 @@ limits = "Explicit casts from supported standard integer expressions to a named 
 evidence = ["tests/own/c23/expressions/fixed_bool_cast/constant.accept.c", "tests/own/c23/expressions/fixed_bool_cast/mask.run.c", "tests/own/c23/expressions/fixed_bool_cast/plain.run.c", "https://github.com/yrashk/ycxx/issues/3840"]
 
 [[divergence]]
+id = "c23-direct-enum-pointer-prototype-composite"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "pending" }
+reference = "N3096 §§6.2.7/1–4, 6.7.2.2/12, 6.7.3/11, 6.7.6.1/2, 6.7.6.3/14. N3220 §§6.2.7/1–5, 6.7.3.3/13, 6.7.4.1/11, 6.7.7.2/2, 6.7.7.4/14. #3883"
+probe = "Redeclare a direct C function with a pointer to a tagless enum typedef or its compatible integer in either order. Compare equally qualified referents and test all six orders of two distinct unsigned-compatible tagless enums and their compatible integer. An unevaluated generic selection on the function address distinguishes the composite pointee category."
+spec = "Compare the referent qualifiers before consulting the selected compatible integer. Check every earlier adjusted signature and keep the nominal enum in a compatible mixed pointer composite. This is the bounded YCXX choice pending reconciliation with the published text."
+gcc = "Same rule as spec for this bounded declaration slice."
+clang = "Use the specification-mode rule for pointers pending review of the Clang differences."
+gcc_observed = "Pinned GCC 16.2.0 on x86-64 Linux accepts the tested unqualified pairs in both orders and enum-first pairs with matching const, volatile, or both. It retains the enum pointee in both tested unqualified orders and rejects all six distinct-enum bridges."
+clang_observed = "Pinned Clang 23.1.6 accepts the unqualified pairs in both orders and the four bridges that start with an integer or include it between the enums. It rejects the two bridges beginning with the distinct enums and all tested enum-first pairs with matching const, volatile, or both on x86-64 Linux, AArch64 Linux and arm64 Darwin. Its x86-64 generic selection probes retain the compatible integer pointee in both unqualified orders."
+limits = "One directly written star over a completed nonfixed file-scope tagless enum typedef in a nondefining prototype formal. The generic selection probes are peer evidence. Calls, definitions, pointer typedefs, nested prototypes, and cross-TU reconciliation are separate."
+evidence = ["tests/own/c23/enum-prototype-pointers/bridge.reject.c", "tests/own/c23/enum-prototype-pointers/qualified.accept.c", "https://github.com/yrashk/ycxx/issues/3883"]
+
+[[divergence]]
 id = "c23-direct-enum-prototype-composite"
 status = "supported"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

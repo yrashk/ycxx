@@ -90,6 +90,7 @@ enum class PrototypeProblem {
   expected_parameter_separator,
   expected_close_paren,
   incomplete_record_value_parameter_definition,
+  unsupported_enum_pointer_parameter_definition,
 };
 
 struct PrototypeError {
