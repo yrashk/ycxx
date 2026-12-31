@@ -9595,12 +9595,10 @@ void positional_record_literals(const ast::Target& target, ast::Compatibility mo
   check(before && after && before != after, "moving score changes its value from a converted literal to a parameter");
   edit(shorter);
   check(edit(initial) == before, "repair restores the field selection and original initializer");
-  const auto effect = initial + "int bad(int n) { return (struct Row){n++}.head; }";
+  const auto effect = initial + "int previous(int n) { return (struct Row){n++}.head; }";
   warm.set_source(tu, file, effect, "use.o", {}, config);
-  const auto& bad = warm.get<pl::TuFront>(tu);
-  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset >= effect.find("n++") &&
-        bad.messages.front().offset <= effect.find("++") && !warm.get<pl::Tu>({tu}).object,
-        "a side-effecting clause stays outside the current initializer subset");
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object,
+        "the surviving clause supplies the value before the increment");
   config.standard = ycxx::lex::SourceStandard::cxx26;
   pl::Session cpp;
   cpp.set_source(tu, "row.cpp", initial + "int read(int n) { return Row{n, {}, 17U}.score; }", "row.o", {}, config);
@@ -9712,11 +9710,15 @@ void automatic_record_designators(const ast::Target& target, ast::Compatibility 
       warm.set_source(tu, file, text, "use.o", {}, config);
       const auto& front = warm.get<pl::TuFront>(tu);
       const auto at = text.find(token);
-      check(front.has_errors() && !front.messages.empty() && front.messages.front().offset >= at &&
-            front.messages.front().offset <= at + (token == "n++" ? 1u : 0u) && !warm.get<pl::Tu>({tu}).object, text);
+      check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == at &&
+            !warm.get<pl::Tu>({tu}).object, text);
     };
     reject("{.first = unknown, .first = 7}", "unknown");
-    reject("{.first = n++, .first = 7}", "n++");
+    const auto replaced = first + "int read(int n) { " + (literal ? "return (struct Row)" : "struct Row r = ") +
+                          "{.first = n++, .first = 7}" + (literal ? ".first; }" : "; return r.first; }");
+    warm.set_source(tu, file, replaced, "use.o", {}, config);
+    check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object,
+          "an overwritten side effect is permitted even when its evaluation is omitted");
     reject("{.last = 1, 33, .first = 7}", "33");
     reject("{.absent = 0, .first = 7}", "absent");
   }

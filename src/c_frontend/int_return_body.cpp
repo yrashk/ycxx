@@ -1025,8 +1025,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     });
   };
   // N3096 §6.7.10. Each brace pair owns its child offsets. Positional
-  // union lists expose only the first member. Restrict scalar clauses to
-  // effect-free values so declaration order is a permitted evaluation.
+  // union lists expose only the first member. As for automatic arrays,
+  // choose declaration order for the indeterminately sequenced surviving
+  // expressions. The shared InitList records that choice after C analysis.
   const auto record_initializer = [&](this auto&& parse, ast::NameId name, const LocalStructBinding& record, u32& pos,
                                       bool is_static = false, const Initializer* partial = nullptr)
       -> std::expected<Initializer, IntReturnBodyError> {
@@ -1054,7 +1055,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     // N3096 §6.7.10. A designator selects a physical slot, including
     // after the last positional field. Validate overwritten clauses
-    // before replacing them. Only effect-free integer values may move.
+    // before replacing them. An overridden expression need not run.
     bool designated = false;
     for (std::size_t i = 0; i < record.members.size() || kind(pos) == period; ++i) {
       bool chained = false;
@@ -1146,7 +1147,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       } else {
         const auto range = scalar_initializer_range(tokens, pos);
         if (!range) return failure(unsupported_local_initializer, range.error());
-        if (!range->empty_braces()) {
+        if (!range->empty_braces() && !admitted_integer_value(in, type)) {
           auto token = range->begin;
           if (kind(token) == plus || kind(token) == minus) ++token;
           const bool literal = kind(token) == int_lit;

@@ -1274,12 +1274,12 @@ void nested_record_initializers() {
   const auto braced = s.get<pl::Tu>({tu}).object;
   source(s, file, first + "int f(void) { struct Expr x = {literal, 5}; return x.value.number; }");
   check(braced && s.get<pl::Tu>({tu}).object == braced, "elision preserves the active union member and object");
-  // Valid C forms beyond the current effect-free subset.
-  for (auto body : {"int f(void) { struct Expr x = {literal, {.other = 5}}; return 0; }",
-                    "int get(void); int f(void) { struct Expr x = {literal, {get()}}; return 0; }"}) {
-    source(s, file, first + body);
-    check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, body);
-  }
+  source(s, file, first + "int get(void); int f(void) { struct Expr x = {literal, {get()}}; return x.value.number; }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "the first scalar union member accepts an integer call");
+  source(s, file, first + "int f(void) { struct Expr x = {literal, {.other = 5}}; return 0; }");
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
+        "designation of a different arm is still unsupported");
 }
 
 // #4669. N3096 §§6.3.2.1, 6.5.16.1 and 6.7.10.
@@ -1377,12 +1377,10 @@ void parameter_member_initializers() {
   const auto& rejected = s.get<pl::TuFront>(tu);
   check(rejected.has_errors() && !s.get<pl::Tu>({tu}).object && !rejected.messages.empty() &&
         rejected.messages.front().offset == qualified.find("volatile"), qualified);
-  const auto effect = initial + "int f(int x) { struct Frozen r = {x++}; return 0; }";
+  const auto effect = initial + "int f(int x) { struct Frozen r = {x++}; return r.prefix; }";
   source(s, file, effect);
-  const auto& front = s.get<pl::TuFront>(tu);
-  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
-        front.messages.front().offset >= effect.find("x++") && front.messages.front().offset < effect.find("}; return"),
-        effect);
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "an increment can supply the first member before an omitted array");
 }
 
 // #4598. N3096 §§6.2.6.1, 6.7.6.2 and 6.7.10. Empty, omitted
