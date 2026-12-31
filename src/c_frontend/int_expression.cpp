@@ -959,7 +959,7 @@ private:
                        : pointer_field ? field_path(arg_depth, FieldUse::pointer_argument)
                        : link ? field_path(arg_depth, FieldUse::link_value)
                        : slot_address != SlotAddress::none ? unary(arg_depth, slot_address)
-                       : !indirect && kind() == Tk::l_paren && (fn.ret == int_type || enum_call)
+                       : !indirect && kind() == Tk::l_paren && forwards_records
                            ? record_cast_argument(arg_depth) : assignment(arg_depth);
         row_argument_ = outer_row;
         condition_projection_ = outer_condition;
