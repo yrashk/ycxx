@@ -3067,6 +3067,17 @@ private:
   Expression converted_record_store(ast::QualType destination, u32& depth, bool member) {
     using enum IntExpressionProblem;
     const auto start = pos_;
+    // N3096 §§6.2.4, 6.5.2.5, 6.5.3.2. The literal outlives
+    // this first store. Form its address as for a pointer argument,
+    // then check the complete RHS before publishing the slot write.
+    if (!member && kind() == Tk::amp && compound_literal_brace(region_, pos_ + 1, end_)) {
+      const auto saved = std::exchange(record_operand_site_, start);
+      const auto address = unary(depth);
+      record_operand_site_ = saved;
+      if (!address) return address;
+      if (pos_ != end_) return failure(record_store_value);
+      return pointer_store_value(*address, destination, start);
+    }
     if (kind() == Tk::l_paren) {
       const auto type_at = pos_ + 1;
       const auto cast = record_cast_type(pos_);

@@ -9874,6 +9874,120 @@ void returned_record_literals(const ast::Target& target, ast::Compatibility mode
   check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ aggregate returns retain their own initialization path");
 }
 
+// #4805. N3096 §§6.2.4, 6.5.2.5, 6.5.3.2 and 6.5.16.1.
+// The pointer keeps the literal's address past the first full expression.
+void stored_record_literal_addresses(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/saved-address/read.c";
+  constexpr auto header = "/saved-address/x.h";
+  const std::string root = "#include \"x.h\"\n"
+      "int f(int n) { struct X *p; p = &(struct X){n}; return p->field; }\n";
+  const std::string first = "struct X { int field; };\n";
+  const std::string moved = "struct X { int pad; int field; };\n";
+  const std::string missing = "struct X { int pad; };\n";
+  const auto inspect = [&](pl::Session& session, unsigned ordinal) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 3 || !in.types.is<ast::TClass>(slots[2].type) ||
+        slots[1].type != ast::pointer_to(in, slots[2].type) || !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() < 2 || !tree.is<ast::ExprStmt>(body[body.size() - 2].id) ||
+        !tree.is<ast::Return>(body.back().id)) return false;
+    const auto stmt = tree.get<ast::ExprStmt>(body[body.size() - 2].id).expr;
+    if (!tree.is<ast::ImplicitConversion>(stmt.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(stmt.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (store.op != ast::AssignOp::assign || !tree.is<ast::LocalRef>(store.lhs.id) ||
+        tree.get<ast::LocalRef>(store.lhs.id).local != 1 || !tree.is<ast::Unary>(store.rhs.id)) return false;
+    const auto address = tree.get<ast::Unary>(store.rhs.id);
+    if (address.op != ast::UnaryOp::address_of || address.info.type != slots[1].type ||
+        !tree.is<ast::Assign>(address.operand.id)) return false;
+    const auto init = tree.get<ast::Assign>(address.operand.id);
+    if (init.op != ast::AssignOp::trivial_class_copy || !tree.is<ast::LocalRef>(init.lhs.id) ||
+        tree.get<ast::LocalRef>(init.lhs.id).local != 2 || !tree.is<ast::InitList>(init.rhs.id)) return false;
+    const auto fields = tree.children(tree.get<ast::InitList>(init.rhs.id).elems);
+    if (fields.size() != ordinal + 1 || !tree.is<ast::ImplicitConversion>(fields.front().id) ||
+        (ordinal && !tree.is<ast::ValueInit>(fields.back().id))) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(fields.front().id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+        tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+
+    const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& g = *lowered.body;
+    std::optional<ir::ValueId> pointer, literal, receiver, field, result;
+    bool ended = false;
+    for (auto node : g.nodes_of(ir::BlockId{0})) {
+      const auto op = g.node(node).op;
+      const auto args = g.operands_of(node);
+      if (op == ir::Op::alloc && g.imms_of(node).front() == std::to_underlying(slots[1].type))
+        pointer = g.results_of(node).back();
+      if (op == ir::Op::store && args[1] == pointer) {
+        if (literal || g.value(args.back()).param) return false;
+        literal = args.back();
+        const auto origin = ir::NodeId(g.value(*literal).def);
+        if (g.node(origin).op != ir::Op::alloc || g.imms_of(origin).front() != std::to_underlying(slots[2].type))
+          return false;
+      }
+      if (op == ir::Op::load && args[1] == pointer && literal) receiver = g.results_of(node).back();
+      if (op == ir::Op::ptr_member && args.front() == receiver &&
+          g.imms_of(node).back() == ir::encode({ir::Step::field, ordinal})) field = g.results_of(node).front();
+      if (op == ir::Op::load && args[1] == field) result = g.results_of(node).back();
+      if (op == ir::Op::obj__end && args[1] == literal) {
+        if (!result) return false;
+        ended = true;
+      }
+      if (op == ir::Op::ret) return ended && args.back() == result;
+    }
+    return false;
+  };
+  pp::Config config;
+  config.target = &target;
+  config.compatibility = mode;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "read.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "read.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == missing)
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find("field") &&
+              !session->get<pl::Tu>({tu}).object, "diagnose the missing field at the later pointer access");
+      else
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text == moved ? 1 : 0),
+              "the saved address reaches the field read before the literal lifetime ends");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "saved literal addresses compile equally cold and resident");
+    return object;
+  };
+  const auto before = edit(first);
+  const auto after = edit(moved);
+  check(before && after && before != after, "the new field position selects the omitted zero initializer");
+  edit(missing);
+  check(edit(first) == before, "repair restores the original member read");
+  const auto start = first + "int mutate(int n) { struct X *p; ";
+  warm.set_source(tu, file, start + "p = &(struct X){n}; p->field = 9; return p->field; }", "read.o", {}, config);
+  check(warm.get<pl::Tu>({tu}).object.has_value(), "the saved pointer designates a mutable object");
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    warm.set_source(tu, file, text, "read.o", {}, config);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(token) &&
+          !warm.get<pl::Tu>({tu}).object, text);
+  };
+  reject("struct Other { int field; }; " + start + "p = &(struct Other){n}; return p->field; }", "&");
+  reject(start + "if (n) goto skip; p = &(struct X){n}; skip: return p->field; }", "p->field");
+}
+
 // #4796. N3096 §§6.5.2.1, 6.6 and 7.21. The stride includes
 // trailing padding between records, even when the leaf is a char.
 void indexed_record_offsets(const ast::Target& target, ast::Compatibility mode) {
@@ -10811,6 +10925,7 @@ int main() {
       mixed_integer_record_literals(*target, mode);
       record_literal_copies(*target, mode);
       returned_record_literals(*target, mode);
+      stored_record_literal_addresses(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);
