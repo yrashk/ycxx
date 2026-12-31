@@ -550,12 +550,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (identifier_label(at)) return false;
     if (kind(at) == kw_volatile) {
       while (kind(at) == kw_const || kind(at) == kw_volatile) ++at;
-      return kind(at) == kw_struct || record_alias(at) || kind(at) == kw_int ||
+      return kind(at) == kw_struct || kind(at) == kw_union || record_alias(at) || kind(at) == kw_int ||
              kind(at) == kw_char || kind(at) == kw_short || kind(at) == kw_long ||
              kind(at) == kw_bool || kind(at) == kw_unsigned || kind(at) == kw_signed;
     }
-    return kind(at) == kw_struct || kind(at) == kw_enum || kind(at) == kw_typedef || kind(at) == kw_extern ||
-           (statics && kind(at) == kw_static) ||
+    return kind(at) == kw_struct || kind(at) == kw_union || kind(at) == kw_enum || kind(at) == kw_typedef ||
+           kind(at) == kw_extern || (statics && kind(at) == kw_static) ||
            kind(at) == kw_int || kind(at) == kw_long ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
            kind(at) == kw_bool || kind(at) == kw_const || kind(at) == kw_void ||
@@ -1080,7 +1080,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           designated = true;
         }
         if (kind(++pos) != identifier) return failure(unsupported_local_initializer, pos);
-        const auto field = lookup_member->find(record.type, name_at(pos), false);
+        const auto field = lookup_member->find(record.type, name_at(pos), record.union_);
         if (!field || field->enclosing || field->ordinal >= record.members.size())
           return failure(unsupported_local_initializer, pos);
         i = field->ordinal;
@@ -1204,7 +1204,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(pos) == comma) ++pos;
       else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
     }
-    if (!partial && kind(pos) != r_brace) return failure(excess_record_initializer, pos);
+    if (!partial && kind(pos) != r_brace)
+      return failure(record.union_ ? excess_union_initializer : excess_record_initializer, pos);
     for (std::size_t i = 0; i < record.members.size(); ++i) {
       if (is_static) {
         if (constants[i] == ast::ConstId::none)
@@ -1511,7 +1512,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // synonym, both spellings share automatic objects, pointers and arrays.
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
     const bool inline_static_record = is_static && kind(pos) == kw_struct && kind(pos + 1) == l_brace && local_types;
-    if (alias || kind(pos) == kw_struct) {
+    if (alias || kind(pos) == kw_struct || kind(pos) == kw_union) {
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
       // the same saved bindings and slot lifetimes as scalar locals.
       // Keep switch entry out until bypassed pointer initialization is modeled.
@@ -1526,7 +1527,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       } else {
         if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
         const auto found = local_types ? local_types->named(begin + pos, alias) : std::nullopt;
-        if (!found) return failure(alias ? unsupported_local_declarator : unknown_local_struct_tag, pos);
+        if (!found)
+          return failure(alias ? unsupported_local_declarator :
+                         kind(pos - 1) == kw_union ? unknown_local_union_tag : unknown_local_struct_tag, pos);
         record_binding = *found;
         ++pos;
       }
@@ -1636,6 +1639,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool literal_copy = record_init && !scope.nested && kind(pos + 2) == l_paren;
       const bool record_copy = literal_copy || (record_init && (kind(pos + 2) == identifier || kind(pos + 2) == star));
       const bool record_list = record_init && kind(pos + 2) == l_brace;
+      // N3096 §§6.2.5, 6.7.10. The positional view exposes exactly
+      // the first member. Storage still uses the complete union layout.
+      if (tagged && tagged->union_) {
+        if (!is_static && type == base && !tagged->align) return failure(incomplete_local_union, pos);
+        if (!record_list || is_static) return failure(unsupported_local_declarator, pos);
+        if (tagged->members.size() != 1 || tagged->members.front().bit_width || !simple_integer_record(*tagged))
+          return failure(unsupported_local_initializer, pos + 2);
+      }
       if (tagged && is_static && !record_array && (!record_list || inline_static_record))
         return failure(unsupported_local_declarator, pos);
       if (tagged && type == base) {

@@ -2243,7 +2243,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto positional_record = [&](ast::QualType type, const CompleteRecord& definition) {
         return LocalStructBinding{type, definition.placement.size, definition.placement.align,
                                   initializer_fields(definition),
-                                  definition.copy_limits.flexible};
+                                  definition.copy_limits.flexible, definition.union_};
       };
       const auto nested_record = [&](ast::QualType type) -> std::optional<LocalStructBinding> {
         const auto* definition = visible_record(type, true);
@@ -2262,13 +2262,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           result.local_record_typedefs.push_back({token, binding->second.at.offset});
           type = in.canonical(*alias);
         } else {
-          const auto tag = prototype_struct(token);
+          const auto tag = prototype_struct(token, kind(token - 1));
           if (!tag) return std::nullopt;
           result.local_struct_tags.emplace_back(token, tag->declaration_token);
           type = tag->type;
         }
-        const auto* definition = visible_record(type);
-        if (!definition) return LocalStructBinding{type, 0, 0};
+        const auto* definition = visible_record(type, true);
+        if (!definition) return LocalStructBinding{.type = type, .size = 0, .align = 0,
+                                                   .union_ = !alias && kind(token - 1) == kw_union};
         return positional_record(type, *definition);
       };
       // N3096 §§6.2.1, 6.7.2.3. Each definition is distinct, even
@@ -2323,7 +2324,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (record_error) return std::unexpected(*record_error);
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
-            problem && (*problem == IntReturnBodyProblem::unknown_local_struct_tag ||
+            problem && (*problem == IntReturnBodyProblem::unknown_local_union_tag ||
+                        *problem == IntReturnBodyProblem::unknown_local_struct_tag ||
                         *problem == IntReturnBodyProblem::unknown_local_enum_tag)) {
           if (const auto prior = conflicting_tag(sema.error().token - 1))
             return failure(sema.error().token, conflicting_tag_kind, prior);
@@ -3693,6 +3695,9 @@ std::string describe(const TranslationUnitFailure& failure) {
     using enum IntReturnBodyProblem;
     switch (*problem) {
       case unknown_local_enum_tag: return "C local declaration requires a prior visible enum tag";
+      case unknown_local_union_tag: return "C local declaration requires a prior visible union tag";
+      case incomplete_local_union: return "C automatic union object requires a complete type";
+      case excess_union_initializer: return "excess initializer for C union";
       case unknown_local_struct_tag: return "C local declaration requires a prior visible struct tag";
       case incomplete_local_struct: return "C automatic struct object requires a complete type";
       case local_struct_storage_limit: return "C automatic struct storage exceeds the 1 MiB function limit";
