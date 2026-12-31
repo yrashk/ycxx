@@ -202,7 +202,7 @@ bool admitted_array_element(const ast::Interners& in, ast::QualType type) {
 // expression, independently of how the lvalue was formed.
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object) {
   return object.category == ast::ValueCategory::lvalue &&
-         (admitted_integer_value(in, object.type) ||
+         ((!sema::Types::is_const(object.type) && admitted_integer_value(in, ast::without_cv(object.type))) ||
           (ast::cv_of(object.type) == ast::Cv::none && admitted_call_pointer(in, object.type)));
 }
 
@@ -1784,6 +1784,9 @@ private:
         ++pos_;
         const auto type = calls_ && !calls_->locals.empty() ? calls_->locals[*index].type
                                                             : ast::builtin(in_, ast::Builtin::int_);
+        // N3096 §§5.1.2.3, 6.5.2.2. A volatile read is a side effect
+        // even with no update. _Generic restores the selected arm's count.
+        if (!unevaluated_ && sema::Types::is_volatile(type)) ++effects_;
         const auto local = int_local_designator(builder_, type, *index);
         if (!in_.types.is<ast::TEnum>(type)) return local;
         // N3096 §§6.3.1.1, 6.3.2.1/2. A direct assignment designates
@@ -1960,9 +1963,9 @@ private:
     using U = ast::UnaryOp;
     const bool increment = region_.tokens[op_at].kind == Tk::plusplus;
     const auto op = prefix ? (increment ? U::pre_inc : U::pre_dec) : (increment ? U::post_inc : U::post_dec);
-    const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+    const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
     const ast::Unary node{info, op, {object.node, u32(prefix)}};
-    IntExpression result{builder_.add(node, pos_ - begin), type};
+    IntExpression result{builder_.add(node, pos_ - begin), info.type};
     // N3096 §§6.5.2.4, 6.5.3.1. Prefix is equivalent to compound
     // assignment. Clang drops the restricted range of the old value
     // only after computing a postfix update (#4818).
@@ -3472,7 +3475,7 @@ private:
       }
       // N3096 §§6.5.16, 6.7.2.2. Lookup on the right depends on
       // the destination type, regardless of how the lvalue was formed.
-      const bool integer_store = enum_store || admitted_integer_value(in_, type);
+      const bool integer_store = enum_store || admitted_integer_value(in_, ast::without_cv(type));
       const auto outer_enumerator = std::exchange(allow_enumerator_, allow_enumerator_ || integer_store);
       // N3096 §§6.5.2.2, 6.5.16.1. Only the direct call supplying a
       // whole nominal store inherits its destination. Nested calls and

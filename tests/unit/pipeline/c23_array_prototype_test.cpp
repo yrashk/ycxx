@@ -2,6 +2,7 @@ import std;
 import ycxx.ast;
 import ycxx.engine;
 import ycxx.ir;
+import ycxx.ir.l2;
 import ycxx.ir.lower;
 import ycxx.lex;
 import ycxx.obj;
@@ -1562,6 +1563,79 @@ void prototype_trace_limits() {
   }
 }
 
+// #4849, N3096 §§5.1.2.3, 6.3.2.1, 6.5.2.4 and 6.7.3.
+// Observe the accesses before optimization and after shared native lowering.
+// The single slot has no parameters or temporary locals to confuse the count.
+void volatile_local_accesses(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  const auto put = [&](pl::Session& s, pl::TuId tu, std::string_view qualifier) {
+    pp::Config config;
+    const bool is_c = tu == c;
+    config.target = &target;
+    config.compatibility = mode;
+    config.standard = is_c ? lex::SourceStandard::c23 : lex::SourceStandard::cxx26;
+    s.set_source(tu, is_c ? "/access/probe.c" : "/access/control.cpp",
+        std::format("{}long long probe(void) {{ {}long long n = 4294967298LL; n = n + 7; return n++; }}\n",
+                    is_c ? "" : "extern \"C\" ", qualifier),
+        is_c ? "probe.o" : "control.o", {}, config);
+  };
+  const auto inspect = [](pl::Session& s, pl::TuId tu, bool expected) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const pl::FnKey key{tu, unit.functions.front().entity};
+    const auto accesses = [expected](const auto& graph) {
+      using Op = decltype(graph.nodes.front().op);
+      std::string sequence;
+      std::optional<ir::ValueId> old;
+      bool returned = false;
+      for (ast::u32 i = 0; i < graph.nodes.size(); ++i) {
+        const auto id = ir::NodeId(i);
+        const auto& node = graph.node(id);
+        const auto args = graph.operands_of(id);
+        if (node.op == Op::load || node.op == Op::store) {
+          if (((node.flags & ir::bit(ir::Flag::volatile_)) != 0) != expected) return false;
+          const bool load = node.op == Op::load;
+          sequence += load ? 'L' : 'S';
+          if constexpr (std::same_as<Op, l2::Op>) {
+            const auto value = load ? graph.result(id) : args.back();
+            if (graph.type(value) != l2::Type::i64) return false;
+            if (load) old = value;
+          }
+        }
+        if constexpr (std::same_as<Op, l2::Op>) {
+          if (node.op == Op::ret)
+            returned = args.size() == 2 && old && args.back() == *old;
+        }
+      }
+      // Initializer, read and assignment, then read and postfix write.
+      return sequence == "SLSLS" && (!std::same_as<Op, l2::Op> || returned);
+    };
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body) || !accesses(*generated.body)) return false;
+    const auto& lowered = s.get<pl::Lower>(key);
+    return lowered.body && l2::verify(lowered.body->f) && accesses(lowered.body->f) &&
+           s.get<pl::Tu>({tu}).object.has_value();
+  };
+  pl::Session warm, cold;
+  put(warm, c, "");
+  put(warm, cpp, "");
+  check(inspect(warm, c, false) && inspect(warm, cpp, false),
+        "plain C and C++ locals use the same unflagged access sequence");
+  put(warm, c, "volatile ");
+  put(cold, c, "volatile ");
+  check(inspect(warm, c, true) && inspect(cold, c, true) &&
+        warm.get<pl::Tu>({c}).object == cold.get<pl::Tu>({c}).object,
+        "volatile qualification changes all five accesses and preserves the old 64-bit postfix value");
+  put(warm, c, "const volatile ");
+  check(warm.get<pl::TuFront>(c).has_errors() && !warm.get<pl::Tu>({c}).object,
+        "const volatile assignment cannot reuse a writable object's output");
+  put(warm, c, "volatile ");
+  check(inspect(warm, c, true) && inspect(warm, cpp, false) &&
+        warm.get<pl::Tu>({c}).object == cold.get<pl::Tu>({c}).object,
+        "repair recovers the cold volatile object and leaves the C++ control unflagged");
+}
+
 }  // namespace
 
 int main() {
@@ -1572,6 +1646,7 @@ int main() {
     gnu_warn_unused_result_prototype_trace(*target);
     gnu_noreturn_prototype_trace(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      volatile_local_accesses(*target, mode);
       enum_typedef_record_members(*target, mode);
       tagless_pointer_result_identity_and_navigation(*target, mode);
     }

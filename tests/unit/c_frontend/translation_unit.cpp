@@ -75,6 +75,17 @@ void body_enum_operands() {
   const auto analyze = [&](const pp::Region& region, ast::Compatibility mode = ast::Compatibility::spec) {
     return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
   };
+  // #4849. N3096 §§5.1.2.3, 6.5.2.2. A volatile read alone
+  // requires unsequenced arguments. Unevaluated reads do not.
+  for (const auto& [arguments, effects] : std::array{
+           std::pair{"x, y", true}, std::pair{"sizeof(x), _Generic(y, int: 1)", false}}) {
+    const auto input = pp::preprocess(session, std::format(
+        "int sink(int,int); int f(void) {{ volatile int x=1,y=2; return sink({}); }}", arguments), path);
+    const auto tu = analyze(input.region);
+    check(tu && tu->functions.size() == 2 && tu->functions.back().definition &&
+          in.ast.is<ast::UnsequencedCall>(returned_expression(in, *tu->functions.back().definition)) == effects,
+          arguments);
+  }
   constexpr std::string_view enum_call_source =
       "enum { Mode = 11, Next };\n"
       "#define SELECTED Mode\n"
@@ -17025,10 +17036,10 @@ int main() {
       "int f(volatile bool b) { return b; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_parameter_type);
   });
-  reject.operator()<c23::IntReturnBodyError>(
-      "int f(void) { unsigned volatile char b = 1; return b; }", "unsigned", {}, [](auto error) {
-    return has_return_problem(error, unsupported_local_declarator);
-  });
+  {
+    const auto input = pp::preprocess(session, "int f(void) { unsigned volatile char b = 1; return b; }", "/narrow.c");
+    check(input.diags.empty() && analyze(input.region, ast::seed("/narrow.c")), "an initialized volatile byte can supply a return value");
+  }
   reject.operator()<c23::IntReturnBodyError>(
       "int f(void) { unsigned char b = ; return 1; }", ";", {}, [](auto error) {
     return has_return_problem(error, missing_local_initializer);
@@ -17079,7 +17090,7 @@ int main() {
            BadArray{"int a[];", ";", missing_local_initializer},
            BadArray{"int a[], b;", ",", missing_local_initializer},
            BadArray{"int a[4095], b[2];", "2", unsupported_local_declarator},
-           BadArray{"volatile short a[1] = {1};", "volatile", unsupported_statement},
+           BadArray{"volatile short a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"short volatile a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"int n = 2; long a[n];", "n", unsupported_local_declarator},
            BadArray{"int a[] = {};", "}", unsupported_local_initializer},

@@ -398,7 +398,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
-      if (admitted_scalar_object(in, type) || in.types.is<ast::TEnum>(type)) return *index;
+      if (admitted_integer_value(in, ast::without_cv(type)) || admitted_call_pointer(in, type) ||
+          in.types.is<ast::TEnum>(type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (hides_file_object(operand) || lookup(operand))
@@ -528,7 +529,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (identifier_label(at)) return false;
     if (kind(at) == kw_volatile) {
       while (kind(at) == kw_const || kind(at) == kw_volatile) ++at;
-      return kind(at) == kw_struct || record_alias(at);
+      return kind(at) == kw_struct || record_alias(at) || kind(at) == kw_int ||
+             kind(at) == kw_char || kind(at) == kw_short || kind(at) == kw_long ||
+             kind(at) == kw_bool || kind(at) == kw_unsigned || kind(at) == kw_signed;
     }
     return kind(at) == kw_struct || kind(at) == kw_enum || kind(at) == kw_typedef || kind(at) == kw_extern ||
            (statics && kind(at) == kw_static) ||
@@ -1644,7 +1647,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level for
       // either storage duration. Each clause converts to one scalar.
       const auto leaf = array ? sema::Types(in, target).innermost_array_element(type) : type;
-      if (!tagged && !enumeration && !callback && !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
+      // N3096 §§6.3.2.1, 6.7.3. Keep the qualified slot for every
+      // access, including initialization. Only the value loses cv.
+      const bool volatile_integer = !array && !is_static && kind(pos) == equal &&
+          sema::Types::is_volatile(type) && admitted_integer_value(in, ast::without_cv(type));
+      if (!tagged && !enumeration && !callback && !volatile_integer &&
+          !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). An automatic
       // scalar already has storage for &name. Reads remain unsupported here.

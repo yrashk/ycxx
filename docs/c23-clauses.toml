@@ -149,6 +149,10 @@ title = "Program execution"
 scope = "leaf"
 owner = 3424
 tags = ["library-provider"]
+tests = [
+  "expressions/volatile_locals/accesses.run.c",
+  "expressions/volatile_locals/readonly.run.c",
+]
 
 [[clauses]]
 id = "5.1.2.3.4"
@@ -1824,6 +1828,10 @@ tests = [
   "expressions/value-comma/sizeof-decay.run.c",
   "expressions/void-record-forward/dispatch.run.c",
   "expressions/void_member/select.run.c",
+  "expressions/volatile_locals/accesses.run.c",
+  "expressions/volatile_locals/readonly.run.c",
+  "expressions/volatile_locals/step.reject.c",
+  "expressions/volatile_locals/store.reject.c",
   "extern-pointer-array/imported.run.c",
   "external-const/composite.run.c",
   "external-const/exported.run.c",
@@ -3381,6 +3389,8 @@ tests = [
   "expressions/sizeof_record_row/const.reject.c",
   "expressions/subscript-enumerators/store.run.c",
   "expressions/union_bit_fields/union.run.c",
+  "expressions/volatile_locals/accesses.run.c",
+  "expressions/volatile_locals/step.reject.c",
   "expressions/wide-record-callbacks/dispatch.run.c",
   "for-loops/consecutive-for.run.c",
   "for-loops/nested-for-shadow.run.c",
@@ -4566,6 +4576,7 @@ tests = [
   "expressions/short-field-stores/field.reject.c",
   "expressions/union_bit_fields/const.reject.c",
   "expressions/union_bit_fields/union.run.c",
+  "expressions/volatile_locals/store.reject.c",
   "link-truth/const-slot.reject.c",
   "pointer-alias-lists/locked.reject.c",
   "alias-objects/element.reject.c",
@@ -4927,6 +4938,7 @@ tests = [
   "expressions/void_record_argument/distinct.reject.c",
   "expressions/void_record_argument/submit.run.c",
   "expressions/void_record_argument/type.reject.c",
+  "expressions/volatile_locals/accesses.run.c",
   "expressions/wide-record-callbacks/dispatch.run.c",
   "expressions/wide-record-callbacks/seed.reject.c",
   "file-address/incompatible.reject.c",
@@ -6447,6 +6459,10 @@ tests = [
   "expressions/const_struct_alias/prototype.accept.c",
   "expressions/const_struct_alias/slot.reject.c",
   "expressions/record_call_assign/const.reject.c",
+  "expressions/volatile_locals/accesses.run.c",
+  "expressions/volatile_locals/readonly.run.c",
+  "expressions/volatile_locals/step.reject.c",
+  "expressions/volatile_locals/store.reject.c",
   "external-const/conflict.reject.c",
   "external-const/elements.run.c",
   "external-const/loss.reject.c",
@@ -8258,6 +8274,8 @@ tests = [
   "expressions/void_parameter_record/const.reject.c",
   "expressions/void_parameter_record/recover.run.c",
   "expressions/void_parameter_record/type.reject.c",
+  "expressions/volatile_locals/accesses.run.c",
+  "expressions/volatile_locals/readonly.run.c",
   "extern-first/imported.run.c",
   "extern-first/initializer.reject.c",
   "extern-first/later.run.c",

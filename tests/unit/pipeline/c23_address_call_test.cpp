@@ -18989,9 +18989,9 @@ void callback_element_addresses() {
   };
   rejected_at(prefix + "int i = 1; return before(&p[0], &p[i++]); }", "[");
   rejected_at(prefix + "int i; return before(&p[0], &p[i]); }", "[");
-  // Volatile locals and parameters are currently rejected at their declarations,
-  // before the subscript is checked.
-  rejected_at(prefix + "volatile int i = 1; return before(&p[0], &p[i]); }", "volatile");
+  // #4849. A volatile local is valid, but this restricted callback
+  // address form still requires a side-effect-free index.
+  rejected_at(prefix + "volatile int i = 1; return before(&p[0], &p[i]); }", "[");
   rejected_at(first + "int f(Before before, struct Row *p, volatile int i) { "
                       "return before(&p[0], &p[i]); }", "volatile");
 }
@@ -19401,7 +19401,7 @@ void callback_member_calls() {
       install(warm, guarded_local("int saved;"));
       check(object(warm).has_value(), "a declaration without initialization does not block an unevaluated call");
       rejects(guarded_local("int saved[2];"), "saved,", unsupported);
-      rejects(guarded_local("volatile int saved = 1;"), "volatile", "unsupported C statement");
+      rejects(guarded_local("volatile int saved = 1;"), "saved,", unsupported);
       rejects(guarded_local("static int saved = 1;"), "saved,", unsupported);
       install(warm, guarded_local("int saved = 1;"));
       check(object(warm).has_value(), "the same guarded call accepts an initialized automatic slot");
