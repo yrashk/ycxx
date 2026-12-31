@@ -119,6 +119,24 @@ limits = "Default-all lists, general integer constant expressions, positions aft
 evidence = ["tests/unit/c_frontend/translation_unit.cpp"]
 
 [[divergence]]
+id = "c23-scalar-object-alignment-redeclaration"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "ISO/IEC 9899:2024, N3096 §6.7.5p8 and N3220 §6.7.6p8, #3923"
+probe = "Under strict C23, declare a file-scope int with extern and alignas(8), then define it with alignas(16)."
+spec = "The definition and the earlier written alignment must be equivalent. YCXX reports this redeclaration as unsupported and cites the earlier written specifier."
+gcc = "Uses the same unsupported diagnostic as specification mode. The observed acceptance is pending."
+clang = "Uses the same unsupported diagnostic as specification mode. The peer-specific diagnostic is pending."
+gcc_observed = "GCC 16.2.0 accepts the two declarations under -std=c23 -pedantic-errors -fsyntax-only on x86-64 Linux."
+clang_observed = "Clang 23.1.6 diagnoses differing alignment requirements (16 vs 8) at the definition specifier and cites the earlier specifier on x86-64 Linux, AArch64 Linux and arm64 Darwin."
+limits = "Same-translation-unit file-scope int redeclaration and initialized definition. This peer comparison is syntax-only. Matching written requirements are covered separately."
+evidence = ["tests/daemon/c23_scalar_alignment.py", "https://github.com/yrashk/ycxx/issues/3923"]
+example = '''
+alignas(8) extern int berth;
+alignas(16) int berth = 4660;
+'''
+
+[[divergence]]
 id = "c23-repeated-prototype-restrict"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }

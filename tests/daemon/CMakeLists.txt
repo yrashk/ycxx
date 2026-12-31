@@ -71,6 +71,9 @@ add_test(NAME daemon.freestanding
           $<TARGET_FILE:ycxxc> "${YCXXC_LIBYCXX_SOURCE_DIR}")
 add_test(NAME daemon.aggregate_alignment
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/aggregate_alignment.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.c23_scalar_alignment
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_scalar_alignment.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_scalar_alignment PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.pic
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/pic.py $<TARGET_FILE:ycxxc>
           "${YCXXC_LIBYCXX_SOURCE_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_LINKER}")

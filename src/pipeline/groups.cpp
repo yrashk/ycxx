@@ -790,7 +790,8 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       if (!definition) return false;
       const auto init = object.initializer ? object.initializer->value : ast::ConstId::none;
       object_definitions.emplace_back(*definition_token,
-                                      Variable{.entity = entity, .type = type, .init = init, .at = *definition});
+                                      Variable{.entity = entity, .type = type, .init = init, .at = *definition,
+                                               .align = object.alignment ? object.alignment->bytes : 0});
     }
     return true;
   };

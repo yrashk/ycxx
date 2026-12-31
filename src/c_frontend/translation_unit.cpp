@@ -2368,6 +2368,64 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return sema::Values(in, types).aggregate(type, values);
   };
 
+  const auto read_alignment = [&](u32& next) -> std::expected<FileScopeObjectAlignment, TranslationUnitError> {
+    const u32 keyword = next++;
+    if (!native_layout) return failure(keyword, unsupported_aligned_object);
+    if (kind(next) != l_paren) return failure(next, expected_alignment_open_paren);
+    const u32 begin = ++next;
+    u32 depth = 0;
+    for (;; ++next) {
+      const auto token = kind(next);
+      if (token == r_paren && depth == 0) break;
+      if (token == eof || token == semi || token == r_brace)
+        return failure(next, expected_alignment_close_paren);
+      if (token == l_brace)
+        return failure(next, depth == 0 ? expected_alignment_close_paren : unsupported_alignment_operand);
+      if (token == l_paren) ++depth;
+      if (token == r_paren) --depth;
+    }
+    const u32 end = next++;
+
+    // Resolve the bounded builtin type-name form directly as alignof(type).
+    // Both forms specify a requirement for this declaration (N3096 §6.7.5/3,6–7,
+    // N3220 §6.7.6/3,6–7).
+    constexpr u32 max_alignment = 32;  // verified static placement on the native ELF and Mach-O paths
+    BuiltinSpecifiers operand;
+    u32 after_type = begin;
+    while (after_type < end && operand.add(kind(after_type), after_type)) ++after_type;
+    if (after_type != begin) {
+      if (after_type != end) return failure(after_type, unsupported_alignment_operand);
+      const auto type = operand.resolve(in);
+      if (!type) return failure(type.error().token, type.error());
+      if (!*type || !ast::builtin_of(in, **type)) return failure(begin, unsupported_alignment_operand);
+      const auto builtin = *ast::builtin_of(in, **type);
+      if (builtin == ast::Builtin::void_) return failure(begin, invalid_alignment_type);
+      const auto bytes = target[builtin].align;
+      if (bytes == 0) return failure(begin, unsupported_alignment_operand);
+      if (bytes > max_alignment) return failure(begin, unsupported_alignment_value);
+      return FileScopeObjectAlignment{bytes, keyword};
+    }
+    if (begin == end) return failure(begin, unsupported_alignment_operand);
+    if (end - begin > ast::max_node_index / 8) return failure(begin, unsupported_alignment_operand);
+    auto scope = file_scope;
+    scope.lookup_enumerator = LookupIntEnumerator{initializer_enumerator};
+    const auto value = evaluate_scalar(std::nullopt, begin, end, scope);
+    if (!value) return failure(value.error().token, unsupported_alignment_operand);
+    if (!in.values.is<ast::VInt>(*value)) return failure(begin, unsupported_alignment_operand);
+    const auto type = ast::builtin_of(in, in.values.get<ast::VInt>(*value).type);
+    if (!type || !ast::is_integral(*type)) return failure(begin, unsupported_alignment_operand);
+
+    // Check the typed value before narrowing it. Zero is a written specifier
+    // with no placement effect. A supported nonzero value is a power of two.
+    const auto bits = ast::int_bits(in, *value);
+    const bool positive_power = bits.hi != 0 ? bits.lo == 0 && std::has_single_bit(bits.hi)
+                                             : std::has_single_bit(bits.lo);
+    if ((ast::is_signed(target, *type) && ast::is_negative(bits)) ||
+        (!ast::wide::is_zero(bits) && !positive_power))
+      return failure(begin, invalid_alignment_value);
+    if (bits.hi != 0 || bits.lo > max_alignment) return failure(begin, unsupported_alignment_value);
+    return FileScopeObjectAlignment{u32(bits.lo), keyword};
+  };
   // The translation unit is a sequence of external declarations and definitions
   // (N3096 §6.9/1, N3220 §6.9.1/1).
   if (kind(pos) == eof) return failure(pos, empty_translation_unit);
@@ -2583,13 +2641,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     bool is_typedef = false;
     std::vector<u32> inline_tokens;
     std::optional<AlwaysInlinePrefix> always_inline;
+    std::optional<FileScopeObjectAlignment> alignment;
+    std::vector<FileScopeObjectAlignment> alignment_specifiers;
     std::optional<u32> alias_specifier;
     BuiltinSpecifiers specifiers;
     for (;;) {
       const auto token = kind(pos);
       // Storage-class and type specifiers can be interleaved (N3096 §§6.7/1, 6.7.1/2,
       // N3220 §§6.7.1/1, 6.7.2/2).
-      if (token == kw_extern || token == kw_static || token == kw_typedef) {
+      if (token == kw_alignas) {
+        const auto request = read_alignment(pos);
+        if (!request) return std::unexpected(request.error());
+        alignment_specifiers.push_back(*request);
+        if (!alignment || request->bytes > alignment->bytes) alignment = *request;
+        continue;
+      } else if (token == kw_extern || token == kw_static || token == kw_typedef) {
         if (is_typedef || storage != ast::Storage::none) return failure(pos, repeated_storage_class);
         if (token == kw_typedef) is_typedef = true;
         else storage = token == kw_extern ? ast::Storage::extern_ : ast::Storage::static_;
@@ -2614,8 +2680,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                   (is_typedef || (kind(pos + 2) == identifier && kind(pos + 3) == l_paren))) ||
                   (!is_typedef && token == kw_enum)) && kind(pos + 1) == identifier) {
         break;
-      } else if (token == kw_constexpr ||
-                 token == kw_register || token == kw_auto || token == kw_thread_local ||
+      } else if (token == kw_register) {
+        if (alignment) return failure(alignment->token, invalid_alignment_declaration);
+        // File-scope register remains unsupported. Locate a forbidden
+        // alignment specifier even when builtin type specifiers intervene.
+        BuiltinSpecifiers intervening;
+        u32 next = pos + 1;
+        while (intervening.add(kind(next), next, LookupTypedef{file_typedef})) ++next;
+        if (kind(next) == kw_alignas) return failure(next, invalid_alignment_declaration);
+        return failure(pos, unsupported_declaration_specifier);
+      } else if (token == kw_constexpr || token == kw_auto || token == kw_thread_local ||
                  token == kw_struct || token == kw_union || token == kw_enum || token == kw_static_assert) {
         return failure(pos, unsupported_declaration_specifier);
       } else if (!specifiers.add(token, pos, LookupTypedef{file_typedef})) {
@@ -2625,6 +2699,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       ++pos;
     }
+    if (alignment && is_typedef) return failure(alignment->token, invalid_alignment_declaration);
+    if (alignment && (kind(pos) == kw_struct || kind(pos) == kw_union))
+      return failure(alignment->token, unsupported_aligned_object);
     if (always_inline && (is_typedef || inline_tokens.empty()))
       return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
     auto type = specifiers.resolve(in);
@@ -2876,6 +2953,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7, 6.7.6.1. Each declarator starts from the original
     // specifiers. A star and its qualifiers apply only to this name.
     const u32 first = pos;
+    // The specifiers belong to the declaration. Share the written
+    // sites across all its declarators, even if only some define storage.
+    std::shared_ptr<const std::vector<FileScopeObjectAlignment>> alignment_sites;
+    if (alignment) alignment_sites = std::make_shared<const std::vector<FileScopeObjectAlignment>>(
+        std::move(alignment_specifiers));
     std::shared_ptr<const std::vector<u32>> inline_sites;
     if (!inline_tokens.empty()) inline_sites = std::make_shared<const std::vector<u32>>(std::move(inline_tokens));
     for (;;) {
@@ -2912,6 +2994,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto site = file_name(object_type, declarator == first ? expected_function_name : expected_object_declarator);
       if (!site) return std::unexpected(site.error());
       const bool is_function = kind(pos + 1) == l_paren;
+      if (alignment) {
+        if (is_function) return failure(alignment->token, invalid_alignment_declaration);
+        const auto builtin = ast::builtin_of(in, in.canonical(object_type));
+        if ((!declarator_end(pos + 1) && kind(pos + 1) != equal) || ast::cv_of(in.canonical(object_type)) != ast::Cv::none ||
+            !builtin || (*builtin != ast::Builtin::int_ && *builtin != ast::Builtin::char_))
+          return failure(alignment->token, unsupported_aligned_object);
+        if (alignment->bytes && alignment->bytes < target[*builtin].align)
+          return failure(alignment->token, alignment_below_natural);
+      }
       // N3096 §§6.7.6.1, 6.9.2. A declaration alone needs neither a
       // pointee layout nor a supported load. Keep the ordinary object
       // group and its checks for type, linkage and name conflicts.
@@ -3043,6 +3134,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (const auto function = functions.lookup(name))
         return failure(name_token, object_name_conflict, function->first.at);
       auto& declared = declare_object(name, object_type, linkage, name_token);
+      const bool explicit_definition = kind(pos) == equal;
+      // Matching requests can describe the same allocation. An unannotated
+      // extern adds no request. Keep written zero distinct from absence
+      // (N3096 §6.7.5/7–8, N3220 §6.7.6/7–8).
+      if (alignment) {
+        if (declared.alignment && declared.alignment->bytes != alignment->bytes)
+          return failure(alignment->token, unsupported_alignment_redeclaration,
+                         ast::Loc{source_item, declared.alignment->token});
+        if (declared.initializer && !declared.alignment)
+          return failure(alignment->token, unsupported_alignment_redeclaration,
+                         ast::Loc{source_item, declared.initializer->definition_token});
+        if (!declared.alignment || explicit_definition) declared.alignment = alignment;
+        declared.written_alignments.push_back({name_token, alignment_sites});
+      } else if (explicit_definition && declared.alignment) {
+        return failure(name_token, unsupported_alignment_redeclaration,
+                       ast::Loc{source_item, declared.alignment->token});
+      }
       block_only.erase(name);
       // The composite type keeps the first visible bound in either order
       // (N3096 §6.2.7/3–4, N3220 §6.2.7/3,5). Earlier uses keep their type.
@@ -3083,8 +3191,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
         }
-      } else if (!declared.first_tentative && storage != ast::Storage::extern_) {
-        declared.first_tentative = name_token;
+      } else if (storage != ast::Storage::extern_) {
+        if (!declared.first_tentative) declared.first_tentative = name_token;
+        if (!alignment && !declared.first_unaligned_tentative)
+          declared.first_unaligned_tentative = name_token;
       }
       if (kind(pos++) == semi) break;
     }
@@ -3105,6 +3215,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // Only an unresolved tentative definition acquires the one-element
   // bound at the end of the TU (N3096 §6.9.2/2,5, N3220 §6.9.3/2,5).
   for (auto& object : result.objects) {
+    if (!object.initializer && object.alignment && object.first_tentative) {
+      // An explicit definition can settle earlier bare tentatives. Without
+      // one, defer mixed written and unwritten requirements for storage.
+      const auto unaligned = object.first_unaligned_tentative;
+      if (unaligned)
+        return failure(std::max(object.alignment->token, *unaligned), unsupported_alignment_redeclaration,
+                       ast::Loc{source_item, std::min(object.alignment->token, *unaligned)});
+    }
     if (!in.types.is<ast::TArray>(object.type)) continue;
     const auto array = types.rec(object.type);
     if (object.first_tentative && !object.initializer && array.bound_value == ast::ConstId::none)
@@ -3197,6 +3315,19 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_enum_target: return "the C enum definition is unsupported for this target";
       case expected_enumerator: return "expected a C enumerator name";
       case enumerator_name_conflict: return "a C enumerator and another ordinary declaration use the same name";
+      case expected_alignment_open_paren: return "expected '(' after C alignment specifier";
+      case expected_alignment_close_paren: return "expected ')' after C alignment operand";
+      case unsupported_alignment_operand:
+        return "C alignment requires a supported integer constant expression or builtin type name";
+      case invalid_alignment_type: return "C alignment requires a complete object type";
+      case invalid_alignment_value: return "C alignment must be zero or a positive power of two";
+      case unsupported_alignment_value: return "C file-scope alignment above 32 bytes is unsupported";
+      case invalid_alignment_declaration:
+        return "C alignment specifier cannot appear on a typedef, function or register declaration";
+      case unsupported_aligned_object:
+        return "C file-scope alignment is currently supported only on plain int and char objects";
+      case alignment_below_natural: return "C alignment is less strict than the natural alignment of the object type";
+      case unsupported_alignment_redeclaration: return "C object redeclarations with differing written alignment are unsupported";
       case invalid_enumerator_value: return "invalid C integer constant expression in enumerator";
       case unsupported_enumerator_value: return "unsupported value or separator in a C enum";
       case unsupported_qualified_enum_result: return "C enum result qualifiers are unsupported in prototypes";

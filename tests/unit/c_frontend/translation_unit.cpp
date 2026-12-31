@@ -12906,6 +12906,76 @@ void file_array_bound_token_budget() {
   verify(start + 1);
 }
 
+void file_scope_written_object_alignments() {
+  constexpr auto file = "/c23-unit/written-alignment.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "alignas(0) alignas(8) extern int monitor;\n"
+      "alignas(8) int monitor = 371;\n"
+      "alignas(4) _Alignas(8) extern int monitor;\n";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  const auto input = pp::preprocess(session, source, file);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto result = c23::analyze_translation_unit(
+      in, target, ast::Compatibility::spec, ast::seed(file), item, input.region, &arena);
+  check(result && result->objects.size() == 1, "merge three compatible aligned C object declarations");
+  if (!result || result->objects.size() != 1) return;
+
+  // N3096 6.7.5p5-8. The definition keeps the effective alignment, while earlier and later
+  // declarations retain every written request, including zero and the losing request.
+  const auto& object = result->objects.front();
+  const auto first_name = source.find("monitor");
+  const auto definition = source.find("alignas(8) int");
+  const auto last = source.find("alignas(4)");
+  check(object.type == ast::builtin(in, ast::Builtin::int_) && object.initializer &&
+        input.region.site(object.first_token).offset == first_name && object.alignment &&
+        object.alignment->bytes == 8 && input.region.site(object.alignment->token).offset == definition,
+        "canonical int and the initial declaration survive, with effective placement from the definition");
+  check(object.written_alignments.size() == 3, "retain one written alignment record for each declaration");
+  if (object.written_alignments.size() != 3) return;
+
+  struct Request { ast::u32 bytes; std::size_t offset; };
+  const auto check_written = [&](std::size_t index, std::size_t name, std::initializer_list<Request> requests) {
+    const auto& declaration = object.written_alignments[index];
+    check(input.region.site(declaration.name_token).offset == name, "retain each own object name site");
+    check(bool(declaration.specifiers), "retain the shared written alignment sites");
+    if (!declaration.specifiers) return;
+    check(declaration.specifiers->size() == requests.size(), "retain all written alignment requests");
+    if (declaration.specifiers->size() != requests.size()) return;
+    std::size_t i = 0;
+    for (const auto request : requests) {
+      const auto& specifier = (*declaration.specifiers)[i++];
+      check(specifier.bytes == request.bytes && input.region.site(specifier.token).offset == request.offset,
+            "retain each alignment operand value and the written specifier keyword in source order");
+    }
+  };
+  check_written(0, first_name, {{0, source.find("alignas(0)")}, {8, source.find("alignas(8)")}});
+  check_written(1, source.find("monitor", definition), {{8, definition}});
+  check_written(2, source.find("monitor", last), {{4, last}, {8, source.find("_Alignas(8)")}});
+  const auto group = pp::preprocess(session,
+      "alignas(0) alignas(8) int x, y = 2, z; alignas(8) int z = 3;\n", file);
+  const auto list = c23::analyze_translation_unit(
+      in, target, ast::Compatibility::spec, ast::seed(file), item, group.region, &arena);
+  check(list && list->objects.size() == 3, "alignment applies to all declarators");
+  if (!list || list->objects.size() != 3) return;
+  const auto& first = list->objects.front().written_alignments;
+  if (first.empty() || !first.front().specifiers) {
+    check(false, "missing first alignment specification list");
+    return;
+  }
+  for (const auto& entry : list->objects) {
+    check(entry.alignment && entry.alignment->bytes == 8 && !entry.written_alignments.empty() &&
+          entry.written_alignments.front().specifiers == first.front().specifiers &&
+          first.front().specifiers->size() == 2, "one immutable alignment list across mixed definitions");
+  }
+}
+
 void file_scope_tentative_int_arrays() {
   using Problem = c23::TranslationUnitProblem;
   const auto& target = ast::x86_64_linux;
@@ -14077,6 +14147,7 @@ int main() {
   fixed_matrix_parameters();
   file_scope_string_arrays();
   file_array_bound_token_budget();
+  file_scope_written_object_alignments();
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();

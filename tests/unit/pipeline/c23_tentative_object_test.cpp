@@ -11730,6 +11730,36 @@ void resident_object_list() {
   check(inspect(warm, original, 3, 9) == first, "repair restores all three original definitions");
 }
 
+void aligned_scalar_keeps_type_and_entity() {
+  pl::Session resident;
+  constexpr auto declaration = "extern int input_level;\n";
+  const auto int_type = ast::builtin(resident.interners(), ast::Builtin::int_);
+  source(resident, declaration);
+  const auto& initial = resident.get<pl::TuSema>(tu);
+  if (initial.has_errors() || initial.unit.entities.size() != 1) {
+    check(false, "publish the plain C extern before adding an aligned definition");
+    return;
+  }
+  const auto entity = initial.unit.entities.front().id;
+  check(initial.unit.entities.front().type == int_type && initial.unit.variables.empty(),
+        "the plain C extern has its canonical type and allocates no storage");
+
+  // N3096 6.2.8 and 6.7.5p7-8. Two placement requests preserve the source type and entity.
+  for (const unsigned align : {8u, 32u, 8u}) {
+    const auto text = std::format("{}int alignas({}) input_level = 71;\n{}", declaration, align, declaration);
+    source(resident, text);
+    const auto& result = resident.get<pl::TuSema>(tu);
+    if (result.has_errors() || result.unit.entities.size() != 1 || result.unit.variables.size() != 1) {
+      check(false, "publish one aligned definition with compatible unannotated extern declarations");
+      continue;
+    }
+    const auto& object = result.unit.variables.front();
+    check(result.unit.entities.front().id == entity && result.unit.entities.front().type == int_type &&
+          object.entity == entity && object.type == int_type && object.align == align,
+          "editing the requested placement changes only the variable alignment, preserving int and its entity");
+  }
+}
+
 void source_order_of_definitions() {
   pl::Session warm;
   source(warm, "int front_count;\nint rear_count;\n");
@@ -11977,6 +12007,7 @@ int main() {
   pointer_member_edits(synthetic);
   resident_object_list();
   array_conditional_profiles();
+  aligned_scalar_keeps_type_and_entity();
   source_order_of_definitions();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {

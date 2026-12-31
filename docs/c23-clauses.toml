@@ -1420,6 +1420,12 @@ title = "Alignment of objects"
 scope = "leaf"
 owner = 3423
 tags = ["implementation-defined"]
+tests = [
+  "declarations/scalar-object-alignment/negative.reject.c",
+  "declarations/scalar-object-alignment/non-power.reject.c",
+  "declarations/scalar-object-alignment/placement.run.c",
+  "declarations/scalar-object-alignment/weaker-than-natural.reject.c",
+]
 
 [[clauses]]
 id = "6.2.9"
@@ -2219,6 +2225,7 @@ owner = 3418
 tags = ["unspecified"]
 tests = [
   "declarations/gnu-asm-label/asm-ordinary-identifier.run.c",
+  "declarations/scalar-object-alignment/placement.run.c",
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
   "expressions/builtin_alignment/constant.accept.c",
   "expressions/builtin_alignment/measure.run.c",
@@ -3855,6 +3862,8 @@ tests = [
   "declarations/fixed-tentative-array/after-tentative.accept.c",
   "declarations/fixed-tentative-array/before-completion.reject.c",
   "declarations/repeated_record_tags/first-clang.run.c",
+  "declarations/scalar-object-alignment/incomplete-type.reject.c",
+  "declarations/scalar-object-alignment/placement.run.c",
   "declarations/tentative-array/incomplete-size.reject.c",
   "expressions/anonymous_members/access.run.c",
   "expressions/array-member/extent.run.c",
@@ -5328,6 +5337,11 @@ tests = [
   "constant-comma/logical.run.c",
   "constant-comma/nested.run.c",
   "constant-comma/selected.reject.c",
+  "declarations/scalar-object-alignment/negative.reject.c",
+  "declarations/scalar-object-alignment/non-power.reject.c",
+  "declarations/scalar-object-alignment/nonconstant.reject.c",
+  "declarations/scalar-object-alignment/noninteger.reject.c",
+  "declarations/scalar-object-alignment/placement.run.c",
   "enum-initializers/call.reject.c",
   "enum-initializers/mutable.reject.c",
   "enum-initializers/signed-width.accept.c",
@@ -6777,6 +6791,17 @@ id = "6.7.6"
 title = "Alignment specifier"
 scope = "leaf"
 owner = 3423
+tests = [
+  "declarations/scalar-object-alignment/incomplete-type.reject.c",
+  "declarations/scalar-object-alignment/negative.reject.c",
+  "declarations/scalar-object-alignment/non-power.reject.c",
+  "declarations/scalar-object-alignment/nonconstant.reject.c",
+  "declarations/scalar-object-alignment/noninteger.reject.c",
+  "declarations/scalar-object-alignment/on-function.reject.c",
+  "declarations/scalar-object-alignment/on-typedef.reject.c",
+  "declarations/scalar-object-alignment/placement.run.c",
+  "declarations/scalar-object-alignment/weaker-than-natural.reject.c",
+]
 
 [[clauses]]
 id = "6.7.7.1"
@@ -9724,6 +9749,7 @@ tests = [
   "declarations/fixed-tentative-array/omitted-tentative-then-fixed-extern.accept.c",
   "declarations/fixed-tentative-array/shared.run.c",
   "declarations/plain-char-tentative/compatible-char-tentative.accept.c",
+  "declarations/scalar-object-alignment/placement.run.c",
   "declarations/short-tables/aliases.accept.c",
   "declarations/short-tables/direct.accept.c",
   "declarations/short-tables/incomplete.reject.c",
