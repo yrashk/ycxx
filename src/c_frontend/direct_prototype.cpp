@@ -137,7 +137,10 @@ private:
     // A function-like builtin can start an integer constant expression.
     // Keep the whole bound for evaluation in the current prototype scope.
     const bool invocation = resolve_rows_ && pos_ + 1 < tokens_.size() && tokens_[pos_ + 1].kind == Tk::l_paren;
-    if (kind() == Tk::identifier && !invocation) {
+    // An outer name can begin a fixed bound. The row evaluator resolves
+    // it after installing the earlier parameters in prototype scope.
+    if (kind() == Tk::identifier && !invocation &&
+        (!resolve_rows_ || names_.contains(tokens_[pos_].payload))) {
       // Only completed earlier declarators introduce names at this point
       // (N3096 and N3220 §6.2.1/4,7).
       const auto prior = names_.find(tokens_[pos_].payload);
@@ -264,8 +267,7 @@ private:
       return result;
     }
     // N3096 §§6.7.6.1/1–2, 6.7.8/3, 6.9.1. Preserve the ordinary
-    // typedef spelling. Enums require a direct by-value declarator
-    // in a nondefining prototype.
+    // typedef spelling, including under one direct enum pointer.
     std::optional<PrototypeTypedefUse> record_typedef, enum_typedef;
     const bool enumeration = in_.types.is<ast::TEnum>(in_.canonical(type));
     if (!struct_tag && (enumeration || in_.types.is<ast::TClass>(in_.canonical(type)))) {
@@ -278,7 +280,7 @@ private:
       if (enumeration) {
         if (context_ != PrototypeContext::direct_declaration)
           return failure(PrototypeProblem::unsupported_parameter_type, *alias_site);
-        if (kind() == Tk::star || kind() == Tk::l_paren)
+        if (kind() == Tk::l_paren)
           return failure(PrototypeProblem::unsupported_parameter_declarator, token(), *declaration);
         enum_typedef = use;
       } else {
@@ -304,7 +306,12 @@ private:
         return parameter;
       }
     }
-    if (record && !value && kind() != Tk::star)
+    // N3096 §§6.7.6.2–3. A direct declaration can adjust a
+    // structure array once the row resolver checks completeness.
+    const bool record_array = record && context_ == PrototypeContext::direct_declaration && resolve_rows_ &&
+                              (kind() == Tk::l_square || (kind() == Tk::identifier && pos_ + 1 < tokens_.size() &&
+                                                         tokens_[pos_ + 1].kind == Tk::l_square));
+    if (record && !value && !record_array && kind() != Tk::star)
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
     // N3096 §§6.7.6.1–3, 6.7.7. In (*p)[n] and (*)[n], bind
     // the same pointer layers around the completed row instead of
@@ -318,15 +325,17 @@ private:
       grouped = type;
     }
     std::vector<u32> restrict_tokens;
-    if (!pointer_declarator(in_, grouped ? *grouped : type, tokens_, pos_, RowPointers::bind,
-                            record ? record_pointer_limit : max_pointer_depth, &restrict_tokens)) {
+    const auto limit = enum_typedef ? 1u : (record ? record_pointer_limit : max_pointer_depth);
+    if (!pointer_declarator(in_, grouped ? *grouped : type, tokens_, pos_, RowPointers::bind, limit, &restrict_tokens)) {
+      if (enum_typedef)
+        return failure(PrototypeProblem::unsupported_parameter_declarator, token(), enum_typedef->declaration_token);
       if (!restrict_tokens.empty())
         return failure(PrototypeProblem::unsupported_parameter_restrict, first_token_ + restrict_tokens.front());
       return failure(PrototypeProblem::unsupported_parameter_declarator, grouped ? declarator : token(),
                      record.transform([](auto tag) { return tag.declaration_token; }));
     }
     for (auto& site : restrict_tokens) site += first_token_;
-    if (!grouped && !record && kind() == Tk::l_paren && context_ == PrototypeContext::direct_declaration) {
+    if (!grouped && !record && !enum_typedef && kind() == Tk::l_paren && context_ == PrototypeContext::direct_declaration) {
       if (const auto group = grouped_function_pointer(tokens_, pos_)) {
         if (!restrict_tokens.empty())
           return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
@@ -349,8 +358,9 @@ private:
     if (!grouped && !restrict_tokens.empty() && kind() == Tk::l_square)
       return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
     if (enum_typedef && (kind() == Tk::l_square || kind() == Tk::l_paren))
-      return failure(PrototypeProblem::unsupported_parameter_declarator, token(), enum_typedef->declaration_token);
-    if (record && (kind() == Tk::l_square || kind() == Tk::l_paren))
+      return failure(PrototypeProblem::unsupported_parameter_declarator, ast::is_pointer(in_, type) ? declarator : token(),
+                     enum_typedef->declaration_token);
+    if (record && ((!record_array && kind() == Tk::l_square) || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
     if (kind() == Tk::l_square) {
       if (context_ == PrototypeContext::callback)
@@ -358,7 +368,7 @@ private:
       if (ast::is_array(in_, **base) && ast::is_pointer(in_, type))
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       const auto element = ast::builtin_of(in_, type);
-      if (!element && !(resolve_rows_ && ast::is_array(in_, type)) &&
+      if (!element && !record_array && !(resolve_rows_ && ast::is_array(in_, type)) &&
           (!ast::is_pointer(in_, type) || pointer_depth(in_, type) >= max_pointer_depth))
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());
       if (element == ast::Builtin::void_) return failure(PrototypeProblem::invalid_array_element_type, token());
@@ -403,11 +413,12 @@ private:
       // Adjustment uses the canonical array. Keep the written element
       // alias on the parameter object just as for a pointer declarator.
       if (in_.canonical(type) != type) adjusted = ast::pointer_to(in_, type);
-      return Result(std::in_place, ast::with_cv(adjusted, qualifiers), begin, token(), name, outer);
+      return Result(std::in_place, ast::with_cv(adjusted, qualifiers), begin, token(), name, outer,
+                    struct_tag, std::move(restrict_tokens), record_typedef);
     }
     // A pointer alias can supply the inner star. Preserve its own
     // declaration anchor without requiring another written star.
-    if (alias_site && !record_typedef && context_ == PrototypeContext::direct_declaration &&
+    if (alias_site && !record_typedef && !enum_typedef && context_ == PrototypeContext::direct_declaration &&
         nominal_typedef_site_ && ast::is_pointer(in_, type)) {
       if (const auto prior = (*nominal_typedef_site_)(*alias_site))
         record_typedef = PrototypeTypedefUse{*alias_site, *prior};

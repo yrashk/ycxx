@@ -352,10 +352,10 @@ int main() {
   const auto chosen = in.names.intern("CHOSEN");
   const auto wide_name = in.names.intern("WIDE");
   const auto enum_value = ast::int_value(in, target, int_type, 13);
-  const auto lookup = [&](ast::NameId operand, ast::u32) -> std::expected<ast::ConstId, c23::IntExpressionProblem> {
-    if (operand == chosen) return enum_value;
-    if (operand == wide_name) return ast::int_value(in, target, long_type, 13);
-    return ast::ConstId::none;
+  const auto lookup = [&](ast::NameId operand, ast::u32) -> std::optional<c23::IntEnumerator> {
+    if (operand == chosen) return c23::IntEnumerator{enum_value, int_type};
+    if (operand == wide_name) return c23::IntEnumerator{ast::int_value(in, target, long_type, 13), long_type};
+    return std::nullopt;
   };
   const auto enum_call = [&](const pp::Region& region) {
     return analyze_direct_int_call(in, builder, target, name, decl, region, 1,

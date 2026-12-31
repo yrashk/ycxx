@@ -2737,6 +2737,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   nodes the same child, offset and width in the interner test so only the
   form can distinguish their fingerprints. [#3566](https://github.com/yrashk/ycxx/issues/3566)
 
+- **Compare enum pointer referent CV before looking up the compatible integer.**
+  Preserve a direct formal's written typedef and the qualified nominal
+  referent. Compare each earlier adjusted signature before keeping the enum
+  pointer in a compatible mixed composite. Gate calls, including null
+  arguments, and guard an integer-first group that already has a use or body.
+  [#3883](https://github.com/yrashk/ycxx/issues/3883)
+
 ## Evidence and tests
 
 - **Test the pointer guard separately from the guarded field.** A passing

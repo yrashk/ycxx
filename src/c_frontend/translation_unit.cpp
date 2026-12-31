@@ -48,7 +48,7 @@ std::string_view generic_diagnostic(IntExpressionProblem problem) {
     case expected_generic_comma: return "expected ',' after C _Generic controlling expression";
     case unsupported_generic_controller: return "C _Generic currently requires an ordinary integer controller";
     case invalid_generic_type: return "invalid C _Generic association type";
-    case unsupported_generic_type: return "C _Generic currently supports only unqualified ordinary integer association types";
+    case unsupported_generic_type: return "C _Generic currently supports unqualified integer types and visible enum tags as associations";
     case expected_generic_colon: return "expected ':' after C _Generic association type or default";
     case duplicate_generic_type: return "duplicate compatible association type in C _Generic";
     case duplicate_generic_default: return "duplicate default association in C _Generic";
@@ -434,15 +434,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return ast::Loc{source_item, found->second.token};
   };
   const auto enumerator_lookup = [&](std::vector<std::pair<u32, u32>>* references) {
-    return [&, references](ast::NameId name, u32 use) -> std::expected<ast::ConstId, IntExpressionProblem> {
+    return [&, references](ast::NameId name, u32 use) -> std::optional<IntEnumerator> {
       const auto found = enumerator_names.find(name);
-      if (found == enumerator_names.end()) return ast::ConstId::none;
-      // A fixed enumerator is never an int operand by construction.
-      // Its conversions require the nominal expression path (#3840).
-      if (types.is_enum(found->second.type))
-        return std::unexpected(IntExpressionProblem::unsupported_fixed_enumerator_use);
+      if (found == enumerator_names.end()) return std::nullopt;
       if (references) references->emplace_back(use, found->second.token);
-      return found->second.value;
+      return IntEnumerator{found->second.value, found->second.type};
     };
   };
   const auto initializer_enumerator = enumerator_lookup(nullptr);
@@ -823,13 +819,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   // N3096 §§6.2.3, 6.7.2.3. Fields, results and local declarations
   // share tag lookup. Each context checks the compatible type separately.
-  const auto visible_enum = [&](u32 token) -> std::optional<ast::QualType> {
+  const auto visible_enum = [&](u32 token) -> std::optional<EnumTag> {
     const auto tag = file_tags.find(name_at(token));
     if (tag == file_tags.end() || tag->second.key != kw_enum) return std::nullopt;
-    const auto type = types.enum_type(tag->second.entity);
+    const auto& entry = result.enums[*tag->second.enum_index];
     result.enum_tag_uses.emplace_back(token, tag->second.first);
-    return type;
+    return EnumTag{entry.type, *entry.record.underlying};
   };
+  file_scope.enum_tag = visible_enum;
+  file_scope.lookup_enum_integer = enum_integer;
   const auto enum_call = [&](ast::NameId name, ast::QualType type) {
     const auto group = functions.lookup(name);
     const auto found = enum_integers.find(types.enum_of(type));
@@ -949,7 +947,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // An ordinary enum must already have its compatible integer.
           const auto type = visible_enum(tag_token);
           if (!type) return failure(tag_token, incomplete_record_member);
-          member_type = in.qualified(*type, specs.qualifiers());
+          member_type = in.qualified(type->type, specs.qualifiers());
           type_site = keyword_at;
         } else if (kind(pos) == star) {
           // Implicit tag links currently support structure pointers only.
@@ -1545,6 +1543,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return lookup_object(id);
     };
     std::size_t introduced = 0;
+    const auto hidden = [&](ast::NameId name) { return slots.contains(name); };
+    const auto bound_enumerator = enumerator_lookup(&result.layout_references);
     const auto resolve_rows = [&](ast::QualType element, std::span<const ParameterArray> dimensions,
                                   std::span<const ParameterDeclaration> earlier, ParameterRowForm form)
         -> std::expected<ast::QualType, PrototypeError> {
@@ -1561,6 +1561,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         for (auto r = types.rec(element); r.kind == sema::TypeKind::array; r = types.rec(r.inner))
           if (!r.bound || ++rank > max_fixed_array_rank)
             return reject(dimensions.back().open, unsupported_parameter_declarator);
+      }
+      // N3096 §§6.7.2.1, 6.7.6.2/1, 6.7.6.3. Check even an
+      // omitted bound before adjustment loses the array. A later
+      // completion cannot supply this declaration's element type.
+      std::optional<ast::Placed> record_layout;
+      if (types.is_class(element)) {
+        const auto* record = visible_record(element);
+        const auto& outer = dimensions.front();
+        if (!record || record->copy_limits.flexible)
+          return reject(outer.open, invalid_array_element_type);
+        if (outer.bound_parameter || kind(outer.bound_token) == star)
+          return reject(outer.bound_token, unsupported_array_bound);
+        record_layout = record->placement;
       }
       for (const auto& dimension : std::views::reverse(dimensions)) {
         const auto at = dimension.bound_token;
@@ -1586,9 +1599,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         scope.find_slot = find_slot;
         scope.lookup_typedef = visible_typedef;
         scope.lookup_object = visible_object;
+        // N3096 §§6.2.1, 6.6, 6.7.6.2–3. A parameter hides an
+        // enumerator even inside parentheses or a compound bound.
+        scope.hidden = hidden;
+        scope.lookup_enumerator = LookupIntEnumerator{bound_enumerator};
+        if (at == dimensions.front().bound_token && form == ParameterRowForm::adjusted &&
+            kind(at) == identifier && kind(at + 1) != l_paren && !lookup_enumerator(name_at(at)))
+          return reject(at, unknown_array_bound_parameter);
         const auto bound = evaluate_scalar(std::nullopt, at, end, scope);
         if (!bound) return reject(at, unsupported_array_bound);
-        const auto layout = types.fixed_scalar_placement(element);
+        const auto layout = record_layout ? record_layout : types.fixed_scalar_placement(element);
         if (!layout) return reject(at, unsupported_array_bound);
         const auto count = fixed_array_count(in, target, compatibility, *bound, layout->size);
         if (!count) return reject(at, count.error() == ArrayBoundProblem::nonpositive
@@ -1638,6 +1658,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A pointer typedef can hide a star. Check the adjusted type
       // independently of the spelling and keep arrays out of this
       // subset (N3096 §§6.7.6.3/6, 6.7.8/3).
+      if (const auto pointee = enum_pointee(in, parameter.object_type)) {
+        // #3883. Only a visibly completed nonfixed tagless enum under
+        // one written star. Do not admit a pointer alias or array adjustment.
+        const auto found = enum_integers.find(types.enum_of(*pointee));
+        if (!parameter.enum_typedef || parameter.array || !allow_grouped_callback ||
+            found == enum_integers.end() || !found->second.tagless)
+          return failure(parameter.begin, PrototypeError{parameter.begin, PrototypeProblem::unsupported_parameter_type, {}});
+      }
       if (record_double_pointer(in, parameter.object_type)) {
         const auto leaf = ast::pointee_of(in, ast::pointee_of(in, parameter.object_type));
         if (parameter.array || !allow_grouped_callback || !struct_referent(leaf, true))
@@ -1896,7 +1924,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          {prototype->function_type, {source_item, name_token}}, {}});
       }
       for (const auto& parameter : prototype->parameters) {
+        if (const auto alias = parameter.enum_typedef; alias && enum_pointee(in, parameter.object_type)) {
+          const auto problem = PrototypeProblem::unsupported_enum_pointer_parameter_definition;
+          return failure(alias->use_token, PrototypeError{alias->use_token, problem, alias->declaration_token},
+                         ast::Loc{source_item, alias->declaration_token});
+        }
         const auto& record = parameter.struct_tag ? parameter.struct_tag : parameter.record_typedef;
+        if (record && parameter.array) {
+          const auto open = parameter.array->open;
+          return failure(open, PrototypeError{open, PrototypeProblem::unsupported_array_parameter_definition, {}});
+        }
         if (record && types.is_class(parameter.object_type) && !admits_record(parameter.object_type)) {
           // N3096 §6.7.6.3/3. A later completion cannot repair the
           // definition. Keep this constraint separate from ABI limits.
@@ -2441,8 +2478,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             if (!error.detail.empty())
               return failure(error.token, EnumeratorEvaluationError{std::move(error.detail)});
             const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
-            if (problem && *problem == IntExpressionProblem::unsupported_fixed_enumerator_use)
-              return failure(error.token, unsupported_fixed_enumerator_use);
             const bool missing = kind(error.token) == comma || kind(error.token) == r_brace;
             if (problem && (invalid_constant_operand(*problem) ||
                             *problem == IntExpressionProblem::unsupported_nested_call ||
@@ -2597,11 +2632,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto token = pos + 1;
       const auto result_type = visible_enum(token);
-      if (!result_type || !enum_integer(*result_type)) return failure(token, unsupported_enum_declarator);
+      if (!result_type || !enum_integer(result_type->type)) return failure(token, unsupported_enum_declarator);
       pos += 2;
       if (specifiers.qualifiers() != ast::Cv::none || kind(pos) == kw_const || kind(pos) == kw_volatile)
         return failure(token, unsupported_qualified_enum_result, ast::Loc{source_item, result.enum_tag_uses.back().second});
-      *type = *result_type;
+      *type = result_type->type;
     } else if (tag_specifier) {
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto keyword = pos++;
@@ -3141,7 +3176,6 @@ std::string describe(const TranslationUnitFailure& failure) {
       case duplicate_fixed_enum_definition: return "redefinition of C fixed enum tag";
       case fixed_enumerator_out_of_range: return "C enumerator value is not representable in the fixed underlying type";
       case fixed_enumerator_successor_overflow: return "implicit C enumerator exceeds the fixed underlying type";
-      case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
       case unsupported_fixed_enum_declarator: return "only standalone C fixed enum declarations are supported";
       case unsupported_enum_target: return "the C enum definition is unsupported for this target";
       case expected_enumerator: return "expected a C enumerator name";
@@ -3285,6 +3319,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_callback_signature: return "unsupported C callback signature";
       case incomplete_record_value_parameter_definition:
         return "incomplete by-value record parameter in C function definition";
+      case unsupported_enum_pointer_parameter_definition:
+        return "C functions with a pointer to an enum parameter are currently supported only in prototypes";
       case unsupported_record_value_parameter_definition:
         return "unsupported by-value record parameter in C function definition";
       case unsupported_callback_parameter_definition:
@@ -3307,6 +3343,8 @@ std::string describe(const TranslationUnitFailure& failure) {
     using enum DirectIntCallProblem;
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
+      case unsupported_pointer_to_enum_parameter:
+        return "calls to C functions with a pointer to an enum parameter are unsupported";
       case unsupported_callback_prototype:
         return "C callback call currently requires an int, long long, void pointer, supported structure or discarded void result and fixed int, "
                "long long, unsigned long, integer pointer, void pointer, record pointer or supported integer structure parameters";
@@ -3430,7 +3468,6 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "excess initializer in C scalar compound literal";
       case expected_compound_literal_close_brace:
         return "expected '}' after C compound literal initializer";
-      case unsupported_fixed_enumerator_use: return "using a fixed C enumerator in an integer expression is unsupported";
       case unsupported_comparison_member_base: return "C member comparison requires a visible complete struct";
       case unsupported_comparison_member_type:
         return "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";
@@ -3463,7 +3500,7 @@ std::string describe(const TranslationUnitFailure& failure) {
                "to a nonvolatile integer";
       case invalid_bit_field_operand: return "a C bit-field cannot be the operand of unary & or sizeof";
       case unsupported_scalar_member_type:
-        return "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
+        return "C scalar member read requires a nonvolatile integer, "
                "complete nonfixed enum, integer pointer, void pointer or function pointer field";
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
@@ -3475,8 +3512,8 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_indexed_member:
         return "C indexed member access requires a fixed array of structures or supported integers, or a pointer to a supported integer";
       case unsupported_assignment_member_type:
-        return "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-               "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
+        return "C member assignment currently requires a nonvolatile integer, ordinary enum, "
+               "integer pointer, void pointer, record pointer, or C function pointer field";
       case expected_member_assignment_operator: return "unsupported C member assignment operator for this field";
       case unsupported_member_chain:
         return "C chained member assignment currently requires distinct integer fields of one structure "

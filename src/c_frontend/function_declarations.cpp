@@ -85,6 +85,8 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
     // referent. A pointer to its pointer needs no record layout.
     if (record_parameters && !callback && record_double_pointer(in, parameter)) return true;
     if (direct_record(parameter) || direct_enum(parameter)) return true;
+    if (const auto pointee = enum_pointee(in, parameter))
+      return direct_declaration && direct_enum(ast::without_cv(*pointee));
     if (use == PrototypeUse::callback_declaration && in.types.is<ast::TClass>(parameter)) return true;
     if (definition_record(parameter)) return true;
     return direct_callback(parameter);
@@ -127,7 +129,9 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
   if (!in_.types.is<ast::TFunction>(canonical)) return failure(unsupported_type);
   const auto incoming = in_.types.get<ast::TFunction>(canonical);
   const auto params = in_.seqs.elements(incoming.params);
-  const auto enumeration = [&](ast::QualType p) { return in_.types.is<ast::TEnum>(p); };
+  const auto enumeration = [&](ast::QualType p) {
+    return in_.types.is<ast::TEnum>(p) || enum_pointee(in_, p).has_value();
+  };
   const bool enum_parameter = std::ranges::any_of(params, enumeration);
   const bool enum_component = enumeration(incoming.ret) || enum_parameter;
   if (!supported_prototype(in_, canonical, use, lookup_enum_integer, &checked_callbacks_, va_list_parameter, admits_record))
@@ -172,6 +176,19 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       const auto first = in_.seqs.elements(original.params);
       std::vector<ast::QualType> merged(old.begin(), old.end());
       std::optional<PrototypeSite> conflict;
+      // N3096 §§6.7.3/11, 6.7.6.1/2, 6.7.6.3/14. Parameter adjustment
+      // has dropped top-level cv only. Match the entire qualified pointee.
+      const auto compatible = [&](ast::QualType type) -> std::optional<ast::QualType> {
+        if (in_.types.is<ast::TEnum>(type)) return (*lookup_enum_integer)(type);
+        const auto pointee = enum_pointee(in_, type);
+        // #4852. Clang accepts a qualified enum paired with itself
+        // (handled by exact equality), but no qualified integer bridge.
+        if (!pointee || (mode_ == ast::Compatibility::clang && ast::cv_of(*pointee) != ast::Cv::none))
+          return std::nullopt;
+        const auto integer = (*lookup_enum_integer)(ast::without_cv(*pointee));
+        if (!integer) return std::nullopt;
+        return ast::pointer_to(in_, ast::with_cv(*integer, ast::cv_of(*pointee)));
+      };
       // N3096 §§6.2.5/25, 6.2.7/3. Apply the same recursive
       // composition to the result (slot zero) and adjusted parameters.
       const auto combine = [&](std::size_t index, ast::QualType initial, ast::QualType& current,
@@ -181,11 +198,11 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
         // orders. A later enum then compares against that integer.
         // Never bridge a mismatch by promotion or storage width.
         const bool prefer_integer = mode_ == ast::Compatibility::clang;
-        if (enumeration(current) && (*lookup_enum_integer)(current) == next) {
+        if (compatible(current) == next) {
           if (prefer_integer) current = next;
           return true;
         }
-        const auto integer = enumeration(next) ? (*lookup_enum_integer)(next) : std::nullopt;
+        const auto integer = compatible(next);
         if (integer == current) {
           if (!prefer_integer) current = next;
           return true;

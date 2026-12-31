@@ -2,6 +2,7 @@ import std;
 import ycxx.ast;
 import ycxx.engine;
 import ycxx.ir;
+import ycxx.ir.l2;
 import ycxx.ir.lower;
 import ycxx.lex;
 import ycxx.obj;
@@ -552,6 +553,243 @@ void gnu_noreturn_prototype_trace(const ast::Target& target) {
           detail(cold) == restored && warm.get<pl::Tu>({c}).object == object && cold.get<pl::Tu>({c}).object == object,
           "cold and resident traces place the restored GNU attribute at the moved source locations");
   }
+}
+
+// #3883. N3096 §§6.2.7, 6.7.3/11, 6.7.6.1/2, 6.7.6.3/14 and 6.7.8/3.
+// Adapt the navigation and use controls from 1de8e85d0 and ec54a47db.
+void enum_pointer_prototype_source_facts(const ast::Target& target, ast::Compatibility mode) {
+  constexpr pl::TuId tu{0};
+  constexpr auto file = "/c23-enum-pointer/consumer.c";
+  constexpr auto header = "/c23-enum-pointer/api.h";
+  // #4852. Use an unqualified mixed pair to inspect Clang's integer composite.
+  // Equally qualified mixed pairs are checked separately in both orders below.
+  const bool integer = mode == ast::Compatibility::clang;
+  const std::string cv = integer ? "" : "const volatile ";
+  const std::string types = "typedef enum { TaskIdle = 0, TaskFailed = 7 } TaskStatus;\n"
+                            "typedef enum { OtherIdle = 0, OtherFailed = 7 } OtherStatus;\n"
+                            "typedef TaskStatus TaskAlias;\n"
+                            "typedef " + cv + "TaskAlias ReadStatus;\n";
+  const std::string root = "#include \"api.h\"\n";
+  const std::string ordinary = "extern int consume(" + cv + "unsigned int *);\n";
+  const std::string alias = "extern int consume(ReadStatus *const item);\n";
+  const std::string spelled = "extern int consume(" + cv + "TaskStatus *);\n";
+  const auto forward = root + ordinary + alias + spelled;
+  const auto reverse = root + spelled + alias + ordinary;
+  // Only CV on the pointer object is adjusted away. N3096 §§6.7.6.1p2, 6.7.6.3p14
+  // and N3220 §§6.7.7.2p2, 6.7.7.4p14.
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto open = [&](pl::Session& session, const std::string& text, const std::string& includes) {
+    session.db().set<pp::FileContent>(pp::path_id(header), includes);
+    session.set_source(tu, file, text, "enum-pointer.o", {}, config);
+  };
+  const auto function = [&](pl::Session& session) -> std::optional<pl::Entity> {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto entity = std::ranges::find(unit.entities, std::string_view("consume"), &pl::Entity::name);
+    return entity == unit.entities.end() ? std::nullopt : std::optional{*entity};
+  };
+  struct Snapshot {
+    ast::Fp128 signature, pointee;
+    std::string trace;
+    bool operator==(const Snapshot&) const = default;
+  };
+  const auto observe = [&](pl::Session& session, const std::string& text, const std::string& includes,
+                           unsigned alias_line) -> std::optional<Snapshot> {
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& in = session.interners();
+    const auto entity = function(session);
+    if (front.has_errors() || !entity || !in.types.is<ast::TFunction>(entity->type) || front.shapes.enums.size() != 2)
+      return std::nullopt;
+    const auto type = in.types.get<ast::TFunction>(entity->type);
+    const auto parameters = in.seqs.elements(type.params);
+    if (type.linkage != ast::LangLinkage::c || parameters.size() != 1 || !ast::is_pointer(in, parameters.front()) ||
+        ast::cv_of(parameters.front()) != ast::Cv::none)
+      return std::nullopt;
+    const auto pointee = in.canonical(ast::pointee_of(in, parameters.front()));
+    if (ast::builtin_of(in, front.shapes.enums.front().underlying) != ast::Builtin::unsigned_int)
+      return std::nullopt;
+    if (integer) {
+      if (pointee != front.shapes.enums.front().underlying) return std::nullopt;
+    } else if (!in.types.is<ast::TEnum>(pointee) || ast::cv_of(pointee) != ast::Cv::const_volatile ||
+               in.types.get<ast::TEnum>(pointee).entity != front.shapes.enums.front().entity) {
+      return std::nullopt;
+    }
+    const auto reference = definition(session, tu, file, text.find("ReadStatus"));
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    const auto trace = front.source_declaration_trace;
+    if (!reference || reference->path != header || reference->offset != includes.find("ReadStatus") ||
+        !trace.contains(std::format("C prototype enum typedef ReadStatus at {}:3:20 declared at {}:{}:{}",
+            file, header, alias_line, 19 + cv.size())) || !trace.contains("compatible with unsigned int") || !object ||
+        !object->symbols.empty() || std::ranges::any_of(object->sections, [](const auto& section) { return !section.relocs.empty(); }))
+      return std::nullopt;
+    return Snapshot{in.types.fp(entity->type), in.types.fp(pointee), trace};
+  };
+
+  pl::Session resident;
+  open(resident, root + ordinary, types);
+  const auto scalar = function(resident);
+  open(resident, forward, types);
+  const auto mixed = function(resident);
+  const auto initial = observe(resident, forward, types, 4);
+  const auto object = resident.get<pl::Tu>({tu}).object;
+  check(scalar && mixed && initial && scalar->id == mixed->id && (scalar->type == mixed->type) == integer,
+        "the selected pointer composite preserves linkage identity and the written alias reference");
+
+  const auto moved = '\n' + types;
+  open(resident, reverse, moved);
+  pl::Session cold;
+  open(cold, reverse, moved);
+  const auto reversed = observe(resident, reverse, moved, 5);
+  check(initial && reversed && reversed->signature == initial->signature && reversed->pointee == initial->pointee &&
+        reversed == observe(cold, reverse, moved, 5) && object && resident.get<pl::Tu>({tu}).object == object &&
+        cold.get<pl::Tu>({tu}).object == object,
+        "reversing compatible prototypes and moving the typedef keeps the selected pointee and agrees with cold navigation and emission");
+
+  const auto rejects = [&](const std::string& text, const std::string& includes, unsigned line, unsigned prior_line) {
+    open(resident, text, includes);
+    const auto& front = resident.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().text == "incompatible declarations of C function" &&
+          front.messages.front().where == std::format("{}:{}:12", file, line) &&
+          front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+          front.messages.front().notes.front().source->file == file &&
+          front.messages.front().notes.front().source->first.line == prior_line &&
+          front.messages.front().notes.front().source->first.column == 12 && !resident.get<pl::Tu>({tu}).object,
+          "diagnose the later declaration and cite the actual incompatible prior witness");
+  };
+  auto redirected = types;
+  redirected.replace(redirected.find("TaskStatus TaskAlias"), std::string_view{"TaskStatus"}.size(), "OtherStatus");
+  rejects(reverse, redirected, 3, 2);
+  if (integer) {
+    open(resident, forward, redirected);
+    const auto changed = function(resident);
+    check(changed && scalar && changed->type == scalar->type && resident.get<pl::Tu>({tu}).object == object,
+          "an earlier compatible integer pointer bridges the two distinct enum pointees in Clang mode");
+  } else {
+    rejects(forward, redirected, 4, 3);
+  }
+  auto signed_enum = types;
+  signed_enum.replace(signed_enum.find("= 0"), 3, "= -1");
+  rejects(forward, signed_enum, 3, 2);
+  rejects(root + alias + "extern int consume(volatile TaskStatus *);\n", types, 3, 2);
+  for (const std::string qualifier : {"const ", "volatile ", "const volatile "}) {
+    const auto nominal = "extern int consume(" + qualifier + "TaskStatus *);\n";
+    const auto builtin = "extern int consume(" + qualifier + "unsigned int *);\n";
+    const auto synonym = "extern int consume(" + qualifier + "TaskAlias *const item);\n";
+    open(resident, root + nominal + synonym, types);
+    check(object && resident.get<pl::Tu>({tu}).object == object,
+          "matching qualified aliases remain compatible in every mode");
+    for (const auto& pair : {nominal + builtin, builtin + nominal}) {
+      if (integer) {
+        rejects(root + pair, types, 3, 2);
+      } else {
+        open(resident, root + pair, types);
+        check(object && resident.get<pl::Tu>({tu}).object == object,
+              "matched qualification permits an integer and enum pointer pair outside Clang mode");
+      }
+    }
+  }
+  // A pair of distinct enums fails before any later integer can affect it.
+  const std::string one = "extern int consume(TaskStatus *);\n";
+  const std::string two = "extern int consume(OtherStatus *);\n";
+  const std::string number = "extern int consume(unsigned int *);\n";
+  for (const auto& first : {one, two}) {
+    const auto& second = first == one ? two : one;
+    rejects(root + first + second + number, types, 3, 2);
+    for (const bool integer_first : {false, true}) {
+      const auto bridge = root + (integer_first ? number + first : first + number) + second;
+      if (integer) {
+        open(resident, bridge, types);
+        const auto accepted = function(resident);
+        check(scalar && accepted && accepted->type == scalar->type && resident.get<pl::Tu>({tu}).object == object,
+              "Clang compares the final declaration with the visible integer pointer");
+        config.compatibility = ast::Compatibility::spec;
+      }
+      rejects(bridge, types, 4, integer_first ? 3 : 2);
+      if (integer) {
+        config.compatibility = mode;
+        open(resident, bridge, types);
+        check(object && resident.get<pl::Tu>({tu}).object == object,
+              "restoring the Clang profile recovers declaration-only emission");
+      }
+    }
+  }
+  open(resident, forward, types);
+  pl::Session repair_cold;
+  open(repair_cold, forward, types);
+  check(initial && observe(resident, forward, types, 4) == initial && observe(repair_cold, forward, types, 4) == initial &&
+        object && resident.get<pl::Tu>({tu}).object == object && repair_cold.get<pl::Tu>({tu}).object == object,
+        "repair restores the composite, typedef locations and declaration-only native output");
+}
+
+void enum_pointer_prototype_fences(ast::Compatibility mode) {
+  constexpr pl::TuId tu{0};
+  constexpr auto file = "/c23-enum-pointer/fences.c";
+  const std::string type = "typedef enum { TaskIdle = 0, TaskFailed = 7 } TaskStatus;\n";
+  const std::string enumeration = "extern int consume(TaskStatus *);\n";
+  const std::string scalar = "extern int consume(unsigned int *);\n";
+  const std::string call = "int invoke(void) { return consume(0); }\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &ast::x86_64_linux;
+  config.compatibility = mode;
+  pl::Session session;
+  const auto set = [&](const std::string& text) { session.set_source(tu, file, text, "enum-fences.o", {}, config); };
+  const auto rejects = [&](const std::string& text, std::string_view reason, unsigned line, std::size_t column,
+                           unsigned prior_line = 0, std::size_t prior_column = 0) {
+    set(text);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().text == reason &&
+          front.messages.front().where == std::format("{}:{}:{}", file, line, column) &&
+          (!prior_line || (front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+            front.messages.front().notes.front().source->file == file &&
+            front.messages.front().notes.front().source->first.line == prior_line &&
+            front.messages.front().notes.front().source->first.column == prior_column)) && !session.get<pl::Tu>({tu}).object,
+          "declaration-only enum pointer support fences function uses and definitions at the written source");
+  };
+  for (const auto* outside : {"int consume(TaskStatus **);", "TaskStatus *consume(void);",
+                              "int install(int (*callback)(TaskStatus *));"}) {
+    set(type + outside);
+    check(session.get<pl::TuFront>(tu).has_errors() && !session.get<pl::Tu>({tu}).object,
+          "a direct enum pointer parameter does not admit deeper pointers, pointer results or callback parameters");
+  }
+  set(type + scalar + call);
+  check(session.get<pl::Tu>({tu}).object.has_value(), "the same null call to the ordinary unsigned pointer emits an object");
+  rejects(type + scalar + call + enumeration,
+          "C prototypes with an enum parameter or result are currently unsupported after a use of the function",
+          4, 12, 3, call.find("consume") + 1);
+  set(type + enumeration);
+  const auto declarations = session.get<pl::Tu>({tu}).object;
+  check(declarations && declarations->symbols.empty(), "the enum-pointer prototype emits an empty object before use");
+  rejects(type + enumeration + call, "calls to C functions with a pointer to an enum parameter are unsupported",
+          3, call.find("consume") + 1);
+  auto nullptr_call = call;
+  nullptr_call.replace(nullptr_call.find('0'), 1, "nullptr");
+  rejects(type + scalar + enumeration + nullptr_call, "calls to C functions with a pointer to an enum parameter are unsupported",
+          4, call.find("consume") + 1);
+  const std::string body = "int consume(TaskStatus *status) { return 7; }\n";
+  rejects(type + body, "C functions with a pointer to an enum parameter are currently supported only in prototypes",
+          2, body.find("TaskStatus") + 1, 1, type.find("TaskStatus") + 1);
+  rejects(type + enumeration + "int consume(unsigned int *status) { return 7; }\n",
+          "C definitions with mixed integer and enum prototypes are unsupported", 3, 5, 2, 12);
+  // #4852. Even when the visible type is an integer pointer, a written
+  // enum pointer in either position keeps the group declaration-only.
+  for (const auto& pair : {scalar + enumeration, enumeration + scalar}) {
+    rejects(type + pair + call, "calls to C functions with a pointer to an enum parameter are unsupported",
+            4, call.find("consume") + 1);
+    rejects(type + pair + "int consume(unsigned int *status) { return 7; }\n",
+            "C definitions with mixed integer and enum prototypes are unsupported", 4, 5, 2, 12);
+    set(type + pair);
+    check(declarations && session.get<pl::Tu>({tu}).object == declarations,
+          "removing the definition recovers the mixed prototype object");
+  }
+  set(type + scalar + call);
+  check(session.get<pl::Tu>({tu}).object.has_value(), "removing the enum declaration permits the ordinary call again");
+  set(type + enumeration);
+  check(declarations && session.get<pl::Tu>({tu}).object == declarations,
+        "removing a forbidden use restores declaration-only emission");
 }
 
 // #3852. N3096 §§6.2.7, 6.7/4, 6.7.2.2/12 and 6.7.6.3/14.
@@ -1562,6 +1800,361 @@ void prototype_trace_limits() {
   }
 }
 
+// #4538. N3096 §§6.2.7, 6.5.1.1, 6.5.4 and 6.7.2.2.
+// A signedness-only edit changes the selected arm without moving the tag.
+void enum_cast_selection(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/casts/use.c";
+  constexpr auto header = "/casts/mode.h";
+  const std::string source =
+      "#include \"mode.h\"\n"
+      "int choose(void) { return _Generic((const enum Mode)0, int: 17, unsigned int: 23); }\n";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  warm.set_source(c, file, source, "use.o", {}, config);
+  const auto edit = [&](const std::string& text, bool valid) {
+    pl::Session cold;
+    cold.set_source(c, file, source, "use.o", {}, config);
+    for (auto* s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = s->get<pl::TuFront>(c);
+      if (valid) {
+        const auto where = definition(*s, c, file, source.find("Mode"));
+        check(!front.has_errors() && s->get<pl::Tu>({c}).object && where &&
+              where->offset == text.find("Mode"), "the controlling cast retains the visible tag reference");
+      } else {
+        check(front.has_errors() && !s->get<pl::Tu>({c}).object && !front.messages.empty() &&
+              front.messages.front().offset == source.find("Mode"), "a removed enum invalidates the cast");
+      }
+    }
+    const auto obj = warm.get<pl::Tu>({c}).object;
+    check(obj == cold.get<pl::Tu>({c}).object, "cold and resident generic selections agree");
+    return obj;
+  };
+  const std::string initial = "enum Mode { low =  1, high = 7 };\n";
+  const auto before = edit(initial, true);
+  const auto after = edit("enum Mode { low = -1, high = 7 };\n", true);
+  check(before && after && before != after, "changing the compatible integer changes emitted code");
+  edit("enum Other { low = 1, high = 7 };\n", false);
+  check(before == edit(initial, true), "restoring the tag recovers the original selection");
+}
+
+// #4855. N3096 §§6.2.1, 6.6, 6.7.2.2, 6.7.6.2–3. Adjustment drops
+// the bound from the type, but each name still has a declaration site.
+void enum_parameter_bound_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/enum-formal/input.c";
+  constexpr auto header = "/enum-formal/counts.h";
+  const std::string prefix = "#include \"counts.h\"\nstruct Node { int value; };\n";
+  const auto pointers = prefix + "int inspect(const int *, const struct Node *);\n";
+  const auto arrays = prefix + "int inspect(const int values[Width], const struct Node nodes[(Extra + Width)]);\n";
+  const std::string initial = "enum { Width = 2 };\nenum Size : int { Extra = 3 };\n";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto install = [&](pl::Session& s, const std::string& source, const std::string& contents) {
+    s.set_source(c, file, source, "bound.o", {}, config);
+    s.db().set<pp::FileContent>(pp::path_id(header), contents);
+  };
+  pl::Session resident;
+  install(resident, pointers, initial);
+  // QualType IDs belong to a session. Compare canonical fingerprints
+  // across interners, including the independently parsed cold prototype.
+  const auto fingerprint = [&](pl::Session& session) {
+    return signature(session, c).transform([&](auto type) { return session.interners().types.fp(type); });
+  };
+  const auto expected = fingerprint(resident);
+  const auto object = resident.get<pl::Tu>({c}).object;
+  const auto check_edit = [&](const std::string& contents) {
+    pl::Session cold;
+    for (auto* session : {&resident, &cold}) {
+      install(*session, arrays, contents);
+      check(expected && fingerprint(*session) == expected && object && object->symbols.empty() &&
+            session->get<pl::Tu>({c}).object == object,
+            "enumerator bounds on scalar and structure parameters adjust to their pointer prototypes");
+      for (const auto& [use, name] : {std::pair{arrays.find("Width"), "Width"}, std::pair{arrays.find("Extra"), "Extra"},
+                                      std::pair{arrays.rfind("Width"), "Width"}}) {
+        const auto site = definition(*session, c, file, use);
+        check(site && site->path == header && site->offset == contents.find(name),
+              "each enumerator in the bound navigates to its visible declaration");
+      }
+    }
+    check(resident.get<pl::TuFront>(c).source_declaration_trace == cold.get<pl::TuFront>(c).source_declaration_trace,
+          "cold and resident prototype traces agree after editing the header");
+  };
+  check_edit(initial);
+  check_edit("\nenum { Width = 4 };\nenum Size : int { Extra = 2 };\n");
+  const auto reject = [&](const std::string& source, const std::string& contents, std::size_t at,
+                          std::string_view reason) {
+    install(resident, source, contents);
+    const auto& front = resident.get<pl::TuFront>(c);
+    check(front.has_errors() && front.messages.size() == 1 && front.messages.front().text == reason &&
+          front.messages.front().offset == at && !resident.get<pl::Tu>({c}).object,
+          "the failing bound has its own diagnostic and withdraws the old object");
+  };
+  constexpr auto nonpositive = "C array parameter bound must be positive";
+  reject(arrays, "enum { Width = 0 };\nenum Size : int { Extra = 3 };\n", arrays.find("Width"), nonpositive);
+  reject(arrays, "enum { Width = 2 };\nenum Size : int { Extra = -3 };\n", arrays.find("(Extra"), nonpositive);
+  constexpr auto unknown = "C array bound must name an earlier parameter in this prototype";
+  reject(arrays, "enum Size : int { Extra = 3 };\n", arrays.find("Width"), unknown);
+  check_edit(initial);
+
+  const auto shadow = prefix + "int inspect(int Width, int values[Width]);\n";
+  install(resident, shadow, initial);
+  const auto bound = definition(resident, c, file, shadow.rfind("Width"));
+  check(bound && bound->path == file && bound->offset == shadow.find("Width") &&
+        resident.get<pl::Tu>({c}).object == object, "an earlier parameter hides the header enumerator");
+  const auto hidden = prefix + "int inspect(int Width, struct Node nodes[Width]);\n";
+  reject(hidden, initial, hidden.rfind("Width"), "unsupported C prototype array bound or qualifier");
+  const auto grouped = prefix + "int inspect(int Width, struct Node nodes[(Width)]);\n";
+  reject(grouped, initial, grouped.find("(Width)"), "unsupported C prototype array bound or qualifier");
+  const auto later = prefix + "int inspect(int values[Count], int Count);\n";
+  reject(later, initial, later.find("Count"), unknown);
+  check_edit(initial);
+}
+
+// #4853. N3096 §§6.2.7, 6.7.3, 6.7.6.2 and 6.7.6.3.
+// Compare an adjusted declaration with the pointer spelling in the same session.
+void record_array_prototype_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/record-array/use.c";
+  constexpr auto header = "/record-array/sample.h";
+  const std::string complete = "struct Sample { int key; };\ntypedef struct Sample Reading;\n";
+  const std::string root = "#include \"sample.h\"\n";
+  const std::string pointer = root + "int inspect(const struct Sample *);\n";
+  const auto array = [&](std::string_view bound) {
+    return root + "int inspect(const struct Sample values[" + std::string(bound) + "]);\n"
+                  "int inspect(const Reading []);\n";
+  };
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto install = [&](pl::Session& s, const std::string& text, const std::string& declarations) {
+    s.set_source(c, file, text, "array.o", {}, config);
+    s.db().set<pp::FileContent>(pp::path_id(header), declarations);
+  };
+  pl::Session warm;
+  install(warm, pointer, complete);
+  const auto expected = signature(warm, c);
+  const auto adjusted = [&](pl::Session& s) -> std::optional<ast::Fp128> {
+    const auto type = signature(s, c);
+    auto& in = s.interners();
+    if (!type || !in.types.is<ast::TFunction>(*type)) return std::nullopt;
+    const auto function = in.types.get<ast::TFunction>(*type);
+    const auto params = in.seqs.elements(function.params);
+    if (params.size() != 1 || !ast::is_pointer(in, params.front()) ||
+        ast::cv_of(params.front()) != ast::Cv::none) return std::nullopt;
+    const auto element = in.canonical(ast::pointee_of(in, params.front()));
+    if (!in.types.is<ast::TClass>(element) || ast::cv_of(element) != ast::Cv::const_) return std::nullopt;
+    return in.types.fp(*type);
+  };
+  const auto valid = [&](std::string_view bound, const std::string& declarations) {
+    const auto text = array(bound);
+    pl::Session cold;
+    for (auto* s : {&warm, &cold}) {
+      install(*s, text, declarations);
+      const auto& front = s->get<pl::TuFront>(c);
+      const auto& native = s->get<pl::Tu>({c});
+      const auto tag = definition(*s, c, file, text.find("Sample"));
+      const auto alias = definition(*s, c, file, text.find("Reading"));
+      const auto& trace = front.source_declaration_trace;
+      check(!front.has_errors() && native.object && native.object->symbols.empty() &&
+            std::ranges::none_of(native.object->sections, [](const auto& section) { return !section.relocs.empty(); }) &&
+            tag && tag->path == header && tag->offset == declarations.find("Sample") &&
+            alias && alias->path == header && alias->offset == declarations.find("Reading") &&
+            trace.contains(std::format("C prototype inspect [{}] at {}:2:", bound, file)) &&
+            trace.contains(std::format("C prototype inspect [] at {}:3:", file)),
+            "both array spellings retain their own sites and emit no symbols or references");
+    }
+    check(expected && signature(warm, c) == expected && adjusted(warm) && adjusted(warm) == adjusted(cold) &&
+          warm.get<pl::TuFront>(c).source_declaration_trace == cold.get<pl::TuFront>(c).source_declaration_trace &&
+          warm.get<pl::Tu>({c}).object == cold.get<pl::Tu>({c}).object,
+          "changing the written bound preserves the pointer signature and agrees with a cold build");
+  };
+  const auto invalid = [&](const std::string& text, const std::string& declarations, std::size_t site) {
+    pl::Session cold;
+    for (auto* s : {&warm, &cold}) {
+      install(*s, text, declarations);
+      const auto& front = s->get<pl::TuFront>(c);
+      check(front.has_errors() && !front.messages.empty() && !s->get<pl::Tu>({c}).object &&
+            (site == std::string::npos ? front.messages.front().source && front.messages.front().source->first.line == 2
+                                      : front.messages.front().offset == site),
+            "an invalid array declaration withdraws the previous object at the offending source site");
+    }
+  };
+  valid("2", complete);
+  valid("19", "\n" + complete);
+  valid("", complete);
+  const auto zero = array("0");
+  invalid(zero, complete, zero.find('0'));
+  invalid(array("2"), "struct Sample;\ntypedef struct Sample Reading;\n", std::string::npos);
+  const auto conflict = pointer + "int inspect(Reading values[2]);\n";
+  invalid(conflict, complete, conflict.rfind("inspect"));
+
+  // N3096 6.7.2.1/3. Even an omitted bound must check the element
+  // before adjustment. An ordinary pointer to this type remains legal.
+  const std::string flexible = "struct Sample { int key; char data[]; };\ntypedef struct Sample Reading;\n";
+  install(warm, pointer, flexible);
+  check(warm.get<pl::Tu>({c}).object.has_value(), "a pointer to a structure with a flexible member is permitted");
+  const auto omitted = root + "int inspect(const Reading values[]);\n";
+  invalid(omitted, flexible, omitted.find('['));
+
+  // These declarations are valid C. #4853 covers fixed or omitted
+  // bounds on prototypes only, so check the current implementation
+  // limits separately from the language constraint cases.
+  const auto unsupported = [&](const std::string& text, std::size_t at, std::string_view reason) {
+    pl::Session cold;
+    for (auto* session : {&warm, &cold}) {
+      install(*session, text, complete);
+      const auto& front = session->get<pl::TuFront>(c);
+      check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == at &&
+            front.messages.front().text == reason && !session->get<pl::Tu>({c}).object,
+            "the unsupported record array form fails at its own declarator in both sessions");
+    }
+  };
+  for (const auto* formal : {"const struct Sample values[2]", "const Reading values[]"}) {
+    const auto body = root + "int inspect(" + formal + ") { return 7; }\n";
+    unsupported(body, body.find('['), "unsupported array parameter in C function definition");
+  }
+  for (const auto* formal : {"int count, struct Sample values[count]", "Reading values[*]"}) {
+    const auto variable = root + "int inspect(" + formal + ");\n";
+    unsupported(variable, variable.find('[') + 1, "unsupported C prototype array bound or qualifier");
+  }
+  valid("2", complete);
+}
+
+// #4851. N3096 §§6.5.1.1, 6.5.2.3 and 6.5.3.2. The address is unevaluated.
+// A change to the pointee qualification selects a different integer.
+void enum_member_address_selection(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/enum-member/use.c";
+  constexpr auto header = "/enum-member/entry.h";
+  const std::string source =
+      "#include \"entry.h\"\n"
+      "int choose(void) { return _Generic(&((struct Entry *)0)->state, "
+      "const enum Mode *: 17, volatile enum Mode *: 23); }\n";
+  const std::string prefix = "enum Mode { idle, busy };\nstruct Entry { int key; ";
+  const auto initial = prefix + "const enum Mode state; };\n";
+  const auto changed = prefix + "volatile enum Mode state; };\n";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  warm.set_source(c, file, source, "use.o", {}, config);
+  const auto edit = [&](const std::string& text, bool valid) {
+    pl::Session cold;
+    cold.set_source(c, file, source, "use.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(c);
+      if (!valid) {
+        check(front.has_errors() && !front.messages.empty() &&
+              front.messages.front().offset == source.find("state") && !session->get<pl::Tu>({c}).object,
+              "deleting the member diagnoses the controller and withdraws the object");
+        continue;
+      }
+      const auto field_type = text.rfind("Mode");
+      const auto site = definition(*session, c, header, field_type);
+      const auto& trace = front.source_declaration_trace;
+      check(!front.has_errors() && session->get<pl::Tu>({c}).object && site &&
+            site->path == header && site->offset == text.find("Mode") &&
+            trace.contains(std::format("C enum tag Mode at {}:2:{} declared at {}:1:6",
+                                       header, field_type - text.find('\n'), header)),
+            "the edited member type navigates to the enum declaration at the current source location");
+      for (const auto use : {source.find("Mode"), source.rfind("Mode")}) {
+        const auto tag = definition(*session, c, file, use);
+        check(tag && tag->path == header && tag->offset == text.find("Mode"),
+              "both pointer associations retain the header tag even when unselected");
+      }
+    }
+    const auto obj = warm.get<pl::Tu>({c}).object;
+    check(obj == cold.get<pl::Tu>({c}).object &&
+          warm.get<pl::TuFront>(c).source_declaration_trace == cold.get<pl::TuFront>(c).source_declaration_trace,
+          "resident member selection, trace and native object agree with a fresh session");
+    return obj;
+  };
+  const auto before = edit(initial, true);
+  const auto after = edit(changed, true);
+  check(before && after && before != after, "changing const to volatile selects the other association");
+  edit(prefix + "};\n", false);
+  check(before == edit(initial, true), "restoring the member restores the original selected expression");
+}
+
+// #4849, N3096 §§5.1.2.3, 6.3.2.1, 6.5.2.4 and 6.7.3.
+// Observe the accesses before optimization and after shared native lowering.
+// The single slot has no parameters or temporary locals to confuse the count.
+void volatile_local_accesses(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  const auto put = [&](pl::Session& s, pl::TuId tu, std::string_view qualifier) {
+    pp::Config config;
+    const bool is_c = tu == c;
+    config.target = &target;
+    config.compatibility = mode;
+    config.standard = is_c ? lex::SourceStandard::c23 : lex::SourceStandard::cxx26;
+    s.set_source(tu, is_c ? "/access/probe.c" : "/access/control.cpp",
+        std::format("{}long long probe(void) {{ {}long long n = 4294967298LL; n = n + 7; return n++; }}\n",
+                    is_c ? "" : "extern \"C\" ", qualifier),
+        is_c ? "probe.o" : "control.o", {}, config);
+  };
+  const auto inspect = [](pl::Session& s, pl::TuId tu, bool expected) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const pl::FnKey key{tu, unit.functions.front().entity};
+    const auto accesses = [expected](const auto& graph) {
+      using Op = decltype(graph.nodes.front().op);
+      std::string sequence;
+      std::optional<ir::ValueId> old;
+      bool returned = false;
+      for (ast::u32 i = 0; i < graph.nodes.size(); ++i) {
+        const auto id = ir::NodeId(i);
+        const auto& node = graph.node(id);
+        const auto args = graph.operands_of(id);
+        if (node.op == Op::load || node.op == Op::store) {
+          if (((node.flags & ir::bit(ir::Flag::volatile_)) != 0) != expected) return false;
+          const bool load = node.op == Op::load;
+          sequence += load ? 'L' : 'S';
+          if constexpr (std::same_as<Op, l2::Op>) {
+            const auto value = load ? graph.result(id) : args.back();
+            if (graph.type(value) != l2::Type::i64) return false;
+            if (load) old = value;
+          }
+        }
+        if constexpr (std::same_as<Op, l2::Op>) {
+          if (node.op == Op::ret)
+            returned = args.size() == 2 && old && args.back() == *old;
+        }
+      }
+      // Initializer, read and assignment, then read and postfix write.
+      return sequence == "SLSLS" && (!std::same_as<Op, l2::Op> || returned);
+    };
+    const auto& generated = s.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body) || !accesses(*generated.body)) return false;
+    const auto& lowered = s.get<pl::Lower>(key);
+    return lowered.body && l2::verify(lowered.body->f) && accesses(lowered.body->f) &&
+           s.get<pl::Tu>({tu}).object.has_value();
+  };
+  pl::Session warm, cold;
+  put(warm, c, "");
+  put(warm, cpp, "");
+  check(inspect(warm, c, false) && inspect(warm, cpp, false),
+        "plain C and C++ locals use the same unflagged access sequence");
+  put(warm, c, "volatile ");
+  put(cold, c, "volatile ");
+  check(inspect(warm, c, true) && inspect(cold, c, true) &&
+        warm.get<pl::Tu>({c}).object == cold.get<pl::Tu>({c}).object,
+        "volatile qualification changes all five accesses and preserves the old 64-bit postfix value");
+  put(warm, c, "const volatile ");
+  check(warm.get<pl::TuFront>(c).has_errors() && !warm.get<pl::Tu>({c}).object,
+        "const volatile assignment cannot reuse a writable object's output");
+  put(warm, c, "volatile ");
+  check(inspect(warm, c, true) && inspect(warm, cpp, false) &&
+        warm.get<pl::Tu>({c}).object == cold.get<pl::Tu>({c}).object,
+        "repair recovers the cold volatile object and leaves the C++ control unflagged");
+}
+
 }  // namespace
 
 int main() {
@@ -1572,6 +2165,11 @@ int main() {
     gnu_warn_unused_result_prototype_trace(*target);
     gnu_noreturn_prototype_trace(*target);
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      volatile_local_accesses(*target, mode);
+      enum_cast_selection(*target, mode);
+      enum_parameter_bound_edits(*target, mode);
+      record_array_prototype_edits(*target, mode);
+      enum_member_address_selection(*target, mode);
       enum_typedef_record_members(*target, mode);
       tagless_pointer_result_identity_and_navigation(*target, mode);
     }
@@ -1715,6 +2313,8 @@ int main() {
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       callback_definition_edits(*target, mode);
+      enum_pointer_prototype_source_facts(*target, mode);
+      if (target == &ast::x86_64_linux) enum_pointer_prototype_fences(mode);
       enum_prototype_source_facts(*target, mode, false);
       enum_prototype_source_facts(*target, mode, true);
       record_typedef_references(*target, mode);

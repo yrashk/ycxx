@@ -75,6 +75,52 @@ void body_enum_operands() {
   const auto analyze = [&](const pp::Region& region, ast::Compatibility mode = ast::Compatibility::spec) {
     return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
   };
+  // #4849. N3096 §§5.1.2.3, 6.5.2.2. A volatile read alone
+  // requires unsequenced arguments. Unevaluated reads do not.
+  for (const auto& [arguments, effects] : std::array{
+           std::pair{"x, y", true}, std::pair{"sizeof(x), _Generic(y, int: 1)", false}}) {
+    const auto input = pp::preprocess(session, std::format(
+        "int sink(int,int); int f(void) {{ volatile int x=1,y=2; return sink({}); }}", arguments), path);
+    const auto tu = analyze(input.region);
+    check(tu && tu->functions.size() == 2 && tu->functions.back().definition &&
+          in.ast.is<ast::UnsequencedCall>(returned_expression(in, *tu->functions.back().definition)) == effects,
+          arguments);
+  }
+  // #3840. N3096 §§6.3.1.2, 6.5.4, 6.7.2.2/15. Check the
+  // nominal type, the written prefix and the single volatile read.
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    const bool low_bit = mode == ast::Compatibility::clang;
+    const auto input = pp::preprocess(session, std::format(
+        "enum Gate : bool; static_assert((enum Gate)8 == {}); "
+        "int f(void) {{ volatile int n = 8; return (enum Gate)n; }}", low_bit ? 0 : 1), path);
+    const auto tu = analyze(input.region, mode);
+    const auto inspect = [&] {
+      if (!tu || tu->functions.size() != 1 || !tu->functions.front().definition || tu->enums.size() != 1 ||
+          tu->enum_tag_uses.size() != 2) return false;
+      const auto& tree = in.ast;
+      auto id = returned_expression(in, *tu->functions.front().definition);
+      const auto conversion = [&](ast::ConversionKind kind, ast::QualType type, ast::u32 prefix = 0) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto node = tree.get<ast::ImplicitConversion>(id);
+        id = node.operand.id;
+        return node.conversion == kind && node.info.type == type && node.operand.at == prefix;
+      };
+      using K = ast::ConversionKind;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto boolean = ast::builtin(in, ast::Builtin::bool_);
+      if (!conversion(K::integral, integer) || !conversion(K::integral, boolean) ||
+          !conversion(K::integral, tu->enums.front().type) || !conversion(K::boolean, boolean, 4)) return false;
+      if (low_bit) {
+        if (!tree.is<ast::Binary>(id)) return false;
+        const auto mask = tree.get<ast::Binary>(id);
+        if (mask.op != ast::BinaryOp::bit_and || !tree.is<ast::Literal>(mask.rhs.id)) return false;
+        id = mask.lhs.id;
+      }
+      return conversion(K::lvalue_to_rvalue, integer) && tree.is<ast::LocalRef>(id) &&
+             ast::cv_of(tree.get<ast::LocalRef>(id).info.type) == ast::Cv::volatile_;
+    };
+    check(input.diags.empty() && inspect(), "a fixed enum conversion reads once and retains the explicit tag");
+  }
   constexpr std::string_view enum_call_source =
       "enum { Mode = 11, Next };\n"
       "#define SELECTED Mode\n"
@@ -209,10 +255,11 @@ void body_enum_operands() {
   const auto converted = analyze(wide.region);
   check(wide.diags.empty() && converted && converted->body_enumerators.size() == 1,
         "an unsigned long parameter retains the ordinary enumerator binding");
-  reject("enum Fixed : unsigned char { Mode }; int take(int); int f(void) { return take(Mode); }",
-         "Mode", CallProblem::unsupported_argument);
-  reject("enum Fixed : unsigned char { Mode }; int f(void) { return Mode; }",
-         "Mode", c23::IntExpressionProblem::unsupported_fixed_enumerator_use);
+  const auto fixed = pp::preprocess(session,
+      "enum Fixed : unsigned char { Mode }; int take(int); int f(void) { return Mode + take(Mode); }", path);
+  const auto uses = analyze(fixed.region);
+  check(fixed.diags.empty() && uses && uses->body_enumerators.size() == 2,
+        "both arithmetic and parameter conversion retain fixed enumerator bindings");
   reject("int f(void) { return Later; } enum { Later };",
          "Later;", c23::IntExpressionProblem::unresolved_identifier);
 }
@@ -11781,8 +11828,10 @@ void file_scope_fixed_enums(const ast::Target& target) {
     reject("enum Band : int; enum Band : int { low }; enum Band : int { low };",
            Problem::duplicate_fixed_enum_definition, "Band", "Band : int {");
     reject("enum Band : int; enum Band : unsigned int { low };", Problem::incompatible_fixed_enum_base, "Band", "Band");
-    reject("enum Band : int { low, high = low };", Problem::unsupported_fixed_enumerator_use, "low");
-    reject("enum Band : int { low }; enum { high = low };", Problem::unsupported_fixed_enumerator_use, "low");
+    for (const auto code : {"enum Band : int { low, high = low };", "enum Band : int { low }; enum { high = low };"}) {
+      const auto input = pp::preprocess(session, code, definitions);
+      check(input.diags.empty() && analyze(input.region), code);
+    }
     // #4513. N3096 §§6.2.3, 6.6, 6.7.2.2 and 6.7.2.3. The tag and
     // first enumerator share a spelling but belong to different namespaces.
     constexpr std::string_view ordinary =
@@ -11838,10 +11887,8 @@ void file_scope_fixed_enums(const ast::Target& target) {
     constexpr std::string_view observer = "enum Band : int { low }; static_assert(low == 0);";
     const auto tokens = pp::preprocess(session, observer, definitions);
     const auto observed = analyze(tokens.region);
-    const auto* issue = observed ? nullptr : std::get_if<c23::StaticAssertionError>(&observed.error().failure);
-    check(tokens.diags.empty() && issue && issue->kind == c23::StaticAssertionError::Kind::unsupported &&
-          tokens.region.site(observed.error().at.offset).offset == observer.rfind("low"),
-          "a fixed enumerator cannot silently become an ordinary int in a later assertion");
+    check(tokens.diags.empty() && observed && observed->assertion_enumerators.size() == 1,
+          "a fixed enumerator retains its binding in a later assertion");
   }
 }
 
@@ -12266,8 +12313,9 @@ void file_scope_enum_typedefs(const ast::Target& target) {
       const auto tokens = pp::preprocess(session, text, path);
       check(tokens.diags.empty() && !analyze(tokens.region), text);
     }
-    // #3852. N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3. A direct enum
-    // reaches the bound guard. Derived forms stop at the first written star.
+    // #3852, #3883. N3096 §§6.2.1, 6.5.3.4, 6.5.15 and 6.7.6.3.
+    // A direct enum or a pointer to it reaches the bound guard.
+    // An array of pointers still stops at the first written star.
     for (const auto declaration : {"int f(E *p, int a[sizeof(1 ? *p : 0)]);",
                                    "int f(E *p[], int a[sizeof(1 ? **p : 0)]);",
                                    "int f(E p, int a[sizeof(1 ? p : 0)]);"}) {
@@ -12279,12 +12327,12 @@ void file_scope_enum_typedefs(const ast::Target& target) {
       const auto tokens = pp::preprocess(session, deferred, path);
       const auto parsed = analyze(tokens.region);
       const auto* error = parsed ? nullptr : std::get_if<c23::PrototypeError>(&parsed.error().failure);
-      const bool pointer = deferred.contains('*');
-      const auto expected = pointer ? c23::PrototypeProblem::unsupported_parameter_declarator
-                                    : c23::PrototypeProblem::unsupported_array_bound;
+      const bool derived_array = deferred.contains("p[]");
+      const auto expected = derived_array ? c23::PrototypeProblem::unsupported_parameter_declarator
+                                          : c23::PrototypeProblem::unsupported_array_bound;
       check(tokens.diags.empty() && error && error->problem == expected && parsed.error().at.item == item &&
-            tokens.region.site(parsed.error().at.offset).offset == deferred.find(pointer ? "*" : "sizeof") &&
-            (!pointer || (parsed.error().previous && parsed.error().previous->item == item &&
+            tokens.region.site(parsed.error().at.offset).offset == deferred.find(derived_array ? "*" : "sizeof") &&
+            (!derived_array || (parsed.error().previous && parsed.error().previous->item == item &&
                           tokens.region.site(parsed.error().previous->offset).offset == deferred.find("E;"))), deferred);
     }
     constexpr std::string_view shadow =
@@ -17024,10 +17072,10 @@ int main() {
       "int f(volatile bool b) { return b; }", "volatile", {}, [](auto error) {
     return has_return_problem(error, unsupported_parameter_type);
   });
-  reject.operator()<c23::IntReturnBodyError>(
-      "int f(void) { unsigned volatile char b = 1; return b; }", "unsigned", {}, [](auto error) {
-    return has_return_problem(error, unsupported_local_declarator);
-  });
+  {
+    const auto input = pp::preprocess(session, "int f(void) { unsigned volatile char b = 1; return b; }", "/narrow.c");
+    check(input.diags.empty() && analyze(input.region, ast::seed("/narrow.c")), "an initialized volatile byte can supply a return value");
+  }
   reject.operator()<c23::IntReturnBodyError>(
       "int f(void) { unsigned char b = ; return 1; }", ";", {}, [](auto error) {
     return has_return_problem(error, missing_local_initializer);
@@ -17078,7 +17126,7 @@ int main() {
            BadArray{"int a[];", ";", missing_local_initializer},
            BadArray{"int a[], b;", ",", missing_local_initializer},
            BadArray{"int a[4095], b[2];", "2", unsupported_local_declarator},
-           BadArray{"volatile short a[1] = {1};", "volatile", unsupported_statement},
+           BadArray{"volatile short a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"short volatile a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"int n = 2; long a[n];", "n", unsupported_local_declarator},
            BadArray{"int a[] = {};", "}", unsupported_local_initializer},

@@ -398,7 +398,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
-      if (admitted_scalar_object(in, type) || in.types.is<ast::TEnum>(type)) return *index;
+      if (admitted_integer_value(in, ast::without_cv(type)) || admitted_call_pointer(in, type) ||
+          in.types.is<ast::TEnum>(type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (hides_file_object(operand) || lookup(operand))
@@ -425,6 +426,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!lookup_typedef || file_object(name)) return std::nullopt;
     return (*lookup_typedef)(token);
   };
+  const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto tag = local_types ? local_types->named(token, std::nullopt) : std::nullopt;
+    if (!tag) return std::nullopt;
+    return tag->type;
+  };
   const auto evaluate_static = [&](std::optional<ast::QualType> destination, u32 first, u32 end) {
     // N3096 §§6.2.1/7, 6.2.4, 6.6. Only a completed block static
     // has a storage entity here. Other local bindings still hide outer
@@ -444,6 +450,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.1, 6.6, 6.7.10. The same ordinary bindings hide
     // enumerators in a block constant expression as in a runtime read.
     scope.lookup_member = lookup_member;
+    scope.lookup_tag = lookup_tag;
+    scope.lookup_enum_integer = lookup_enum_integer;
+    if (local_types) scope.enum_tag = local_types->enum_tag;
     scope.hidden.emplace(hidden);
     if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);
     scope.locals = locals;
@@ -455,17 +464,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §§6.2.1, 6.7.10. Scalar initializers and returns
   // resolve names before conversion to the destination type.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
-  const auto lookup_tag = [&](u32 token) -> std::optional<ast::QualType> {
-    const auto tag = local_types ? local_types->named(token, std::nullopt) : std::nullopt;
-    if (!tag) return std::nullopt;
-    return tag->type;
-  };
   const auto call_context = [&](bool body_enumerators = false) {
     return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
-                          !body_enumerators, va_list_parameter, lookup_enum_integer, lookup_tag};
+                          !body_enumerators, va_list_parameter, lookup_enum_integer, lookup_tag,
+                          local_types ? std::optional{local_types->enum_tag} : std::nullopt};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token, error.callee_token};
@@ -527,7 +532,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (identifier_label(at)) return false;
     if (kind(at) == kw_volatile) {
       while (kind(at) == kw_const || kind(at) == kw_volatile) ++at;
-      return kind(at) == kw_struct || record_alias(at);
+      return kind(at) == kw_struct || record_alias(at) || kind(at) == kw_int ||
+             kind(at) == kw_char || kind(at) == kw_short || kind(at) == kw_long ||
+             kind(at) == kw_bool || kind(at) == kw_unsigned || kind(at) == kw_signed;
     }
     return kind(at) == kw_struct || kind(at) == kw_enum || kind(at) == kw_typedef || kind(at) == kw_extern ||
            (statics && kind(at) == kw_static) ||
@@ -1419,7 +1426,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         specs.add(kind(pos), pos);
         ++pos;
       }
-      *resolved = in.qualified(*enumeration, specs.qualifiers());
+      *resolved = in.qualified(enumeration->type, specs.qualifiers());
     }
     LocalStructBinding record_binding{};
     const LocalStructBinding* tagged = nullptr;
@@ -1643,7 +1650,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.3.2.1, 6.7.10. Decay adds a pointer level for
       // either storage duration. Each clause converts to one scalar.
       const auto leaf = array ? sema::Types(in, target).innermost_array_element(type) : type;
-      if (!tagged && !enumeration && !callback && !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
+      // N3096 §§6.3.2.1, 6.7.3. Keep the qualified slot for every
+      // access, including initialization. Only the value loses cv.
+      const bool volatile_integer = !array && !is_static && kind(pos) == equal &&
+          sema::Types::is_volatile(type) && admitted_integer_value(in, ast::without_cv(type));
+      if (!tagged && !enumeration && !callback && !volatile_integer &&
+          !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). An automatic
       // scalar already has storage for &name. Reads remain unsupported here.
@@ -1748,9 +1760,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!slot) {
         bool known = file_object(name) || lookup(name) || visible_typedef(begin + expression_at);
         if (!known && lookup_enumerator) {
-          const auto enumerator = (*lookup_enumerator)(name, begin + expression_at);
-          // A fixed enumerator exists but cannot be read as an integer.
-          known = !enumerator || *enumerator != ast::ConstId::none;
+          known = (*lookup_enumerator)(name, begin + expression_at).has_value();
         }
         return failure(known ? unsupported_record_pointer_return_operand : undeclared_record_pointer_return_operand,
                        expression_at);

@@ -2936,7 +2936,7 @@ void integer_member_reads() {
     const auto& front = session.get<pl::TuFront>(tu);
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
           front.messages.front().text ==
-              "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
+              "C scalar member read requires a nonvolatile integer, "
               "complete nonfixed enum, integer pointer, void pointer or function pointer field" &&
           front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
           front.messages.front().notes.front().source->first.line == 1 &&
@@ -2964,7 +2964,7 @@ void integer_member_reads() {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
                   front.messages.front().offset == root.find("key") &&
                   (layout == &missing || front.messages.front().text ==
-                      "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
+                      "C scalar member read requires a nonvolatile integer, "
                       "complete nonfixed enum, integer pointer, void pointer or function pointer field"),
                   "the first missing or volatile member is diagnosed at its use");
           } else {
@@ -7841,6 +7841,79 @@ void initialized_bit_fields() {
     const auto& nodes = generated.body->nodes;
     return std::ranges::count(nodes, ir::Op::bit_field_store, &ir::Node::op) == 2 &&
            std::ranges::count(nodes, ir::Op::bit_field_load, &ir::Node::op) == 2;
+  });
+}
+
+// #4854. N3096 §§6.3.1.1–3, 6.5.2.3 and 6.5.16.
+// The field stores use the declared width. Only the two compounds read the old value.
+void standard_integer_field_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int write_fields(struct Packet *p, long stamp, int n) { "
+      "p->access = stamp; p->delta -= n; p->live += n; return n; }\n";
+  const std::string prefix = "typedef signed long Tick;\nstruct Packet { ";
+  const auto first = prefix + "Tick access; signed char delta; bool live; };\n";
+  const auto moved = prefix + "bool live; signed char delta; Tick access; };\n";
+  field_edits(root, first, moved,
+      {{prefix + "const Tick access; signed char delta; bool live; };\n", "access"},
+       {prefix + "Tick access; volatile signed char delta; bool live; };\n", "delta"},
+       {prefix + "Tick access; signed char delta; const bool live; };\n", "live"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    const auto& ir_fn = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (stmts.size() != 4 || !ir_fn.body || !ir::verify(*ir_fn.body)) return false;
+    const auto& graph = *ir_fn.body;
+    constexpr std::array names{"access", "delta", "live"};
+    constexpr std::array types{ast::Builtin::long_, ast::Builtin::signed_char, ast::Builtin::bool_};
+    constexpr std::array ops{ast::AssignOp::assign, ast::AssignOp::sub, ast::AssignOp::add};
+    unsigned i = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      if (graph.node(node).op != ir::Op::ptr_member) continue;
+      if (i >= names.size() || !tree.is<ast::ExprStmt>(stmts[i].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(stmts[i].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      const auto type = ast::builtin(in, types[i]);
+      const auto computation = i == 0 ? type : ast::builtin(in, ast::Builtin::int_);
+      if (store.op != ops[i] || store.info.category != ast::ValueCategory::prvalue ||
+          in.canonical(store.info.type) != type || in.canonical(store.computation) != computation ||
+          !tree.is<ast::Member>(store.lhs.id)) return false;
+      const auto member = tree.get<ast::Member>(store.lhs.id);
+      const auto ordinal = layout == first ? i : 2u - i;
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), ast::u32(root.find(names[i]))});
+      const auto path = graph.imms_of(node);
+      if (!site || site->path != field_header || site->offset != layout.find(names[i]) ||
+          !member.arrow || member.field != ordinal || in.canonical(member.info.type) != type ||
+          path.size() != 3 || path.back() != ir::encode({ir::Step::field, ordinal})) return false;
+      const auto address = graph.results_of(node).front();
+      unsigned reads = 0, writes = 0;
+      for (auto use : graph.nodes_of(ir::BlockId{0})) {
+        const auto op = graph.node(use).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto args = graph.operands_of(use);
+        if (args[1] != address) continue;
+        if (op == ir::Op::load) {
+          if (writes) return false;
+          ++reads;
+        } else {
+          if (graph.value(args.back()).type != ir::Ty::of(type)) return false;
+          ++writes;
+        }
+      }
+      if (reads != (i == 0 ? 0u : 1u) || writes != 1) return false;
+      ++i;
+    }
+    return i == names.size();
   });
 }
 
@@ -14999,8 +15072,8 @@ void null_pointer_member_stores() {
             rejected("EntryRef", "box->memo = nullptr;", "memo", immutable, locked, "memo;"),
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
-          "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
+          "C member assignment currently requires a nonvolatile integer, ordinary enum, "
+          "integer pointer, void pointer, record pointer, or C function pointer field";
       constexpr auto callback_rhs = "C callback conversion requires a compatible function, callback pointer or null pointer constant";
       for (const auto* rhs : {"nullptr", "0", "(0)", "(9 - 9)"}) {
         const auto text = std::string(include) + "int wipe(EntryRef box) { box->hook = " + rhs + "; return 29; }\n";
@@ -15264,15 +15337,16 @@ void integer_member_store_sequences() {
       };
       constexpr auto immutable = "C assignment requires a modifiable record member";
       constexpr auto wrong_field =
-          "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
+          "C member assignment currently requires a nonvolatile integer, ordinary enum, "
+          "integer pointer, void pointer, record pointer, or C function pointer field";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
       check(reject("PacketRef", "box->monitor = 3U;", "monitor", wrong_field, "monitor;") &&
-            reject("PacketRef", "box->raw = 3;", "raw", wrong_field, "raw;") &&
             reject("ReadPacketRef", "box->packed = 3U;", "packed", immutable, "packed :"),
-            "volatile, signed-long and readonly bit-field targets retain their exact declaration notes");
+            "volatile and readonly bit-field targets retain their exact declaration notes");
+      install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->raw = 3; return 29; }");
+      check(object(warm).has_value(), "a signed long field accepts an ordinary integer store");
       install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->packed = 3U; return 29; }");
       check(object(warm).has_value(), "a nonvolatile bit-field accepts a simple store");
       check(reject("PacketRef", "box->rank = 3; box->missing = 1;", "missing", "no such C struct member in assignment"),
@@ -15934,8 +16008,8 @@ void callback_member_stores() {
       set(warm, direct, layout);
       check(object(warm).has_value(), "the same callback conversion works outside an if");
       check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
-                   "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-                   "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field"),
+                   "C member assignment currently requires a nonvolatile integer, ordinary enum, "
+                   "integer pointer, void pointer, record pointer, or C function pointer field"),
             "the volatile field is diagnosed at the store independently of a guarded read");
       // #4830. N3096 §§6.3.2.1, 6.5.16.1. Moving the source
       // and destination in opposite directions must rebind both.
@@ -18989,9 +19063,9 @@ void callback_element_addresses() {
   };
   rejected_at(prefix + "int i = 1; return before(&p[0], &p[i++]); }", "[");
   rejected_at(prefix + "int i; return before(&p[0], &p[i]); }", "[");
-  // Volatile locals and parameters are currently rejected at their declarations,
-  // before the subscript is checked.
-  rejected_at(prefix + "volatile int i = 1; return before(&p[0], &p[i]); }", "volatile");
+  // #4849. A volatile local is valid, but this restricted callback
+  // address form still requires a side-effect-free index.
+  rejected_at(prefix + "volatile int i = 1; return before(&p[0], &p[i]); }", "[");
   rejected_at(first + "int f(Before before, struct Row *p, volatile int i) { "
                       "return before(&p[0], &p[i]); }", "volatile");
 }
@@ -19401,7 +19475,7 @@ void callback_member_calls() {
       install(warm, guarded_local("int saved;"));
       check(object(warm).has_value(), "a declaration without initialization does not block an unevaluated call");
       rejects(guarded_local("int saved[2];"), "saved,", unsupported);
-      rejects(guarded_local("volatile int saved = 1;"), "volatile", "unsupported C statement");
+      rejects(guarded_local("volatile int saved = 1;"), "saved,", unsupported);
       rejects(guarded_local("static int saved = 1;"), "saved,", unsupported);
       install(warm, guarded_local("int saved = 1;"));
       check(object(warm).has_value(), "the same guarded call accepts an initialized automatic slot");
@@ -21337,7 +21411,9 @@ void enumerator_conditions() {
   };
   reject("void f(int i) { if (i < Later) ++i; } enum { Later = 3 };", "Later)");
   reject("void f(int i) { { int End = 4; ++End; } while (i < End) ++i; }", "End)");
-  reject("enum Fixed : int { Bound = 4 }; void f(int i) { if (i == Bound) ++i; }", "Bound)");
+  source(s, file, "enum Fixed : int { Bound = 4 }; void f(int i) { if (i == Bound) ++i; }");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "a fixed enumerator converts to its compatible integer in a void condition");
   // Case constants retain their separate restrictions.
   reject(initial + "void f(int i) { switch (i) { case Limit: break; } }", "Limit");
   source(s, file, initial + "int take(unsigned long); int f(void) { return take(Limit); }");
@@ -23004,6 +23080,7 @@ int main(int argc, char** argv) {
     indexed_record_stores();
     integer_member_updates();
     indexed_integer_member_updates();
+    standard_integer_field_stores();
     unsigned_member_compounds();
     addressed_record_stores();
     integer_pointer_field_order();
