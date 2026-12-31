@@ -3,5 +3,5 @@
 #include "api.h"
 int bad(int *p) {
     int (*op)(int a[0]) = inc; //! error
-    return op(p);
+    return 0;
 }
