@@ -9737,6 +9737,109 @@ void indexed_record_initializers(const ast::Target& target, ast::Compatibility m
   }
 }
 
+// #4810. N3096 §§6.6, 6.7.6.2, 6.7.10. The same clause sequence
+// initializes an inferred automatic array and a fixed block static.
+void elided_record_initializers(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/elided/use.c";
+  constexpr auto header = "/elided/row.h";
+  const std::string record = "struct Row { int key; int tag; };\n";
+  const std::string prefix = "#include \"row.h\"\nint read(void) {\n  ";
+  const auto source = [&](bool whole) {
+    const auto list = std::string("{1, 2, 3, 4, ") + (whole ? "[1] = {9}" : "[1].tag = 9") +
+                      ", 10, 11, [3].key = 12, [0].tag = 8};\n";
+    return prefix + "struct Row rows[] = " + list + "  static struct Row saved[4] = " + list +
+           "  return rows[1].key + saved[1].tag;\n}\n";
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto inspect = [&](pl::Session& session, const std::string& text, bool whole) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 1) return false;
+    for (auto name : {"key", "tag"}) {
+      const auto token = std::format(".{} =", name);
+      for (auto at = text.find(token); at != std::string::npos; at = text.find(token, at + 1)) {
+        const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(at + 1)});
+        if (!site || site->path != header || site->offset != record.find(name)) return false;
+      }
+    }
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto& saved = unit.variables.front();
+    if (slots.size() != 2 || !tree.is<ast::LocalVar>(slots.front().decl) ||
+        !tree.is<ast::StaticVar>(slots.back().decl) || saved.dynamic || saved.guarded ||
+        saved.type != slots.front().type || !in.types.is<ast::TArray>(saved.type) ||
+        !in.values.is<ast::VAggregate>(saved.init)) return false;
+    const auto array = in.types.get<ast::TArray>(saved.type);
+    if (array.bound == ast::ConstId::none || ast::int_bits(in, array.bound) != ast::Bits128{4, 0}) return false;
+    const auto init = tree.get<ast::LocalVar>(slots.front().decl).init.id;
+    if (!tree.is<ast::InitList>(init)) return false;
+    const auto rows = tree.children(tree.get<ast::InitList>(init).elems);
+    const auto constants = in.seqs.elements(in.values.get<ast::VAggregate>(saved.init).elems);
+    if (rows.size() != 4 || constants.size() != 4) return false;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    // Relative token positions from the array opening brace. Both
+    // forms of the replacement occupy seven tokens.
+    const std::array sites{1u, 35u, whole ? 14u : 5u, 15u, 17u, 19u, 27u, 0u};
+    const std::array expected{1, 8, whole ? 9 : 3, whole ? 0 : 9, 10, 11, 12, 0};
+    for (unsigned i = 0; i < 4; ++i) {
+      if (!tree.is<ast::InitList>(rows[i].id) || !in.values.is<ast::VAggregate>(constants[i])) return false;
+      const auto row = tree.get<ast::InitList>(rows[i].id);
+      const auto stored = in.values.get<ast::VAggregate>(constants[i]);
+      const auto fields = tree.children(row.elems);
+      const auto values = in.seqs.elements(stored.elems);
+      if (row.info.type != array.elem || stored.type != array.elem || fields.size() != 2 || values.size() != 2)
+        return false;
+      for (unsigned j = 0; j < 2; ++j) {
+        const auto value = expected[2 * i + j];
+        if (values[j] != ast::int_value(in, target, integer, value)) return false;
+        const auto id = fields[j].id;
+        if (fields[j].at + tree.width(id) > tree.width(rows[i].id) ||
+            (value && rows[i].at + fields[j].at != sites[2 * i + j])) return false;
+        if (value == 0) {
+          if (!tree.is<ast::ValueInit>(id) || tree.get<ast::ValueInit>(id).info.type != integer) return false;
+        } else if (!tree.is<ast::Literal>(id) || tree.get<ast::Literal>(id).value != values[j]) return false;
+      }
+    }
+    const auto& ir = session.get<pl::FunctionIr>({tu, fn.entity});
+    return ir.body && ycxx::ir::verify(*ir.body);
+  };
+  pl::Session warm;
+  const auto edit = [&](bool whole) {
+    pl::Session cold;
+    const auto text = source(whole);
+    for (auto* session : {&warm, &cold}) {
+      session->set_source(tu, file, text, "use.o", {}, config);
+      session->db().set<pp::FileContent>(pp::path_id(header), record);
+      check(session->get<pl::Tu>({tu}).object && inspect(*session, text, whole),
+            "field and row replacements resume at the next row and stop before an enclosing designator");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident elided row edits match cold output");
+    return object;
+  };
+  const auto before = edit(false);
+  const auto after = edit(true);
+  check(before && after && before != after, "a whole-row replacement clears the second field");
+  for (bool persistent : {false, true}) {
+    const auto reject = [&](std::string_view clauses, std::string_view token) {
+      const auto input = prefix + (persistent ? "static " : "") + "struct Row rows[2] = {" +
+                         std::string(clauses) + "}; return 0; }\n";
+      warm.set_source(tu, file, input, "use.o", {}, config);
+      const auto& front = warm.get<pl::TuFront>(tu);
+      check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == input.find(token) &&
+            !warm.get<pl::Tu>({tu}).object, input);
+    };
+    reject("1, [0].absent = 3, [0] = {7}", "absent");
+    reject("[1].tag = 1, 33", "33");
+    reject("[2U].key = 1", "2U");
+  }
+  check(before && edit(false) == before, "repair restores both original field selections and array values");
+}
+
 // #4800. N3096 §§6.2.1, 6.2.3, 6.5.2.5, 6.7.8 and 6.7.10.
 // The spelled typedef owns the source reference. The object and
 // pointer argument share the canonical type of the underlying record.
@@ -11415,6 +11518,7 @@ int main() {
       automatic_record_designators(*target, mode);
       static_row_designators(*target, mode);
       indexed_record_initializers(*target, mode);
+      elided_record_initializers(*target, mode);
       record_literal_typedefs(*target, mode);
       mixed_integer_record_literals(*target, mode);
       record_literal_copies(*target, mode);

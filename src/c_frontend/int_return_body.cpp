@@ -978,21 +978,28 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // union lists expose only the first member. Restrict scalar clauses to
   // effect-free values so declaration order is a permitted evaluation.
   const auto record_initializer = [&](this auto&& parse, ast::NameId name, const LocalStructBinding& record, u32& pos,
-                                      bool is_static = false)
+                                      bool is_static = false, const Initializer* partial = nullptr)
       -> std::expected<Initializer, IntReturnBodyError> {
-    const auto init = pos;
-    if (kind(init) != l_brace) return failure(unsupported_local_initializer, init);
+    auto init = pos;
+    if (!partial && kind(init) != l_brace) return failure(unsupported_local_initializer, init);
     // Completed by-value record paths already have a bounded depth.
     if (stack::deep()) return failure(statement_nesting_too_deep, init);
-    ++pos;
+    if (!partial) ++pos;
     std::vector<ast::Child> elements;
     std::vector<ast::ConstId> constants;
     if (is_static) {
+      if (partial) constants = initial_row_values(in, false, partial->constant);
       constants.resize(record.members.size(), ast::ConstId::none);
     } else {
       if (record.members.size() > remaining_elements) return failure(unsupported_local_initializer, init);
       remaining_elements -= u32(record.members.size());
-      elements.resize(record.members.size());
+      // Preserve the original source base for surviving expressions,
+      // just as for an overwritten element of a multidimensional array.
+      if (partial && partial->node != ast::NodeId::none) {
+        init = partial->at;
+        const auto old = builder.children(builder.get<ast::InitList>(partial->node).elems);
+        elements.assign(old.begin(), old.end());
+      } else elements.resize(record.members.size());
     }
     // N3096 §6.7.10. A designator selects a physical slot, including
     // after the last positional field. Validate overwritten clauses
@@ -1099,10 +1106,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         elements[i] = {field->node, field->at - init};
         pos = range->next;
       }
+      // N3096 §6.7.10. Without braces, the next designator belongs
+      // to the enclosing array. Leave its comma for the row cursor.
+      if (partial && (i + 1 == record.members.size() || kind(pos) != comma ||
+                      kind(pos + 1) == l_square || kind(pos + 1) == r_brace)) break;
+      if (partial && kind(pos + 1) == period) return failure(unsupported_local_initializer, pos + 1);
       if (kind(pos) == comma) ++pos;
       else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
     }
-    if (kind(pos) != r_brace) return failure(excess_record_initializer, pos);
+    if (!partial && kind(pos) != r_brace) return failure(excess_record_initializer, pos);
     for (std::size_t i = 0; i < record.members.size(); ++i) {
       if (is_static) {
         if (constants[i] == ast::ConstId::none)
@@ -1113,9 +1125,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!remaining_expansion_nodes) return failure(body_too_large, init);
       --remaining_expansion_nodes;
       const ast::ExprInfo info{in.canonical(record.members[i].type), ast::ValueCategory::prvalue, 0};
-      elements[i] = {builder.add(ast::ValueInit{info}, 1), pos - init};
+      // An elided row owns no closing brace. Keep the synthetic
+      // zero on its last token, never on the enclosing delimiter.
+      elements[i] = {builder.add(ast::ValueInit{info}, 1), pos - init - unsigned(partial != nullptr)};
     }
-    ++pos;
+    if (!partial) ++pos;
     if (is_static) {
       sema::Types types(in, target);
       return Initializer{.type = record.type, .constant = sema::Values(in, types).aggregate(record.type, constants)};
@@ -1201,17 +1215,19 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     u32 next = 0;
     bool designated = false;
     while (kind(pos) != r_brace) {
+      bool chained = false;
       if (kind(pos) == l_square) {
         if (!designated && !simple_integer_record(record)) return failure(unsupported_local_initializer, pos);
         designated = true;
         auto absolute = begin + pos;
         const auto item = statics ? statics->source_item : ast::ItemId{};
         const auto selected = array_designator(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
-            call_context(), count, std::numeric_limits<u32>::max(), eof,
+            call_context(), count, std::numeric_limits<u32>::max(), period,
             is_static ? dense_static_array_initializer_too_large : unsupported_local_declarator);
         if (!selected) return std::unexpected(selected.error());
         pos = absolute - begin;
         next = selected->index;
+        chained = selected->chained;
       }
       if (count && next == count) return failure(excess_local_array_initializer_elements, pos);
       const auto size = is_static ? constants.size() : rows.size();
@@ -1223,7 +1239,22 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (is_static && next < size && constants[next] != ast::ConstId::none) {
         if (const auto ok = charge(1); !ok) return std::unexpected(ok.error());
       }
-      const auto row = record_initializer(local.name, record, pos, is_static);
+      Initializer prior{element};
+      const bool elided = kind(pos) != l_brace;
+      if (elided) {
+        if ((!designated && !simple_integer_record(record)) || record.members.empty() ||
+            kind(pos) == r_brace || (kind(pos) == period && !chained))
+          return failure(unsupported_local_initializer, pos);
+        designated = true;
+        if (next < size) {
+          if (is_static) prior.constant = constants[next];
+          else {
+            prior.node = rows[next].id;
+            prior.at = rows[next].at + init;
+          }
+        }
+      }
+      const auto row = record_initializer(local.name, record, pos, is_static, elided ? &prior : nullptr);
       if (!row) return std::unexpected(row.error());
       if (is_static) {
         if (next >= size) constants.resize(next + 1, ast::ConstId::none);
