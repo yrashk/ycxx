@@ -1908,7 +1908,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto token = parameter.begin;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_va_list_parameter, {}});
         }
-        if (parameter.callback) {
+        // N3096 §§6.2.1, 6.7.6.3, 6.9.1. A named grouped
+        // declarator already has the same pointer object and parameter
+        // slot as a callback typedef. Its nested names stay local.
+        if (parameter.callback && !parameter.name) {
           const auto token = parameter.callback->open;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_callback_parameter_definition, {}});
         }
@@ -3271,7 +3274,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_record_value_parameter_definition:
         return "unsupported by-value record parameter in C function definition";
       case unsupported_callback_parameter_definition:
-        return "C grouped function pointer parameters are currently supported only in declarations";
+        return "unnamed grouped C callback parameters are unsupported in definitions";
       case unsupported_restrict_parameter_definition:
         return "restrict-qualified parameters are not supported in C function definitions";
       case unknown_parameter_struct_tag: return "C struct parameter needs a prior visible tag declaration";

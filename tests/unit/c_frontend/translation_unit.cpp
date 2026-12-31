@@ -16171,7 +16171,7 @@ int main() {
         return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
       }, 10);
   reject.operator()<c23::PrototypeError, true>(
-      "int f(int (*cb)(int)) { return 0; }", "(", {}, [](auto error) {
+      "int f(int (*)(int)) { return 0; }", "(", {}, [](auto error) {
         return error.problem == c23::PrototypeProblem::unsupported_callback_parameter_definition;
       }, 4);
   reject.operator()<c23::PrototypeError, true>(

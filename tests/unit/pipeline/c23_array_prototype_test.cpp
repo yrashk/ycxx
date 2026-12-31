@@ -1238,6 +1238,48 @@ void enum_member_bound_edits(const ast::Target& target, ast::Compatibility mode)
         "repair restores the array type, both references and the original symbol-free object");
 }
 
+// #4828. N3096 §§6.2.1, 6.7.6.3, 6.9.1. Only the outer names
+// survive into the function body. Both spellings use the same slot.
+void callback_definition_edits(const ast::Target& target, ast::Compatibility mode) {
+  const std::string file = "/c23-array-prototype/apply.c";
+  const std::string header = "/c23-array-prototype/action.h";
+  const std::string direct = "#include \"action.h\"\nint apply(int (*fn)(int x), int x) { return fn(x); }\n";
+  const std::string alias = "#include \"action.h\"\nint apply(Action fn, int x) { return fn(x); }\n";
+  const std::string valid = "typedef int (*Action)(int); int apply(Action, int);\n";
+  const std::string invalid = "typedef int (*Action)(unsigned); int apply(Action, int);\n";
+  pl::Session session;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto install = [&](pl::Session& s, const std::string& text, const std::string& declarations) {
+    s.set_source(c, file, text, "apply.o", {}, config);
+    s.db().set<pp::FileContent>(pp::path_id(header), declarations);
+  };
+  install(session, alias, valid);
+  const auto reference = session.get<pl::Tu>({c}).object;
+  const auto type = signature(session, c, "apply");
+  for (const auto* declarations : {&valid, &invalid, &valid}) {
+    pl::Session cold;
+    for (auto* s : {&session, &cold}) {
+      install(*s, direct, *declarations);
+      const auto& object = s->get<pl::Tu>({c}).object;
+      if (declarations == &invalid) {
+        const auto& front = s->get<pl::TuFront>(c);
+        check(!object && front.has_errors() && !front.messages.empty() && front.messages.front().source &&
+              front.messages.front().source->first.line == 2, "a changed signature invalidates the definition");
+        continue;
+      }
+      const auto site = definition(*s, c, file, direct.rfind("fn"));
+      const auto actual = signature(*s, c, "apply");
+      check(reference && object == reference && type && actual &&
+            s->interners().types.fp(*actual) == session.interners().types.fp(*type) &&
+            site && site->path == file && site->offset == direct.find("fn"),
+            "grouped and typedef callbacks share their type and native object and retain the outer name");
+    }
+  }
+}
+
 // #3652. A grouped callback has its own prototype scope. The macro
 // below denotes both a file-scope alias and an earlier parameter.
 void grouped_callback_references() {
@@ -1601,6 +1643,7 @@ int main() {
         "the array definition adds its own bracket site while preserving the header prototype and cold image");
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      callback_definition_edits(*target, mode);
       enum_prototype_source_facts(*target, mode, false);
       enum_prototype_source_facts(*target, mode, true);
       record_typedef_references(*target, mode);
