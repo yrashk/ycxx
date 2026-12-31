@@ -15566,11 +15566,12 @@ void enumerator_conditions() {
   reject("void f(int i) { if (i < Later) ++i; } enum { Later = 3 };", "Later)");
   reject("void f(int i) { { int End = 4; ++End; } while (i < End) ++i; }", "End)");
   reject("enum Fixed : int { Bound = 4 }; void f(int i) { if (i == Bound) ++i; }", "Bound)");
-  // Case constants and return expressions retain their separate restrictions.
+  // Case constants retain their separate restrictions.
   reject(initial + "void f(int i) { switch (i) { case Limit: break; } }", "Limit");
   source(s, file, initial + "int take(unsigned long); int f(void) { return take(Limit); }");
   check(s.get<pl::Tu>({tu}).object.has_value(), "a visible enumerator converts to the unsigned long parameter");
-  reject(initial + "unsigned long f(void) { return Limit; }", "Limit");
+  source(s, file, initial + "unsigned long f(void) { return Limit; }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "the same enumerator converts to an unsigned long result");
 }
 
 // #4716. N3096 §§6.2.1, 6.3.1.3, 6.5.2.2, 6.5.5 and 6.7.2.2.
