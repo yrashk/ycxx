@@ -4204,7 +4204,7 @@ void named_int_bit_field_constraints() {
   reject("struct Bad { int field:-1; };\n", "-", deferred);
   reject("struct Bad { int field:1+2; };\n", "+", deferred);
   reject("struct Bad { int : 3; };\n", ":", "C structure with only unnamed bit-fields is not supported");
-  reject("typedef union { int field:3; } Bad;\n", ":", "C union bit-fields are not supported");
+  reject("typedef union { int :3; int other; } Bad;\n", ":", "unnamed C union bit-fields are not supported");
   reject("struct Bad { _Bool field:1; };\n", ":",
          "C bit-fields currently require a directly written signed, unsigned or plain int base");
   reject("typedef int Word; struct Bad { Word field:3; };\n", ":",

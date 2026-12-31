@@ -1971,7 +1971,7 @@ private:
       return failure(expected_member_assignment_operator);
     auto record = in_.canonical(arrow ? ast::pointee_of(in_, receiver.type) : receiver.type);
     const auto name = in_.names.intern(region_.name(region_.tokens[member_at]));
-    const auto member = calls_->lookup_member->find(record, name, nested && !arrow);
+    const auto member = calls_->lookup_member->find(record, name, nested || arrow);
     if (!member) {
       if (member.error() != unknown_assignment_member) return failure_at(base, bad_base);
       return failure_at(member_at, use == FieldUse::store || use == FieldUse::link ? unknown_assignment_member : unknown_callback_member);
@@ -2496,12 +2496,12 @@ private:
   // N3096 §§6.5.3.4, 6.5.4, 6.7.2.3. A cast and sizeof
   // resolve the same visible tag, independently of ordinary names.
   std::optional<ast::QualType> type_name_base(BuiltinSpecifiers& specs, u32& cursor,
-                                              std::optional<ast::QualType> base, bool alignment = false) {
+                                              std::optional<ast::QualType> base, bool layout = false) {
     const auto token = [&] { return cursor < end_ ? region_.tokens[cursor].kind : Tk::eof; };
-    if (!base && (token() == Tk::kw_struct || (alignment && token() == Tk::kw_union))) {
+    if (!base && (token() == Tk::kw_struct || (layout && token() == Tk::kw_union))) {
       ++cursor;
       if (!calls_ || token() != Tk::identifier) return std::nullopt;
-      const auto tag = alignment && calls_->lookup_member ? calls_->lookup_member->layout_type(cursor, std::nullopt)
+      const auto tag = layout && calls_->lookup_member ? calls_->lookup_member->layout_type(cursor, std::nullopt)
                      : calls_->lookup_tag ? (*calls_->lookup_tag)(cursor) : std::nullopt;
       if (!tag) return std::nullopt;
       ++cursor;
@@ -2529,7 +2529,10 @@ private:
     const u32 type_at = begin + 2;
     // A struct tag still needs lookup. Other initial specifiers
     // were consumed by the type-name lookahead.
-    if (!alignment) pos_ = type_at + (region_.tokens[type_at].kind != Tk::kw_struct);
+    if (!alignment) {
+      const auto first = region_.tokens[type_at].kind;
+      pos_ = type_at + (first != Tk::kw_struct && first != Tk::kw_union);
+    }
     type_specifiers(specs, pos_);
     const bool tag = kind() == Tk::kw_struct || kind() == Tk::kw_union;
     if (alignment && pos_ == type_at && !tag) return failure(unsupported);
@@ -2545,7 +2548,7 @@ private:
         break;
       }
     }
-    const auto resolved = type_name_base(specs, pos_, *type, alignment);
+    const auto resolved = type_name_base(specs, pos_, *type, alignment || kind() == Tk::kw_union);
     if (!resolved) return failure(invalid);
     auto operand = in_.canonical(*resolved);
     const auto tokens = std::span(region_.tokens).first(end_);
@@ -2616,7 +2619,7 @@ private:
         // N3220 §§6.7.8, 6.7.9/3). A nearer object leaves the parentheses
         // for ordinary expression parsing, including postfix operators.
         if (end_ - pos_ > 2 && region_.tokens[pos_ + 1].kind == Tk::l_paren &&
-            (region_.tokens[pos_ + 2].kind == Tk::kw_struct ||
+            (region_.tokens[pos_ + 2].kind == Tk::kw_struct || region_.tokens[pos_ + 2].kind == Tk::kw_union ||
              size_specs.add(region_.tokens[pos_ + 2].kind, pos_ + 2, calls_ ? calls_->lookup_typedef : std::nullopt)))
           break;
         first_sizeof = std::min(first_sizeof, pos_);
@@ -3200,6 +3203,17 @@ private:
     return IntExpression{convert_pointer(*value, destination, operand - start), destination};
   }
 
+  // Distinct names establish disjoint destinations only for direct
+  // fields of a structure. A promoted name can hide a union arm.
+  bool direct_struct_field(ast::NodeId id) const {
+    const auto field = builder_.get<ast::Member>(id);
+    if (!field.arrow || ast::kind_of(field.object.id) != ast::Nodes::index_of<ast::ImplicitConversion>())
+      return false;
+    const auto pointer = builder_.get<ast::ImplicitConversion>(field.object.id).info.type;
+    return calls_ && calls_->lookup_member && record_pointer(in_, pointer) &&
+           calls_->lookup_member->complete(ast::pointee_of(in_, pointer));
+  }
+
   // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
   // iteratively. Each store consumes the converted result of the inner
   // assignment, including when the outermost result is discarded.
@@ -3327,9 +3341,12 @@ private:
             if (slot.op != A::assign || ast::kind_of(slot.object.node) != ast::Nodes::index_of<ast::LocalRef>() ||
                 !admitted_integer_value(in_, slot.object.type)) return failure(unsupported_member_chain);
         }
+        if (member && !direct_struct_field(stores.back().object.node)) return failure(unsupported_member_chain);
         value = field_path(depth, FieldUse::store);
         if (!value) return value;
         if (!admitted_integer_value(in_, value->type)) return failure_at(start + 2, unsupported_member_chain);
+        if (member && (ast::kind_of(value->node) != ast::Nodes::index_of<ast::Member>() ||
+                       !direct_struct_field(value->node))) return failure_at(start, unsupported_member_chain);
         chained_fields = true;
         continue;
       }
@@ -3385,6 +3402,14 @@ private:
         row_assignment_site_ = start;
       value = expression(depth);
       row_assignment_site_ = outer_row;
+      if (value && member && !direct_struct_field(stores.back().object.node)) {
+        auto rhs = value->node;
+        while (ast::kind_of(rhs) == ast::Nodes::index_of<ast::Paren>())
+          rhs = builder_.get<ast::Paren>(rhs).operand.id;
+        if (ast::kind_of(rhs) == ast::Nodes::index_of<ast::ScalarAssign>() &&
+            ast::kind_of(builder_.get<ast::ScalarAssign>(rhs).lhs.id) == ast::Nodes::index_of<ast::Member>())
+          return failure_at(start, unsupported_member_chain);
+      }
       enum_guard_start_ = outer_guard;
       assigned_guard_ = outer_assigned;
       enum_result_site_ = outer_result;

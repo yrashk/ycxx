@@ -4475,7 +4475,7 @@ void short_member_stores() {
   const auto& front = s.get<pl::TuFront>(tu);
   check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
         front.messages.front().offset == bad.rfind("key") &&
-        front.messages.front().text == "C assignment requires a modifiable struct member",
+        front.messages.front().text == "C assignment requires a modifiable record member",
         "const from the indexed receiver prevents a short store");
 }
 
@@ -7770,14 +7770,7 @@ void integer_bit_field_stores() {
 void integer_bit_field_updates() {
   namespace ast = ycxx::ast;
   namespace ir = ycxx::ir;
-  const auto root = std::string(field_include) +
-      "int add(struct Slot *p) { return p->bits += 1; }\n"
-      "int pre(struct Slot *p) { return ++p->bits; }\n"
-      "int post(struct Slot *p) { return p->bits--; }\n";
-  field_edits(root, "struct Slot { unsigned bits : 3; };\n",
-      "struct Slot { signed int bits : 5; };\n",
-      {{"struct Slot { const unsigned bits : 3; };\n", "bits"}},
-      [&](pl::Session& s, const std::string&) {
+  const auto inspect = [&](pl::Session& s, const std::string&) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     if (unit.front_failed || unit.functions.size() != 3) return false;
     for (const auto& fn : unit.functions) {
@@ -7796,7 +7789,18 @@ void integer_bit_field_updates() {
       if (receivers != 1 || reads != 1 || writes != 1) return false;
     }
     return true;
-  });
+  };
+  // #4819. All union arms start at the same address. Moving the
+  // selected field to ordinal one must still access the low bits.
+  for (const std::string key : {"struct Slot", "union Slot"}) {
+    const auto root = std::string(field_include) +
+        "int add(" + key + " *p) { return p->bits += 1; }\n"
+        "int pre(" + key + " *p) { return ++p->bits; }\n"
+        "int post(" + key + " *p) { return p->bits--; }\n";
+    field_edits(root, key + " { unsigned bits : 3; };\n",
+        key + " { unsigned long other; signed int bits : 5; };\n",
+        {{key + " { const unsigned bits : 3; };\n", "bits"}}, inspect);
+  }
 }
 
 // #4722. N3096 §§6.3.1.1, 6.3.1.8, 6.5.7 and 6.5.16.2.
@@ -14949,7 +14953,7 @@ void null_pointer_member_stores() {
         return error.notes.size() == 1 && error.notes.front().source && error.notes.front().source->file == header &&
             error.notes.front().source->first.line == line && error.notes.front().source->first.column == column;
       };
-      constexpr auto immutable = "C assignment requires a modifiable struct member";
+      constexpr auto immutable = "C assignment requires a modifiable record member";
       check(rejected("ReadEntryRef", "box->memo = 0;", "memo", immutable, layout, "memo;") &&
             rejected("EntryRef", "box->memo = nullptr;", "memo", immutable, locked, "memo;"),
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
@@ -15207,7 +15211,7 @@ void integer_member_store_sequences() {
         return error.notes.size() == 1 && error.notes.front().source && error.notes.front().source->file == header &&
             error.notes.front().source->first.line == line && error.notes.front().source->first.column == column;
       };
-      constexpr auto immutable = "C assignment requires a modifiable struct member";
+      constexpr auto immutable = "C assignment requires a modifiable record member";
       constexpr auto wrong_field =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
           "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
@@ -15440,8 +15444,25 @@ void chained_member_stores() {
       install(warm, overlap);
       const auto& union_diagnostic = warm.get<pl::TuFront>(tu);
       check(union_diagnostic.has_errors() && !union_diagnostic.messages.empty() &&
-            union_diagnostic.messages.front().offset == overlap.rfind("union Overlap") && !object(warm),
-            "overlapping union members remain outside the accepted receiver declaration");
+            union_diagnostic.messages.front().offset == overlap.rfind("state->small") && !object(warm),
+            "a union receiver cannot establish disjoint destinations for chained assignment");
+
+      install(warm, "struct S { int a; }; int f(int n) { struct S s; s.a = (n = 5); return s.a; }");
+      check(object(warm).has_value(), "a grouped assignment to a local does not overlap a field");
+      // #4819. Different names alone cannot prove that union storage
+      // is disjoint. Grouping and anonymous members must not bypass this.
+      for (const std::string definition : {"union U { unsigned a:3; unsigned b:5; };",
+                                           "struct U { union { unsigned a:3; unsigned b:5; }; };",
+                                           "struct U { union { unsigned a; unsigned b; }; };"}) {
+        const std::string key = definition.starts_with("union") ? "union U" : "struct U";
+        const auto prefix = definition + "\nvoid f(" + key + " *p) { p->a = ";
+        const auto text = prefix + (definition.starts_with("union") ? "(p->b = 1); }" : "p->b = 1; }");
+        install(warm, text);
+        const auto& diagnostic = warm.get<pl::TuFront>(tu);
+        check(diagnostic.has_errors() && !diagnostic.messages.empty() &&
+              diagnostic.messages.front().offset == prefix.size() && !object(warm),
+              "overlapping union stores stop at the inner assignment");
+      }
 
       const auto excluded = [&](const std::string& fields, std::string_view statement, std::string_view member) {
         const auto text = program(statement);
@@ -15660,7 +15681,7 @@ void guarded_member_stores() {
       definitions(warm, locked);
       const auto& front = warm.get<pl::TuFront>(tu);
       const bool immutable = front.has_errors() && front.messages.size() == 1 && !object(warm) &&
-          front.messages.front().text == "C assignment requires a modifiable struct member" &&
+          front.messages.front().text == "C assignment requires a modifiable record member" &&
           front.messages.front().offset == program.find("serial =");
       check(immutable, "qualifying a guarded field diagnoses that assignment and prevents object emission");
       if (immutable) {
@@ -15851,7 +15872,7 @@ void callback_member_stores() {
                    "default_alloc;", needs_name) &&
             reject(replace(original, "= default_alloc", "= &default_alloc"), layout, "&default_alloc", needs_name),
             "late declarations, local shadows and explicit address expressions do not bind the original name");
-      constexpr auto immutable = "C assignment requires a modifiable struct member";
+      constexpr auto immutable = "C assignment requires a modifiable record member";
       check(reject(replace(original, "SlotRef const", "ReadSlotRef"), layout, "alloc =", immutable) &&
             reject(original, replace(layout, "StoreCallback alloc", "StoreCallback const alloc"), "alloc =", immutable),
             "a const receiver or field diagnoses the guarded assignment at the selected member");
@@ -20505,7 +20526,7 @@ void record_link_edits() {
           if (text == &locked) {
             const auto& bad = session->get<pl::TuFront>(tu);
             check(bad.has_errors() && bad.messages.size() == 1 && !object(*session) &&
-                  bad.messages.front().text == "C assignment requires a modifiable struct member" &&
+                  bad.messages.front().text == "C assignment requires a modifiable record member" &&
                   bad.messages.front().offset == root.find("next =") && bad.messages.front().notes.size() == 1 &&
                   bad.messages.front().notes.front().source &&
                   bad.messages.front().notes.front().source->first.column == locked.find("next;") + 1,

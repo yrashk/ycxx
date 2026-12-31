@@ -1091,7 +1091,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) == colon) {
           if (after_comma) return failure(pos, unsupported_member_declarator);
           const auto colon_at = pos++;
-          if (is_union) return failure(colon_at, unsupported_union_bit_field);
+          if (is_union && unnamed) return failure(colon_at, unsupported_union_bit_field);
           if (!native_layout) return failure(colon_at, unsupported_bit_field_target);
           if (kind(type_site) == identifier || !in.types.is<ast::TBuiltin>(field_type) ||
               (builtin != ast::Builtin::int_ && builtin != ast::Builtin::unsigned_int))
@@ -1502,9 +1502,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       result.callback_parameter_typedefs.push_back({token, typedefs.at(name_at(token)).at.offset});
     return type;
   };
-  const auto prototype_struct = [&](u32 token) -> std::optional<PrototypeStructBinding> {
+  const auto prototype_struct = [&](u32 token, lex::Tk key = kw_struct) -> std::optional<PrototypeStructBinding> {
     const auto tag = file_tags.find(name_at(token));
-    if (tag == file_tags.end() || tag->second.key != kw_struct) return std::nullopt;
+    if (tag == file_tags.end() || tag->second.key != key) return std::nullopt;
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
   const auto parse_prototype = [&](u32& cursor, ast::QualType return_type, ast::NameId owner_name,
@@ -1590,9 +1590,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!enum_integer(type) && !struct_referent(base, allow_grouped_callback)) return std::nullopt;
       return alias->second.at.offset;
     };
+    const auto parameter_tag = [&](u32 token) {
+      return prototype_struct(token, kind(token - 1));
+    };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
                                             LookupPrototypeTypedef{prototype_typedef}, ResolveParameterRows{resolve_rows},
-                                            LookupPrototypeStruct{prototype_struct}, allow_grouped_callback,
+                                            LookupPrototypeStruct{parameter_tag}, allow_grouped_callback,
                                             NominalTypedefSite{nominal_typedef_site}, prototype_va_list);
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
@@ -3084,7 +3087,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case record_nesting_too_deep: return "C structure nesting by value exceeds 64 levels";
       case unsupported_unnamed_bit_field: return "C structure with only unnamed bit-fields is not supported";
       case invalid_padding_width: return "unnamed C bit-field width exceeds its declared type width";
-      case unsupported_union_bit_field: return "C union bit-fields are not supported";
+      case unsupported_union_bit_field: return "unnamed C union bit-fields are not supported";
       case unsupported_bit_field_target: return "C bit-field layout is unavailable on this target";
       case unsupported_bit_field_type:
         return "C bit-fields currently require a directly written signed, unsigned or plain int base";
@@ -3436,7 +3439,7 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C member assignment requires a complete tagged struct via a pointer parameter or automatic object";
       case expected_assignment_member: return "expected a C member name after '.' or '->'";
       case unknown_assignment_member: return "no such C struct member in assignment";
-      case unmodifiable_assignment_member: return "C assignment requires a modifiable struct member";
+      case unmodifiable_assignment_member: return "C assignment requires a modifiable record member";
       case unsupported_indexed_member:
         return "C indexed member access requires a fixed array of structures or supported integers, or a pointer to a supported integer";
       case unsupported_assignment_member_type:
