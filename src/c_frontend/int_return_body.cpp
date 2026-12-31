@@ -1929,11 +1929,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (!array) slots.insert_or_assign(name, Binding{name_token, index});
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
       if (record_list) ++pos;  // Skip the assignment token.
+      // N3096 §§6.2.4, 6.5.2.5. The pointer can outlive its
+      // initializer. Keep the unnamed object in the same block-entry
+      // storage as literals in assignments and structure copies.
+      const bool pointer_init = !scope.nested && !is_static && ast::is_pointer(in, type);
       LiteralStorage pending{literal_record};
       const auto init = record_list ? record_initializer(name, *tagged, pos, is_static)
                       : record_array ? record_array_initializer(index, name_token, pos, *tagged, is_static)
                       : array ? array_initializer(name, locals[index].type, index, name_token, pos, is_static, alias_bound)
-                              : scalar_initializer(name, type, pos, is_static, literal_copy ? &pending : nullptr);
+                              : scalar_initializer(name, type, pos, is_static, literal_copy || pointer_init ? &pending : nullptr);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
       auto& local = locals[index];
