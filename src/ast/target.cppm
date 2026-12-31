@@ -529,8 +529,13 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
       // its declared type. An ordinary member can start at the first whole byte after it.
       const auto field_alignment = f.wide_bit_width ? std::uint64_t(f.wide_bit_alignment) : f.align;
       const bool aligns_record = !f.unnamed_bit_field || f.unnamed_alignment || f.wide_bit_width;
-      if (union_ && f.unnamed_bit_field) {
-        // In a union each unnamed bit-field has its own extent starting at offset zero.
+      if (union_) {
+        // [class.union], N3096 §6.7.2.1. Each arm starts at bit zero.
+        // Only named fields consume an ordinal in the member tables.
+        if (!f.unnamed_bit_field) {
+          out.offsets.push_back(0);
+          out.bit_fields.push_back({0, f.bit_width});
+        }
         const std::uint64_t bits = f.wide_bit_width ? f.wide_bit_width : f.bit_width;
         const std::uint64_t bytes = (bits + 7) / 8;
         if (bytes > max_bytes) return fail();

@@ -341,7 +341,7 @@ void constants() {
 }
 
 void bit_field_layout() {
-  for (const Target& target : {aarch64_darwin, x86_64_linux}) {
+  for (const Target& target : {aarch64_darwin, aarch64_linux, x86_64_linux}) {
     auto integer = scalar_placed(target[Builtin::int_].size, target[Builtin::int_].align);
     auto character = scalar_placed(1, 1);
     auto long_ = scalar_placed(target[Builtin::long_].size, target[Builtin::long_].align);
@@ -350,6 +350,20 @@ void bit_field_layout() {
       field.bit_width = width;
       return field;
     };
+    // #4820. Successive arms neither share a cursor nor extend one another.
+    const auto padding = unnamed_bit_field_placed(integer, target, Compatibility::spec, 7, 0);
+    const std::array arms{bits(6), padding, bits(29), character, bits(3)};
+    const auto choice = record_layout({}, arms, true, true, 0);
+    check(choice.size == 4 && choice.align == 4 && choice.offsets == std::vector<std::uint64_t>{0, 0, 0, 0} &&
+              choice.bit_fields.size() == 4 && choice.bit_fields[0].mask() == 63 &&
+              choice.bit_fields[1].mask() == 0x1fffffffu && choice.bit_fields[2].width == 0 &&
+              choice.bit_fields[3].mask() == 7,
+          "named union bit-fields start at bit zero on either side of other arms");
+    check(record_layout({}, arms, true, true, 0, nullptr, 0, 3).overflow,
+          "a union bit-field must fit within the object limit");
+    const auto sequence = record_layout({}, std::array{bits(6), bits(29)}, false, true, 0);
+    check(sequence.offsets == std::vector<std::uint64_t>{0, 4} && sequence.size == 8,
+          "the same bit-fields in a structure need separate allocation units");
     auto file_slice = record_layout({}, std::array{integer, bits(24), character, long_}, false, true, 0);
     check(file_slice.offsets == std::vector<std::uint64_t>{0, 4, 7, 8} && file_slice.size == 16 && file_slice.align == 8 &&
               file_slice.bit_fields[1].mask() == 0xffffffu && file_slice.bit_fields[1].bytes() == 3,
