@@ -332,6 +332,12 @@ public:
                           std::nullopt, limits->volatile_member);
       return structure_value(ast::without_cv(type), depth, CopyUse::initialization);
     }
+    // N3096 §§6.5.2.2, 6.7.10. Only a whole direct call may
+    // supply a nominal enum initializer. The same site check as for
+    // assignment keeps the destination out of nested arguments.
+    if (use == ExpressionUse::integer_value && calls_ && calls_->enum_call && calls_->destination &&
+        in_.types.is<ast::TEnum>(*calls_->destination))
+      enum_result_site_.emplace(pos_, ast::without_cv(*calls_->destination));
     // A named callback decays identically in a field initializer and
     // a later assignment. Nulls use the ordinary pointer conversion.
     if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
@@ -827,7 +833,7 @@ private:
       if (result.distinct)
         return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                           std::nullopt, std::nullopt, result.distinct);
-      if (!result.signed_tagless) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
+      if (result.tagless_integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
     // this store can return a record pointer. Argument calls have
@@ -874,20 +880,19 @@ private:
         const auto at = pos_;
         // N3096 §§6.3.2.1, 6.5.2.2–3. Keep a whole field argument
         // as a designator until the ordinary parameter conversion below.
-        // A direct call can return a pointer to const void. Check the
-        // context parameter independently so the destination conversion
-        // diagnoses any loss of qualification on the call result.
-        const bool context = (callback_result || (!indirect && context_pointer(fn.ret))) &&
-                             context_pointer(param) && whole_field_argument(false);
+        // The prototype already limits indirect data pointers to context
+        // parameters. The return type does not constrain field reads.
+        const bool pointer_field = admitted_call_pointer(in_, param) && whole_field_argument(false);
         const bool link = !indirect && record_pointer(in_, param) && forwards_records &&
                           whole_field_argument(true);
         const auto parameter_type = in_.canonical(param);
         const bool record = in_.types.is<ast::TClass>(parameter_type);
+        const bool enumeration = in_.types.is<ast::TEnum>(parameter_type);
         // structure_value checks the designator for a by-value structure.
         // N3096 §§6.5.2.2, 6.5.3.4. A size or product is a full
         // assignment-expression. Use the direct call parser and its
         // argument boundaries, effect tracking and parameter conversion.
-        if (indirect && !context && !record && param != ulong_type) {
+        if (indirect && !pointer_field && !record && param != ulong_type) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
@@ -901,6 +906,14 @@ private:
         if (record) {
           // Check indirect signatures above to retain the callback declaration note.
           if (!indirect && !supported_record(parameter_type)) return fail(designator.token, unsupported_prototype);
+        } else if (enumeration) {
+          if (indirect || !calls_->enum_call) return fail(designator.token, unsupported_prototype);
+          const auto formal = (*calls_->enum_call)(name, parameter_type);
+          if (formal.distinct)
+            return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
+                              std::nullopt, std::nullopt, formal.distinct);
+          if (!formal.tagless_integer) return fail(designator.token, unsupported_prototype);
+          if (kind() != Tk::l_paren) return fail(at, unsupported_argument);
         } else if (!pointer_param && !admitted_integer_value(in_, param)) {
           return fail(designator.token, unsupported_prototype);
         }
@@ -936,13 +949,14 @@ private:
         const auto outer_row = row_argument_;
         row_argument_.reset();
         if (!indirect && pointer_param && !null_only) row_argument_ = at;
-        const auto outer_enumerator = std::exchange(allow_enumerator_, param == int_type);
+        const auto outer_enumerator = std::exchange(allow_enumerator_, enumeration || admitted_integer_value(in_, param));
         // N3096 §§6.3.2.1/4, 6.5.2.2/2. A bare function argument
         // undergoes the same decay and type check as a callback store.
         const bool function_name = !indirect && named_argument && callback_pointer(param);
         const auto arg = record ? structure_value(ast::without_cv(parameter_type), arg_depth, CopyUse::argument)
+                       : enumeration ? unary(arg_depth, SlotAddress::none, parameter_type)
                        : function_name ? callback_designator(param)
-                       : context ? field_path(arg_depth, FieldUse::context)
+                       : pointer_field ? field_path(arg_depth, FieldUse::pointer_argument)
                        : link ? field_path(arg_depth, FieldUse::link_value)
                        : slot_address != SlotAddress::none ? unary(arg_depth, slot_address)
                        : !indirect && kind() == Tk::l_paren && (fn.ret == int_type || enum_call)
@@ -1004,6 +1018,9 @@ private:
             default: return fail(error.token, unsupported_argument);
           }
         }
+        if (enumeration && (!in_.same_type(arg->type, parameter_type) ||
+                            (kind() != Tk::comma && kind() != Tk::r_paren)))
+          return fail(at, unsupported_argument);
         if (indirect && param == int_type && ast::without_cv(arg->type) != int_type) return fail(at, unsupported_argument);
         const auto argument = pointer_value(*arg);
         // N3096 §6.5.2.2/2,6. Convert as for assignment to each declared
@@ -1040,7 +1057,7 @@ private:
           const auto to = ast::pointee_of(in_, param);
           if (!matching_pointees(from, to)) return fail(at, incompatible_address_argument);
           if (!preserves_cv(from, to)) {
-            if (context)
+            if (pointer_field && context_pointer(argument.type))
               return Expression(std::unexpect, at + 2, IntExpressionProblem::context_discards_qualifiers,
                                 std::nullopt, std::nullopt, arg->member_declaration);
             return fail(at, discarded_pointer_qualifiers);
@@ -1558,12 +1575,19 @@ private:
     return builtin == ast::Builtin::short_ || builtin == ast::Builtin::unsigned_short;
   }
 
-  enum class FieldUse { store, link, link_value, callback, comparison, scalar, context, update,
+  // N3096 §§6.5.6, 6.5.16.2. A pointer field has the same
+  // scaled displacement as a local. Keep the pointed-to cv intact.
+  bool pointer_field_step(ast::QualType type, u32 begin, Tk op) const {
+    return discarded_root_ == begin && (op == Tk::plusequal || op == Tk::minusequal) &&
+           ast::is_pointer(in_, type);
+  }
+
+  enum class FieldUse { store, link, link_value, callback, comparison, scalar, pointer_argument, update,
                         indexed_member, indexed_read, indirect_store };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
-    if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update ||
+    if (use == FieldUse::scalar || use == FieldUse::pointer_argument || use == FieldUse::update ||
         use == FieldUse::indexed_read)
       return unsupported_scalar_member_base;
     if (use == FieldUse::link_value) return unsupported_link_value_base;
@@ -1628,7 +1652,7 @@ private:
                         (guard && integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
     // element of a field lvalue. Never treat an array as a callee.
-    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::context || use == FieldUse::indexed_member) &&
+    const bool array = (use == FieldUse::scalar || guard || use == FieldUse::pointer_argument || use == FieldUse::indexed_member) &&
                        kind() != Tk::l_paren && ast::is_array(in_, type);
     // N3096 §§6.3.2.1, 6.5.3.2. Read the pointer, not the structure.
     // The ordinary dereference retains pointee const for the store check.
@@ -1662,8 +1686,8 @@ private:
     } else if (array) {
       if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
         return reject(unsupported_scalar_member_type);
-    } else if (use == FieldUse::context) {
-      if (member->field.bit_width || !context_pointer(type)) return reject(unsupported_context_member_type);
+    } else if (use == FieldUse::pointer_argument) {
+      if (member->field.bit_width || !admitted_call_pointer(in_, type)) return reject(unsupported_context_member_type);
     } else if (scalar) {
       if (!integer || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
@@ -1686,14 +1710,18 @@ private:
       if (!record_pointer(in_, type) || sema::Types::is_volatile(type))
         return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_assignment_member_type);
     } else {
-      if (kind() != Tk::equal && builtin != ast::Builtin::int_ && !short_field_addition(type, begin, kind()))
+      const bool displacement = pointer_field_step(type, begin, kind());
+      if (kind() != Tk::equal && builtin != ast::Builtin::int_ && !displacement &&
+          !short_field_addition(type, begin, kind()))
         return failure(expected_member_assignment_operator);
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
+      if (displacement && !admitted_integer_object(in_, ast::pointee_of(in_, type)))
+        return reject(unsupported_assignment_member_type);
       const bool character_pointer = ast::is_pointer(in_, type) &&
           ast::without_cv(ast::pointee_of(in_, type)) == ast::builtin(in_, ast::Builtin::char_) &&
           !sema::Types::is_volatile(ast::pointee_of(in_, type));
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
-          (!integer_store && !character_pointer &&
+          (!integer_store && !displacement && !character_pointer &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
@@ -1754,7 +1782,7 @@ private:
     while (value && (kind() == Tk::arrow || kind() == Tk::period)) {
       value = field_member(*value, begin, depth, use);
       if (value && kind() == Tk::period && in_.types.is<ast::TClass>(value->type)) continue;
-      if (use == FieldUse::scalar || use == FieldUse::context || use == FieldUse::update ||
+      if (use == FieldUse::scalar || use == FieldUse::pointer_argument || use == FieldUse::update ||
           use == FieldUse::indexed_read) break;
       if ((use == FieldUse::comparison || use == FieldUse::callback) && kind() != Tk::arrow) break;
     }
@@ -2070,7 +2098,8 @@ private:
     return sizeof_value(operand, begin, type_at, bounds);
   }
 
-  Expression unary(u32& depth, SlotAddress slot_address = SlotAddress::none) {
+  Expression unary(u32& depth, SlotAddress slot_address = SlotAddress::none,
+                   std::optional<ast::QualType> enum_parameter = std::nullopt) {
     const u32 begin = pos_;
     // C cast-expressions and unary prefix operators associate to the
     // right (N3096 §§6.5.3, 6.5.4). A parenthesis without a type specifier
@@ -2099,7 +2128,10 @@ private:
         u32 next = pos_ + 1;
         using enum IntExpressionProblem;
         type_specifiers(specs, next);
-        if (next == pos_ + 1) break;
+        if (next == pos_ + 1) {
+          if (enum_parameter && pos_ == begin) return failure_at(next, unsupported_body_int_cast_type);
+          break;
+        }
         const auto type = specs.resolve(in_);
         if (!type) return failure_at(type.error().token, unsupported_body_int_cast_type);
         if (!*type) return failure_at(pos_ + 1, unsupported_body_int_cast_type);
@@ -2109,7 +2141,13 @@ private:
         const auto base = ast::builtin_of(in_, destination);
         // Only a whole equality operand may introduce a typed callback
         // null. A qualified alias or a general cast remains unsupported.
-        if (callback_pointer(destination) && record_operand_site_ == pos_ + 1) {
+        // N3096 §§6.5.2.2, 6.5.4. Only the outermost explicit
+        // cast can supply the nominal parameter. Reuse the ordinary
+        // unary operand, conversion and source span below.
+        if (enum_parameter && pos_ == begin) {
+          if (!in_.same_type(ast::without_cv(destination), *enum_parameter))
+            return failure_at(pos_ + 1, unsupported_body_int_cast_type);
+        } else if (callback_pointer(destination) && record_operand_site_ == pos_ + 1) {
           if (ast::cv_of(destination) != ast::Cv::none || next != pos_ + 2 || end_ - next < 2 ||
               region_.tokens[next].kind != Tk::r_paren || region_.tokens[next + 1].kind != Tk::int_lit)
             return failure_at(pos_ + 1, unsupported_callback_null_cast);
@@ -2609,7 +2647,8 @@ private:
       // Its usual arithmetic conversions and store also apply to members.
       const bool field_compound = op != A::assign &&
           (type == ast::builtin(in_, ast::Builtin::int_) ||
-           (member && ast::cv_of(type) == ast::Cv::none && short_field_addition(type, start, kind())));
+           (member && ast::cv_of(type) == ast::Cv::none &&
+            (short_field_addition(type, start, kind()) || pointer_field_step(type, start, kind()))));
       if ((value->member_declaration && !field_store && !field_compound) ||
           (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))

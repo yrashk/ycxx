@@ -603,6 +603,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.1/7, 6.3.1.3, 6.7.10/12. Resolve a visible
     // enumerator at its own type before the assignment conversion.
     auto calls = call_context(admitted_integer_object(in, type) || in.types.is<ast::TEnum>(type));
+    if (enum_call && in.types.is<ast::TEnum>(type)) calls.enum_call.emplace(*enum_call);
     calls.destination = type;
     const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
                                               ResolveIntLocal{read}, &calls);
@@ -1155,8 +1156,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
       // the same saved bindings and slot lifetimes as scalar locals.
       // Keep switch entry out until bypassed pointer initialization is modeled.
-      if (*resolved || storage != eof || scope.switch_entry ||
-          (!returns_record_pointer && !returns_void && function.ret != ast::builtin(in, ast::Builtin::int_)))
+      if (*resolved || storage != eof || scope.switch_entry || returns_record)
         return failure(unsupported_local_declarator, pos);
       if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
       const auto found = lookup_struct ? lookup_struct->named(begin + pos, alias) : std::nullopt;
@@ -1517,7 +1517,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // the nominal enum result. Only ordinary statements supply store,
     // never a for clause. The call checks its closing boundary.
     const bool assignment_start = kind(at) == identifier && kind(at + 1) == equal;
-    if (int_body && first && (call_start || assignment_start) && store && enum_call)
+    if (first && (call_start || assignment_start) && store && enum_call)
       calls.enum_call.emplace(*enum_call);
     if (store) {
       calls.record_store.emplace(*store);

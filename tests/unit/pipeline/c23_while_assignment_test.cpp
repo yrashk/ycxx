@@ -747,7 +747,8 @@ void discarded_enum_calls() {
     session.db().set<pp::FileContent>(pp::path_id(header), text);
   };
   const auto inspect = [&](pl::Session& session, const ast::Target& target,
-                           std::string_view declarations, unsigned stamp) {
+                           std::string_view declarations, unsigned stamp, std::string_view void_source = {}) {
+    const auto source = void_source.empty() ? std::string_view(original) : void_source;
     const auto& unit = session.get<pl::TuUnit>(tu);
     const auto callee = std::ranges::find(unit.entities, std::string_view("publish_reply"), &pl::Entity::name);
     if (unit.functions.size() != 1 || callee == unit.entities.end()) return false;
@@ -789,16 +790,16 @@ void discarded_enum_calls() {
     const auto at = [&](ast::u32 offset) {
       return session.byte_offset(tu, {definition.item, definition.body_offset + offset});
     };
-    const auto use = original.find("publish_reply");
+    const auto use = source.find("publish_reply");
     const auto call_at = statements[1].at + expression.at;
-    if (at(call_at) != use || at(call_at + tree.width(expression.id) - 1) != original.find(')', use) ||
-        at(call_at + arguments[0].at) != original.find("&observed", use) ||
-        at(call_at + arguments[1].at) != original.find(", observed", use) + 2 ||
-        at(call_at + arguments[2].at) != original.find("DispatchStamp", use) ||
-        at(statements[1].at + tree.width(statements[1].id) - 1) != original.find(';', use)) return false;
+    if (at(call_at) != use || at(call_at + tree.width(expression.id) - 1) != source.find(')', use) ||
+        at(call_at + arguments[0].at) != source.find("&observed", use) ||
+        at(call_at + arguments[1].at) != source.find(", observed", use) + 2 ||
+        at(call_at + arguments[2].at) != source.find("DispatchStamp", use) ||
+        at(statements[1].at + tree.width(statements[1].id) - 1) != source.find(';', use)) return false;
     for (auto name : {"publish_reply", "DispatchStamp"}) {
       const auto site = session.get<pl::DefinitionAt>(
-          {tu, pp::path_id(file), static_cast<ast::u32>(original.find(name))});
+          {tu, pp::path_id(file), static_cast<ast::u32>(source.find(name))});
       if (!site || site->path != header || site->offset != declarations.find(name)) return false;
     }
 
@@ -820,6 +821,7 @@ void discarded_enum_calls() {
       if (std::ranges::contains(body.operands_of(ir::NodeId(i)), results.back())) return false;
     const auto end = body.terminator(ir::BlockId{0});
     const auto returned = body.operands_of(end);
+    if (!void_source.empty()) return body.node(end).op == ir::Op::ret && returned.size() == 1;
     if (body.node(end).op != ir::Op::ret || returned.size() != 2 || body.value(returned.back()).param) return false;
     const auto load = ir::NodeId(body.value(returned.back()).def);
     const auto read = body.operands_of(load);
@@ -893,9 +895,12 @@ void discarded_enum_calls() {
       const auto bare_guard = std::string(include) +
           "int probe(int code) { if (publish_reply(0, code, DispatchStamp)) return 1; return 2; }\n";
       rejects(records, bare_guard, bare_guard.find("))") + 1, "C enum call guard requires '==' or '!='");
-      const auto outside_int = std::string(include) +
-          "void probe(int code) { publish_reply(0, code, DispatchStamp); }\n";
-      rejects(records, outside_int, outside_int.find("publish_reply"), {});
+      const auto outside_int = replacing(replacing(original, "int probe", "void probe"),
+                                         "return observed;", "return;");
+      put_header(warm, records);
+      install(warm, outside_int);
+      check(object(warm) && inspect(warm, *target, records, 17, outside_int),
+            "a void caller discards the same nominal enum call result");
       const auto hidden = replacing(original, "int probe(int code)", "int probe(int code, int publish_reply)");
       rejects(records, hidden, hidden.rfind("publish_reply"), {});
       for (const auto clause : {"for (publish_reply(&observed, observed, DispatchStamp); 0; ) {}",

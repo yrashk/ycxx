@@ -204,8 +204,11 @@ void body_enum_operands() {
          "Mode", c23::IntReturnBodyProblem::self_initializer);
   reject("enum { Mode = 11 }; int take(int); int f(void) { int Mode = take(Mode); return 0; }",
          "Mode", c23::IntReturnBodyProblem::self_initializer);
-  reject("enum { Mode = 11 }; int take(unsigned long); int f(void) { return take(Mode); }",
-         "Mode", CallProblem::unsupported_argument);
+  const auto wide = pp::preprocess(session,
+      "enum { Mode = 11 }; int take(unsigned long); int f(void) { return take(Mode); }", path);
+  const auto converted = analyze(wide.region);
+  check(wide.diags.empty() && converted && converted->body_enumerators.size() == 1,
+        "an unsigned long parameter retains the ordinary enumerator binding");
   reject("enum Fixed : unsigned char { Mode }; int take(int); int f(void) { return take(Mode); }",
          "Mode", CallProblem::unsupported_argument);
   reject("enum Fixed : unsigned char { Mode }; int f(void) { return Mode; }",

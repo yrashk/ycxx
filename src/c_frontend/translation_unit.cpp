@@ -811,8 +811,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto group = functions.lookup(name);
     const auto found = enum_integers.find(types.enum_of(type));
     return EnumCallResult{
-        group && found != enum_integers.end() && found->second.tagless &&
-            found->second.compatible == ast::builtin(in, ast::Builtin::int_) && ast::cv_of(type) == ast::Cv::none,
+        group && found != enum_integers.end() && found->second.tagless && ast::cv_of(type) == ast::Cv::none
+            ? std::optional{found->second.compatible} : std::nullopt,
         group && group->first_distinct ? std::optional{group->first_distinct->at.offset} : std::nullopt};
   };
   const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||
@@ -3169,7 +3169,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_volatile_structure_copy: return "volatile C structure assignment is not supported";
       case incomplete_subscript_element: return "C subscript requires a complete structure element type";
       case unsupported_scalar_member_base: return "C scalar member read requires a visible complete struct";
-      case unsupported_context_member_type: return "C context argument requires a nonvolatile void pointer field";
+      case unsupported_context_member_type: return "C argument requires a supported nonvolatile pointer field";
       case context_discards_qualifiers: return "C context argument discards pointed-to qualifiers";
       case unsupported_indirect_store_member:
         return "C indirect member store supports only simple assignment through a nonvolatile pointer "
