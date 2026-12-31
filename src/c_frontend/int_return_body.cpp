@@ -1645,13 +1645,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto close = clause_end(at + 2);
     return kind(close) == r_paren && kind(close + 1) == semi && kind(close + 2) == kw_return;
   };
-  const auto condition = [&](u32 condition_at, u32 close_paren, bool returning_guard = false)
+  const auto condition = [&](u32 condition_at, u32 close_paren, bool straight_if = false)
       -> std::expected<ast::NodeId, IntReturnBodyError> {
     // N3096 §§6.8.4.1, 6.8.5. Scalar conditions use ordinary names
     // regardless of the enclosing function's return type.
     auto calls = call_context(true);
-    if (returning_guard) {
-      calls.assigned_slot.emplace(assigned_slot);
+    // N3096 §§6.3.2.1, 6.5.2.3. The preceding assignment dominates
+    // a straight-line field test independently of what its arm does.
+    if (straight_if) calls.assigned_slot.emplace(assigned_slot);
+    if (straight_if && starts_returning_arm(close_paren + 1)) {
       calls.returning_guard = true;
       if (enum_call) calls.enum_call.emplace(*enum_call);
     }
@@ -1915,8 +1917,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return std::unexpected(IntReturnBodyError{begin + close, IntExpressionProblem::unsupported_token});
     if (kind(close) != r_paren) return failure(looping ? expected_while_close_paren : expected_if_close_paren, close);
     // A jump into a loop below a nested guard can reach it on a back edge.
-    const bool returning_guard = straight && token == kw_if && starts_returning_arm(close + 1);
-    const auto test = condition(control + 2, close, returning_guard);
+    const auto test = condition(control + 2, close, straight && token == kw_if);
     if (!test) return std::unexpected(test.error());
     const ast::Child truth{*test, control + 2 - at};
     if (post_test) {

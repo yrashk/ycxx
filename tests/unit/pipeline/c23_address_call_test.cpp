@@ -11729,6 +11729,76 @@ void named_enum_results() {
         front.messages.front().offset == missing.find("Missing"), missing);
 }
 
+// #4763. N3096 §§6.3.2.1, 6.5.2.3 and 6.8.4.1. The first
+// assignment reaches the controlling expression on every admitted path.
+void assigned_pointer_field_conditions() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string user = "struct Hidden; struct User { struct Hidden *opaque; };\n";
+  const auto first = user + "typedef struct State { int active; int pad; } State;\n";
+  const auto moved = user + "typedef struct State { int pad; int active; } State;\n";
+  const std::string start = "int test(struct User *s, int n) { State *p; ";
+  const std::string assign = "p = (State *)s->opaque; ";
+  const std::string tail = "if (p->active) n = 7; return n; }\n";
+  const auto root = field_include + start + assign + tail;
+  field_edits(root, first, moved,
+      {{user + "typedef struct State { int other; } State;\n", "active"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 3 || !(slots[2].flags & ast::local_flag::indeterminate) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 4 || !tree.is<ast::If>(body[2].id)) return false;
+    auto expr = tree.get<ast::If>(body[2].id).condition;
+    const auto at = fn.body_offset + body[2].at + expr.at;
+    for (auto kind : {ast::ConversionKind::boolean, ast::ConversionKind::lvalue_to_rvalue}) {
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(expr.id);
+      if (cast.conversion != kind) return false;
+      expr = cast.operand;
+    }
+    if (!tree.is<ast::Member>(expr.id)) return false;
+    const auto field = tree.get<ast::Member>(expr.id);
+    const auto ordinal = layout == first ? 0u : 1u;
+    if (!field.arrow || field.field != ordinal || field.info.type != ast::builtin(in, ast::Builtin::int_) ||
+        field.info.category != ast::ValueCategory::lvalue || !tree.is<ast::ImplicitConversion>(field.object.id))
+      return false;
+    const auto read = tree.get<ast::ImplicitConversion>(field.object.id);
+    const auto pos = root.find("active");
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+        tree.get<ast::LocalRef>(read.operand.id).local != 2 || s.byte_offset(tu, {fn.item, at + 2}) != pos ||
+        !site || site->path != field_header || site->offset != layout.find("active")) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    const auto branch = g.terminator(ir::BlockId{0});
+    if (g.node(branch).op != ir::Op::cond_br || std::ranges::count(g.nodes, ir::Op::ptr_member, &ir::Node::op) != 2)
+      return false;
+    const auto truth = ir::NodeId(g.value(g.operands_of(branch).front()).def);
+    if (g.node(truth).op != ir::Op::tobool) return false;
+    const auto load = ir::NodeId(g.value(g.operands_of(truth).front()).def);
+    if (g.node(load).op != ir::Op::load) return false;
+    const auto member = ir::NodeId(g.value(g.operands_of(load)[1]).def);
+    return g.node(member).op == ir::Op::ptr_member && g.imms_of(member).back() == ir::encode({ir::Step::field, ordinal});
+  }, field_include + start + "p = reinterpret_cast<State *>(s->opaque); " + tail);
+  pl::Session s;
+  for (const auto& prefix : {std::string{}, "if (n) { " + assign + "} ",
+                             "if (n) goto use; " + assign + "use: ", "State *q; " + assign}) {
+    auto text = first + start + prefix + tail;
+    if (prefix.starts_with("State")) text.replace(text.find("p->active"), 1, "q");
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find("->active") - 1, text);
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -20118,6 +20188,7 @@ int main(int argc, char** argv) {
     forward_enum_parameters();
     opaque_field_first_assignment();
     named_enum_results();
+    assigned_pointer_field_conditions();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
