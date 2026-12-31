@@ -1022,7 +1022,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // reference independently of the shared nominal layout.
         if (!inline_record) {
           const auto use = kind(type_site) == identifier ? type_site : type_site + 1;
-          result.member_record_types.emplace_back(use, record_declaration->offset);
+          result.record_type_uses.emplace_back(use, record_declaration->offset);
         }
         // Bound the longest by-value path, even for one-byte records.
         constexpr u32 max_record_depth = 64;
@@ -2707,6 +2707,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
       // Each comma starts another declarator over the original
       // specifiers. Pointer qualifiers and bounds apply to that alias alone.
+      // Bind the written specifier once, before any declarator adds a
+      // name. Navigation follows each synonym, not the canonical tag.
+      if (alias_specifier && (record_alias || record_pointer(in, **type))) {
+        const auto& binding = typedefs.at(name_at(*alias_specifier));
+        result.record_type_uses.emplace_back(*alias_specifier, binding.at.offset);
+      }
       const bool named_union = record_kind == kw_union;
       const auto first = pos;
       for (;;) {

@@ -70,6 +70,29 @@ struct PublishedRecordAliasProbe {
   }
 };
 
+// #3794. Adapt 47ced24a6 to inspect both steps of a bare synonym
+// chain in the active target world, including before tag completion.
+struct RecordSynonymTargets {
+  using Key = pl::TuId;
+  using Value = std::vector<ast::QualType>;
+  static ycxx::engine::query_task<Value> run(ycxx::engine::Ctx& cx, Key tu) {
+    const auto& front = co_await cx.fetch<pl::TuFront>(tu);
+    if (front.has_errors()) co_return Value{};
+    const auto& source = cx.fetch<pp::SourceOf>(pl::tu_file(cx, tu));
+    auto& world = *pl::universe().world_for(*source.config.target);
+    constexpr std::array names{"First", "Second", "Alias", "View"};
+    Value result;
+    for (const auto& [id, at] : front.declared) {
+      const auto* entry = world.entities.find(id);
+      if (!entry || entry->kind != ycxx::sema::EntityKind::type_alias) continue;
+      if (result.size() == names.size() || world.ins.names.spelling(entry->name) != names[result.size()] ||
+          entry->linkage != ast::Linkage::none) co_return Value{};
+      result.push_back(world.ins.canonical(entry->type));
+    }
+    co_return result;
+  }
+};
+
 // #3633. Query the ordinary enum shape even without an enumerator list.
 struct FixedEnumLayoutProbe {
   using Key = pl::TuId;
@@ -3498,6 +3521,86 @@ void pointer_alias_members(const ast::Target& target) {
   signature(warm, "int");
   check(first && inspect(warm, ast::Builtin::int_, ast::Cv::volatile_, 2) == first &&
         warm.get<pl::Tu>({tu}).object == object, "repair restores the original aliases, layout and native object");
+}
+
+// #3794. N3096 §§6.2.1/7, 6.7.2.3, 6.7.8/3. Completion of First
+// must never supply a layout for Second, even after a synonym edit.
+void bare_record_alias_rebinding(const ast::Target& target, ast::Compatibility mode) {
+  using Layout = c23_tentative_object_test::RecordLayoutProbe;
+  using Targets = c23_tentative_object_test::RecordSynonymTargets;
+  const std::string tags = "typedef struct First First;\ntypedef struct Second Second;\n";
+  const std::string body = "struct First { int value; };\n";
+  const std::string suffix = "typedef Alias View;\n";
+  const auto opaque = tags + "typedef First Alias;\n" + suffix;
+  const auto complete = opaque + body;
+  const auto qualified = tags + "typedef const First Alias;\n" + suffix + body;
+  const auto rebound = tags + "typedef const Second Alias;\n" + suffix + body;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  using Ids = std::array<ast::Fp128, 6>;
+  const auto observe = [&](pl::Session& session, const std::string& text, bool second, ast::Cv cv)
+      -> std::optional<Ids> {
+    session.set_source(tu, "synonym.c", text, "synonym.o", {}, config);
+    const auto& front = session.get<pl::TuFront>(tu);
+    const auto& native = session.get<pl::Tu>({tu});
+    const bool defined = text.ends_with(body);
+    if (front.has_errors() || front.declared.size() != (defined ? 7u : 6u) || !native.errors.empty() ||
+        !native.object || !native.object->symbols.empty() ||
+        std::ranges::any_of(native.object->sections, [](const auto& section) { return !section.relocs.empty(); }))
+      return std::nullopt;
+    const std::array sites{text.find("First"), text.find("First;"), text.find("Second"),
+                           text.find("Second;"), text.find("Alias;"), text.find("View;")};
+    auto& in = session.interners();
+    Ids ids;
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      const auto& [entity, at] = front.declared[i];
+      if (session.byte_offset(tu, at) != sites[i]) return std::nullopt;
+      ids[i] = in.entities.fp(entity);
+    }
+    const auto resolves = [&](std::string_view use, std::size_t declaration) {
+      const auto site = session.get<pl::DefinitionAt>(
+          {tu, pp::path_id("synonym.c"), ast::u32(text.find(use))});
+      return site && site->path == "synonym.c" && site->offset == declaration;
+    };
+    if (!resolves(second ? "Second Alias;" : "First Alias;", sites[second ? 3 : 1]) ||
+        !resolves("Alias View;", sites[4])) return std::nullopt;
+    const auto a = in.intern_type(ast::TClass{front.declared[0].first});
+    const auto b = in.intern_type(ast::TClass{front.declared[2].first});
+    const auto selected = in.qualified(second ? b : a, cv);
+    if (in.same_type(a, b) || ids[4] == ids[5] || session.get<Targets>(tu) != Targets::Value{a, b, selected, selected})
+      return std::nullopt;
+    const auto& shapes = front.shapes.classes;
+    if (defined) {
+      if (shapes.size() != 1 || shapes.front().entity != front.declared[0].first ||
+          session.get<Layout>(tu) != Layout::Value{4, 4, 0}) return std::nullopt;
+    } else if (!shapes.empty()) return std::nullopt;
+    return ids;
+  };
+  pl::Session warm;
+  const auto edit = [&](const std::string& text, bool second, ast::Cv cv) {
+    pl::Session cold;
+    const auto ids = observe(warm, text, second, cv);
+    check(ids && ids == observe(cold, text, second, cv) &&
+          warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "cold and resident tags and synonyms retain their own sites, canonical targets and empty objects");
+    return ids;
+  };
+  const auto first = edit(opaque, false, ast::Cv::none);
+  const auto completed = edit(complete, false, ast::Cv::none);
+  const auto frozen = edit(qualified, false, ast::Cv::const_);
+  const auto other = edit(rebound, true, ast::Cv::const_);
+  const auto rebinds = [](Ids before, const Ids& after) {
+    if (before[4] == after[4] || before[5] == after[5]) return false;
+    before[4] = after[4];
+    before[5] = after[5];
+    return before == after;
+  };
+  check(first && completed == first && frozen && other && rebinds(*first, *frozen) && rebinds(*frozen, *other),
+        "completion preserves the chain while CV and nominal changes rebind both synonyms alone");
+  check(edit(complete, false, ast::Cv::none) == completed && edit(opaque, false, ast::Cv::none) == first,
+        "removing the qualifier, retargeting and withdrawing completion restore the initial bindings");
 }
 
 // #3641, N3096 §§6.2.3, 6.7.2.3 and 6.7.8. Adapt 2269e9e9f
@@ -11091,6 +11194,7 @@ int main() {
       pointer_alias_lists(*target, mode);
       record_link_lists(*target, mode);
       named_struct_pointer_chains(*target, mode);
+      bare_record_alias_rebinding(*target, mode);
       record_typedef_pointer_members(*target, mode);
       function_member_edits(*target, mode);
       grouped_callback_edits(*target, mode);

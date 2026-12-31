@@ -154,7 +154,7 @@ struct SemaResult {
   std::vector<std::pair<std::uint32_t, std::uint32_t>> assertion_enumerators;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> member_bound_enumerators;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> body_enumerators;
-  std::vector<std::pair<std::uint32_t, std::uint32_t>> member_record_types;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> record_type_uses;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> enum_tag_uses;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> layout_references;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> local_struct_tags;
@@ -4425,8 +4425,8 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   // declarations still matter for navigation after value-only edits.
   for (const auto& site : sema.body_enumerators)
     place_reference(site, "C body enumerator");
-  for (const auto& site : sema.member_record_types)
-    place_reference(site, "C member record type");
+  for (const auto& site : sema.record_type_uses)
+    place_reference(site, "C record type");
   for (const auto& site : sema.layout_references)
     place_reference(site, "C layout reference");
   for (const auto& site : sema.enum_tag_uses)
