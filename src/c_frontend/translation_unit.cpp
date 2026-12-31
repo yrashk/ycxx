@@ -1053,6 +1053,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const bool record_links = kind(pos) == star && !record_declaration && struct_referent(member_type, true);
       const bool ordinary_list = !is_union && !parent &&
                                  (scalar_base || ast::is_pointer(in, member_type) || record_links);
+      // N3096 §6.7.2.1. Only the specifiers are shared. Derive each
+      // field's pointer, width and plain-int signedness independently.
+      const bool bit_field_list = ordinary_list && !block;
       for (bool after_comma = false; ; after_comma = true) {
         auto field_type = member_type;
         const auto declarator = pos;
@@ -1089,7 +1092,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         auto field = *layout;
         const bool pointer_array = kind(pos) == l_square && ast::is_pointer(in, field_type);
         if (kind(pos) == colon) {
-          if (after_comma) return failure(pos, unsupported_member_declarator);
+          if (after_comma && !bit_field_list) return failure(pos, unsupported_member_declarator);
           const auto colon_at = pos++;
           if (is_union && unnamed) return failure(colon_at, unsupported_union_bit_field);
           if (!native_layout) return failure(colon_at, unsupported_bit_field_target);
@@ -1102,7 +1105,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // A block may hide those bindings, so keep its literal subset.
           const auto start = pos;
           const auto end = initializer_end(tokens, start, semi);
-          if (kind(end) == comma) return failure(end, unsupported_bit_field_width);
+          if (kind(end) == comma && !bit_field_list) return failure(end, unsupported_bit_field_width);
           if (end == start || end - start > ast::max_node_index / 8 ||
               (block && (end != start + 1 || kind(start) != int_lit)))
             return failure(start, unsupported_bit_field_width);
@@ -1128,6 +1131,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             if (!first_padding) first_padding = colon_at;
             padding.push_back({u32(members.size()), field_type, width});
             placements.push_back(ast::unnamed_bit_field_placed(field, target, compatibility, width, 0));
+            if (kind(pos) == comma && bit_field_list) {
+              ++pos;
+              continue;
+            }
             if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
             ++pos;
             break;

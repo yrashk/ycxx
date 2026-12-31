@@ -11227,8 +11227,15 @@ void multiple_member_declarators() {
         reject(prefix + "*left[2], *right; };", ",");
       }
       reject("union R { int *p, *q; };", ",");
-      reject("struct R { int a,b:2; };", ":");
-      reject("struct R { int a:2,b; };", ",");
+      // #4825. N3096 §6.7.2.1. Either ordinary member may be first.
+      for (const auto text : {"struct R { int a,b:2; };", "struct R { int a:2,b; };"}) {
+        const auto input = pp::preprocess(session, text, file);
+        const auto unit = analyze(input.region);
+        check(input.diags.empty() && unit && unit->records.size() == 1 &&
+              unit->records.front().members.size() == 2, "ordinary and bit-field declarators share specifiers");
+      }
+      reject("struct R { int a:2,*b:3; };", ":");
+      reject("struct R { int a:2,:0,; };", "; };");
       reject("typedef union { int a,b; } R;", ",");
     }
   }

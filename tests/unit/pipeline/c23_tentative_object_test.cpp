@@ -6143,6 +6143,27 @@ void static_bit_field_edits(const ast::Target& target, ast::Compatibility mode) 
   }
 }
 
+// #4825. N3096 §6.7.2.1. Unnamed fields occupy layout space only.
+void bit_field_list_edits(const ast::Target& target, ast::Compatibility mode) {
+  using c23_tentative_object_test::RecordBitFieldProbe;
+  pl::Session warm;
+  const auto root = "#include \"bits.h\"\n";
+  const auto path = pp::path_id("/c23-named-int-bit-fields/bits.h");
+  bit_field_source(warm, root, target, mode);
+  for (bool moved : {false, true, false}) {
+    pl::Session cold;
+    bit_field_source(cold, root, target, mode);
+    const std::string text = moved ? "struct Bits { unsigned lo:3, :0, hi:5, end; };\n"
+                                   : "struct Bits { unsigned lo:3, :2, hi:5, end; };\n";
+    const auto expected = moved ? RecordBitFieldProbe::Value{{0, 0, 3}, {4, 0, 5}, {8, 0, 0}}
+                                : RecordBitFieldProbe::Value{{0, 0, 3}, {0, 5, 5}, {4, 0, 0}};
+    for (auto* s : {&warm, &cold}) {
+      s->db().set<pp::FileContent>(path, text);
+      check(s->get<RecordBitFieldProbe>(tu) == expected, "a separator moves later fields without consuming a name");
+    }
+  }
+}
+
 
 // #4500. N3096 §§6.6, 6.7.10 and 6.9.2. A designator resets the
 // cursor. An override changes just that field, not the preceding clauses.
@@ -11811,6 +11832,7 @@ int main() {
       extern_record_edits(*target, mode);
       static_record_edits(*target, mode);
       static_bit_field_edits(*target, mode);
+      bit_field_list_edits(*target, mode);
       published_record_reads(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);
