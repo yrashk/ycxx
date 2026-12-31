@@ -171,6 +171,21 @@ int main() {
           body.error().token == body_end(input.region) - 1), "bound exit cleanup expansion for hidden objects");
   }
 
+  // #4904. Each sibling pays for its own early exits. Neither can
+  // borrow the complete cleanup budget a second time.
+  for (int count : {128, 129}) {
+    std::string block = "{";
+    for (int i = 0; i < 255; ++i) block += "if (n) return 1;";
+    for (int i = 0; i < count; ++i) block += "n += (int){1};";
+    block += "}";
+    const auto text = "int f(void) { int n = 0;" + block + block + "return n; }";
+    const auto input = pp::preprocess(text, "nested-literal-exits.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && (count == 128 ? body.has_value() :
+          !body && has_problem(body.error(), IntReturnBodyProblem::body_too_large)),
+          "sibling literal cleanup costs accumulate across the body");
+  }
+
   const auto pp_arithmetic = pp::preprocess("int answer(void) { return (2+3)*4; }", "arithmetic.c");
   const auto arithmetic = analyze(pp_arithmetic.region);
   check(arithmetic.has_value(), "analyze a grouped integer return using the shared body emitter");

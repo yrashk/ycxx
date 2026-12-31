@@ -3975,7 +3975,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*problem) {
       using enum IntExpressionProblem;
       case unsupported_compound_literal_context:
-        return "C compound literal currently needs an evaluated operand in the outer function block";
+        return "C compound literal currently needs an evaluated operand in a supported compound statement";
       case unsupported_compound_literal_type:
         return "unsupported C compound literal type (expected unqualified int or a supported structure)";
       case incomplete_compound_literal_type:

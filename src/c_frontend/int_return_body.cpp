@@ -524,6 +524,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     bool switch_entry;
     u32 automatic_elements = 0;
     u32 first_local = 0;
+    std::vector<ast::Child>* literal_storage = nullptr;
   };
   // A block token identifies its scope even among siblings. Its last
   // automatic slot uniquely identifies the prefix of declarations in it.
@@ -1449,7 +1450,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §§6.2.4, 6.5.2.5. Each expanded occurrence owns one
   // unnamed local per activation. Its lifetime starts before any label
   // or branch. The initializer remains in the written expression.
-  std::vector<ast::Child> literal_storage;
+  u32 returns_seen = 0;
   const auto literal_record = [&](u32 tag, u32 brace) -> std::expected<IntExpression, IntExpressionError> {
     using enum IntExpressionProblem;
     // N3096 §§6.2.3, 6.5.2.5. Only an explicit struct specifier
@@ -1487,7 +1488,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return IntExpression{init->node, record->type};
   };
-  const auto publish_literals = [&](const LiteralStorage& pending, u32 at) -> std::expected<void, IntReturnBodyError> {
+  const auto publish_literals = [&](Scope& owner, const LiteralStorage& pending, u32 at) -> std::expected<void, IntReturnBodyError> {
     const auto count = pending.slots.size();
     if (!count) return {};
     // Earlier labels and gotos also carry these block-entry lifetimes.
@@ -1500,7 +1501,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto declaration = builder.add(ast::LocalVar{slot, {}, ast::EntityId::none}, 0);
       locals.push_back({name, type, ast::EntityId::none, declaration, ast::local_flag::indeterminate});
       const auto storage = builder.add(ast::DeclStmt{builder.list({{declaration, 0}})}, 0);
-      literal_storage.push_back({storage, 0});
+      owner.literal_storage->push_back({storage, 0});
     }
     return {};
   };
@@ -1716,7 +1717,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // on each entry. A static list supplies the image before startup.
       const bool record_array = tagged && type == base && kind(pos + 1) == l_square;
       const bool record_init = tagged && type == base && kind(pos + 1) == equal;
-      const bool literal_copy = record_init && !scope.nested && kind(pos + 2) == l_paren;
+      const bool literal_copy = record_init && scope.literal_storage && kind(pos + 2) == l_paren;
       const bool record_copy = literal_copy || (record_init && (kind(pos + 2) == identifier || kind(pos + 2) == star));
       const bool record_list = record_init && kind(pos + 2) == l_brace;
       // N3096 §§6.2.5, 6.7.10. The positional view exposes exactly
@@ -1932,7 +1933,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.2.4, 6.5.2.5. The pointer can outlive its
       // initializer. Keep the unnamed object in the same block-entry
       // storage as literals in assignments and structure copies.
-      const bool pointer_init = !scope.nested && !is_static && ast::is_pointer(in, type);
+      const bool pointer_init = scope.literal_storage && !is_static && ast::is_pointer(in, type);
       LiteralStorage pending{literal_record};
       const auto init = record_list ? record_initializer(name, *tagged, pos, is_static)
                       : record_array ? record_array_initializer(index, name_token, pos, *tagged, is_static)
@@ -1971,7 +1972,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         vars.push_back({local.decl, first - at});
       }
       // Publish before the next declarator reserves its own local index.
-      if (const auto stored = publish_literals(pending, name_token); !stored)
+      if (const auto stored = publish_literals(scope, pending, name_token); !stored)
         return std::unexpected(stored.error());
       if (kind(pos++) == semi) break;
     }
@@ -2301,7 +2302,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // A label preserves its enclosing block. Unbraced control
     // substatements have their own scope and receive no allocator.
     LiteralStorage pending{literal_record};
-    auto* literals = block && !block->nested && !enclosing ? &pending : nullptr;
+    auto* literals = block && block->literal_storage ? &pending : nullptr;
     const bool straight = !enclosing && nesting == path.size();
     if (!label && expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
@@ -2320,15 +2321,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       auto result = operation_statement(at, *semicolon, OperationSite::statement, store, literals);
       if (!result) return result;
-      if (const auto stored = publish_literals(pending, at); !stored) return std::unexpected(stored.error());
+      if (literals) {
+        if (const auto stored = publish_literals(*block, pending, at); !stored) return std::unexpected(stored.error());
+      }
       return result;
     }
     if (token == kw_return) {
+      ++returns_seen;
       const auto semicolon = return_end(at);
       if (!semicolon) return std::unexpected(semicolon.error());
       const auto result = build_return(at, *semicolon, allow_assigned_reads(enclosing), literals);
       if (!result) return std::unexpected(result.error());
-      if (const auto stored = publish_literals(pending, at); !stored) return std::unexpected(stored.error());
+      if (literals) {
+        if (const auto stored = publish_literals(*block, pending, at); !stored) return std::unexpected(stored.error());
+      }
       return std::pair{*result, *semicolon + 1};
     }
     if (token != l_brace && token != kw_if && token != kw_while && token != kw_for && token != kw_do &&
@@ -2393,6 +2399,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool outer = nesting == 0;
       path.push_back({at});
       Scope scope{outer ? 0u : at, !outer, {}, enclosing && enclosing->selection};
+      // Each Compound owns its entry declarations. Switch dispatch
+      // and loop re-entry need additional bypass accounting.
+      const auto prior_returns = returns_seen;
+      std::vector<ast::Child> literal_storage;
+      if (!enclosing) scope.literal_storage = &literal_storage;
       scope.first_local = u32(locals.size());
       std::vector<ast::Child> children;
       if (outer && !predefined.empty())
@@ -2415,13 +2426,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (tail == ast::NodeId::none || ast::kind_of(tail) != ast::Nodes::index_of<ast::Return>())
           return failure(unsupported_statement, next);
       }
-      if (outer && !literal_storage.empty()) {
+      if (!literal_storage.empty()) {
         // Every exit, including a return before the first written literal,
         // ends every block-entry lifetime. Budget fallthrough as well as
         // explicit returns before letting lowering expand the cleanups.
-        const auto exits = 1 + std::ranges::count(tokens, kw_return, &lex::Tok::kind);
+        const auto exits = 1 + (returns_seen - prior_returns);
         if (literal_storage.size() > remaining_snapshots / std::size_t(exits))
           return failure(body_too_large, next);
+        remaining_snapshots -= u32(literal_storage.size()) * exits;
         children.insert(children.begin(), literal_storage.begin(), literal_storage.end());
       }
       // Bindings end at the closing brace. The shared Compound ends each

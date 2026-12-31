@@ -20549,9 +20549,14 @@ void calls_in_returning_guards() {
       rejects(program("void", "take", "observe(&storage, code) + 1; return storage;"), "+");
       rejects(program("int", "take", "missing(&storage, code); return storage;"),
               "missing(", "call to an undeclared C function");
-      // #3763 only admits root-block objects. A guarded block has its own lifetime.
-      rejects(program("void", "take", "observe(&(int){7}, code); return storage;"),
-              "(int){7}", "C compound literal currently needs an evaluated operand in the outer function block");
+      // #4904. A braced guard owns the literal only on the taken path.
+      const auto guarded = program("void", "take", "observe(&(int){7}, code); return storage;");
+      install(warm, guarded);
+      pl::Session cold_guard;
+      install(cold_guard, guarded);
+      check(object(warm) && object(warm) == object(cold_guard), "guarded literal storage agrees with cold emission");
+      rejects("void observe(int *, int); int run(int n) { if (n) observe(&(int){7}, n); return n; }",
+              "(int){7}", "C compound literal currently needs an evaluated operand in a supported compound statement");
 
       install(warm, original);
       check(before && object(warm) == before && inspect(warm, original, false),
