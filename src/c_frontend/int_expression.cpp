@@ -2080,7 +2080,7 @@ private:
         return reject(unsupported_assignment_member_type);
       // N3096 §6.5.16.1. Keep the qualified pointee for the same
       // assignment conversion as a pointer slot of the declared type.
-      if (member->field.bit_width || sema::Types::is_volatile(type) ||
+      if ((member->field.bit_width && kind() != Tk::equal) || sema::Types::is_volatile(type) ||
           (!integer_store && !displacement && !integer_pointer_field(type) && !context_pointer(type) &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
@@ -2103,6 +2103,10 @@ private:
     // Unevaluated arithmetic needs the same promoted operand type.
     // N3096 §§6.3.2.1, 6.5.8. Keep a pointer designator for
     // pointer_value and the same operand checks as a named pointer.
+    if (scalar && info.bit_width && assignment_site_ == begin && kind() == Tk::equal) {
+      if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
+      return field;
+    }
     if (!scalar || ast::is_pointer(in_, type) ||
         (member->enum_integer && assignment_site_ == begin && kind() == Tk::equal) ||
         ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
@@ -2787,7 +2791,9 @@ private:
         if (!operand) return operand;
         continue;
       }
-      if (!cast && operand->bit_width &&
+      // A nonzero token identifies the field designator. A C
+      // assignment keeps only its width for later promotions.
+      if (!cast && operand->bit_width && operand->bit_token &&
           (region_.tokens[at].kind == Tk::amp || region_.tokens[at].kind == Tk::kw_sizeof))
         return Expression(std::unexpect, operand->bit_token, IntExpressionProblem::invalid_bit_field_operand,
                           std::nullopt, std::nullopt, operand->member_declaration);
@@ -2860,7 +2866,17 @@ private:
       if (is_nullptr(*operand) && !boolean_cast && region_.tokens[at].kind != Tk::exclaim)
         return failure_at(*operand->constant_token, IntExpressionProblem::unsupported_literal_type);
       if (!cast && region_.tokens[at].kind == Tk::kw_sizeof) {
-        operand = measure_value(operand->array_type.value_or(operand->type), at, operand_at);
+        auto type = operand->array_type.value_or(operand->type);
+        // GCC sizes a restricted assignment result in the smallest
+        // supported integer container. No store occurs inside sizeof.
+        if (operand->bit_width && calls_ && calls_->compatibility == ast::Compatibility::gcc) {
+          for (const auto candidate : {ast::Builtin::unsigned_char, ast::Builtin::unsigned_short, ast::Builtin::unsigned_int}) {
+            if (ast::width_of(target_, candidate) < operand->bit_width) continue;
+            type = ast::builtin(in_, candidate);
+            break;
+          }
+        }
+        operand = measure_value(type, at, operand_at);
         if (!operand) return operand;
         continue;
       }
@@ -3214,9 +3230,11 @@ private:
       // N3096 §§6.5.9, 6.5.16. Compare the converted pointer result
       // directly. ScalarAssign already evaluates and stores it once.
       const bool buffer_field = condition_projection_ && member && integer_pointer_field(type);
-      const bool simple = (discarded_root_ == start || enum_field || buffer_field) && op == A::assign &&
+      const bool bit_field = member && value->bit_width != 0;
+      const bool simple = (discarded_root_ == start || enum_field || bit_field || buffer_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool field_store = member && (simple || chained_fields);
+      const bool bit_store = bit_field && simple;
       // Both lookups checked the compatible integer type. Keep the
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
@@ -3231,7 +3249,7 @@ private:
            (member && ast::cv_of(type) == ast::Cv::none &&
             (integer_field_store(type) || pointer_field_step(type, start, kind()))));
       if ((value->member_declaration && !field_store && !field_compound) ||
-          (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
+          (!callback_store && !link_store && !enum_store && !bit_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
       if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);
@@ -3422,6 +3440,9 @@ private:
       const ast::ScalarAssign store{info, {target.object.node, 0}, {converted, rhs - target.start},
                                     target.op, computation};
       value = IntExpression{builder_.add(store, pos_ - target.start), type};
+      // N3096 §§6.3.1.1, 6.5.16. The result is no longer an
+      // lvalue. Both peers still promote it using the field width.
+      value->bit_width = target.object.bit_width;
       // Preserve the enum on ScalarAssign itself. When its value
       // escapes, expose the compatible integer just as for a field
       // read, before the usual arithmetic conversions (N3096 §6.3.1.8).

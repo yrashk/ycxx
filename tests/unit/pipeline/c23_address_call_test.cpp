@@ -3234,6 +3234,11 @@ void nested_payload_stores() {
                       "int f(struct Expr *p) { p->value.operands.left = 0; return 0; }";
     source(s, file, text);
     const auto& front = s.get<pl::TuFront>(tu);
+    if (!std::string_view(field).starts_with("volatile")) {
+      check(!front.has_errors() && s.get<pl::Tu>({tu}).object,
+            "an integer bit-field in a nested payload accepts a simple store");
+      continue;
+    }
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
           front.messages.front().offset == text.rfind("left"), text);
   }
@@ -7668,6 +7673,91 @@ void generic_bit_field_profiles() {
     check(original && gcc && clang && original != gcc && gcc != clang && restored == original,
           "switching profiles selects the narrow GCC associations and restores the original object");
   }
+}
+
+// #4817. N3096 §§6.3.1.3, 6.5.16, 6.5.16.1. C consumes the
+// width-converted value directly in a return or another assignment.
+void integer_bit_field_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int put(struct Slot *p, int n) { return p->bits = n; }\n"
+      "int chain(struct Slot *p, int n) { p->mirror = p->bits = n; return 0; }\n";
+  const std::string first = "struct Slot { unsigned pad : 2; unsigned bits : 3; unsigned mirror; };\n";
+  const std::string moved = "struct Slot { unsigned pad : 2; signed int bits : 5; int mirror; };\n";
+  field_edits(root, first, moved,
+      {{"struct Slot { const unsigned bits : 3; unsigned mirror; };\n", "bits"},
+       {"struct Slot { volatile unsigned bits : 3; unsigned mirror; };\n", "bits"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const bool sign = layout == moved;
+    const auto type = ast::builtin(in, sign ? ast::Builtin::int_ : ast::Builtin::unsigned_int);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != i + 1 || !tree.is<ast::Return>(body.back().id)) return false;
+      auto id = tree.get<ast::Return>(body.back().id).value.id;
+      if (i) {
+        if (!tree.is<ast::ExprStmt>(body.front().id)) return false;
+        id = tree.get<ast::ExprStmt>(body.front().id).expr.id;
+      }
+      while (tree.is<ast::ImplicitConversion>(id)) id = tree.get<ast::ImplicitConversion>(id).operand.id;
+      if (i) {
+        if (!tree.is<ast::ScalarAssign>(id)) return false;
+        id = tree.get<ast::ScalarAssign>(id).rhs.id;
+        while (tree.is<ast::ImplicitConversion>(id)) id = tree.get<ast::ImplicitConversion>(id).operand.id;
+      }
+      if (!tree.is<ast::ScalarAssign>(id)) return false;
+      const auto assign = tree.get<ast::ScalarAssign>(id);
+      if (assign.op != ast::AssignOp::assign || assign.info.category != ast::ValueCategory::prvalue ||
+          assign.info.type != type || !tree.is<ast::Member>(assign.lhs.id)) return false;
+      const auto field = tree.get<ast::Member>(assign.lhs.id);
+      if (field.field != 1 || field.info.bit_width != (sign ? 5 : 3) || field.info.type != type ||
+          field.info.category != ast::ValueCategory::lvalue) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2) return false;
+      unsigned receivers = 0;
+      std::optional<ir::NodeId> packed, mirror;
+      for (const auto n : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(n).op;
+        if (op == ir::Op::bit_field_load) return false;
+        if (op == ir::Op::load && g.value(g.results_of(n).back()).type == ir::Ty::of(slots[0].type)) ++receivers;
+        if (op == ir::Op::bit_field_store) {
+          if (packed || g.imms_of(n).front() != 1) return false;
+          packed = n;
+        }
+        if (op == ir::Op::store) {
+          const auto& addr = g.value(g.operands_of(n)[1]);
+          if (!addr.param && g.node(ir::NodeId(addr.def)).op == ir::Op::ptr_member) {
+            if (!packed || mirror) return false;
+            mirror = n;
+          }
+        }
+      }
+      if (receivers != i + 1 || !packed || mirror.has_value() != (i != 0)) return false;
+      const auto stored = g.operands_of(*packed).back();
+      const auto shift = ir::NodeId(g.value(stored).def);
+      if (g.node(shift).op != (sign ? ir::Op::ashr : ir::Op::lshr)) return false;
+      const auto left = ir::NodeId(g.value(g.operands_of(shift).front()).def);
+      if (g.node(left).op != ir::Op::shl) return false;
+      const auto consumer = mirror.value_or(g.terminator(ir::BlockId{0}));
+      auto result = g.operands_of(consumer).back();
+      while (result != stored && !g.value(result).param) {
+        const auto step = ir::NodeId(g.value(result).def);
+        if (g.node(step).op != ir::Op::iconv) return false;
+        result = g.operands_of(step).front();
+      }
+      if (result != stored) return false;
+    }
+    return true;
+  });
 }
 
 // #4722. N3096 §§6.3.1.1, 6.3.1.8, 6.5.7 and 6.5.16.2.
@@ -15085,8 +15175,10 @@ void integer_member_store_sequences() {
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
       check(reject("PacketRef", "box->monitor = 3U;", "monitor", wrong_field, "monitor;") &&
             reject("PacketRef", "box->raw = 3;", "raw", wrong_field, "raw;") &&
-            reject("PacketRef", "box->packed = 3U;", "packed", wrong_field, "packed :"),
-            "volatile, signed-long and bit-field targets retain their exact declaration notes");
+            reject("ReadPacketRef", "box->packed = 3U;", "packed", immutable, "packed :"),
+            "volatile, signed-long and readonly bit-field targets retain their exact declaration notes");
+      install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->packed = 3U; return 29; }");
+      check(object(warm).has_value(), "a nonvolatile bit-field accepts a simple store");
       check(reject("PacketRef", "box->rank = 3; box->missing = 1;", "missing", "no such C struct member in assignment"),
             "an invalid later field prevents emission at the written source token");
       install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->flags += 2; return 29; }");
@@ -15290,7 +15382,8 @@ void chained_member_stores() {
       reject("state->small = state->small = 1;", "small");
       reject("state->wide = state->locked = 1;", "locked");
       reject("state->wide = state->watched = 1;", "watched");
-      reject("state->wide = state->packed = 1;", "packed");
+      install(warm, program("state->wide = state->packed = 1;"));
+      check(object(warm).has_value(), "an outer wide field consumes the bit-field assignment result");
       reject("state->wide = state->label = 0;", "label");
       install(warm, program("state->wide = state->small = state->third = 1;"));
       check(object(warm).has_value(), "three distinct integer members accept a chained assignment");
@@ -22672,6 +22765,7 @@ int main(int argc, char** argv) {
     nested_union_reads();
     integer_bit_field_reads();
     generic_bit_field_profiles();
+    integer_bit_field_stores();
     nested_payload_stores();
     nested_link_arguments();
     automatic_enum_objects();

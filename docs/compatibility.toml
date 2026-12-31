@@ -443,6 +443,20 @@ limits = "Previously completed nonfixed tagless enum typedefs or synonyms as unq
 evidence = ["tests/own/c23/enum-prototype-results/integer-bridge.reject.c", "tests/own/c23/enum-prototype-results/signed-integer-first.accept.c", "https://github.com/yrashk/ycxx/issues/3870"]
 
 [[divergence]]
+id = "c23-bit-field-assignment-result"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §§6.3.1.1, 6.3.1.3, 6.5.3.4 and 6.5.16. See #4817."
+probe = "Measure sizeof, unary plus, comparison with -1 and _Generic on a simple assignment to an unsigned int field. Repeat for widths 1, 3, 8, 9, 16, 17, 24, 25, 31 and 32."
+spec = "Use the declared type for sizeof and generic selection. The assignment result holds the stored value and retains the restricted range for integer promotion."
+gcc = "Size the restricted result in the smallest fitting char, short or int container. Match generic associations by exact width and signedness."
+clang = "Use the declared type as in spec."
+gcc_observed = "GCC 16.2.0 on Linux x86-64 at O0 and O2 reports one byte through width 8, two through 16 and four above 16. Narrow unsigned results promote to int."
+clang_observed = "Clang 23.1.6 on Linux x86-64 at O0 and O2 reports four bytes at every measured width. Narrow unsigned results promote to int."
+limits = "Nonvolatile int fields. On supported targets signed stores retain the low field bits and sign-extend the result. Compound assignments and updates are separate."
+evidence = ["tests/own/c23/expressions/bit_field_stores/stores.run.c", "tests/own/c23/expressions/bit_field_results/gcc.run.c", "tests/own/c23/expressions/bit_field_results/clang.run.c", "tests/own/c23/expressions/bit_field_results/spec.run.c", "https://github.com/yrashk/ycxx/issues/4817"]
+
+[[divergence]]
 id = "c23-generic-int-bit-field"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -453,7 +467,7 @@ gcc = "Match an unpromoted field to the signed or unsigned integer type with its
 clang = "Match the declared type as in spec."
 gcc_observed = "GCC 16.2.0 on Linux x86-64 at O0 and O2 chose default, char of matching signedness, short of matching signedness and the declared type respectively. Plain int matched signed int."
 clang_observed = "Clang 23.1.6 on Linux x86-64 at O0 and O2 chose the declared type for all four widths. Both peers promoted all narrow fields to int under unary plus."
-limits = "Direct and grouped nonvolatile int and unsigned int fields on the supported native targets. Other field base types and expressions involving assignment or comma are outside this measurement."
+limits = "Direct and grouped nonvolatile int and unsigned int fields on the supported native targets. Simple assignment retains the field width for promotions and GCC generic selection. Other field base types and comma expressions are outside this measurement."
 evidence = ["tests/own/c23/expressions/generic_bit_fields/spec.run.c", "tests/own/c23/expressions/generic_bit_fields/gcc.run.c", "tests/own/c23/expressions/generic_bit_fields/clang.run.c", "https://github.com/yrashk/ycxx/issues/4816"]
 
 [[divergence]]

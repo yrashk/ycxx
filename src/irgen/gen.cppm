@@ -7593,6 +7593,18 @@ class Gen {
       const auto flags = s.op == ast::AssignOp::shl ? c_left_shift_flags(s.computation) : 0;
       value = compound_value(a, s.op, destination.type, s.computation, old, value, info(rhs).type, flags);
     }
+    // N3096 §§6.3.1.3, 6.5.16. The C result is the value after
+    // storage conversion. Keep the low bits, then extend at the
+    // declared signedness. This neither rereads nor reevaluates lhs.
+    if (destination.bit_field) {
+      const auto width = info(child(a, s.lhs)).bit_width;
+      const auto bits = facts_.integer(destination.type).width;
+      if (width && width < bits) {
+        const auto amount = int_constant(destination.type, bits - width);
+        value = pure(ir::Op::shl, destination.type, {value, amount});
+        value = pure(is_signed(destination.type) ? ir::Op::ashr : ir::Op::lshr, destination.type, {value, amount});
+      }
+    }
     store(destination, value);
     return value;
   }
