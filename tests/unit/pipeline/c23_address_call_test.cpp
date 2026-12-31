@@ -14275,11 +14275,134 @@ void enumerator_conditions() {
   reject("void f(int i) { if (i < Later) ++i; } enum { Later = 3 };", "Later)");
   reject("void f(int i) { { int End = 4; ++End; } while (i < End) ++i; }", "End)");
   reject("enum Fixed : int { Bound = 4 }; void f(int i) { if (i == Bound) ++i; }", "Bound)");
-  // The supported subset for case constants, call arguments and return
-  // expressions is independent of ordinary controlling-expression lookup.
+  // Case constants and return expressions retain their separate restrictions.
   reject(initial + "void f(int i) { switch (i) { case Limit: break; } }", "Limit");
-  reject(initial + "int take(unsigned long); int f(void) { return take(Limit); }", "Limit");
+  source(s, file, initial + "int take(unsigned long); int f(void) { return take(Limit); }");
+  check(s.get<pl::Tu>({tu}).object.has_value(), "a visible enumerator converts to the unsigned long parameter");
   reject(initial + "unsigned long f(void) { return Limit; }", "Limit");
+}
+
+// #4716. N3096 §§6.2.1, 6.3.1.3, 6.5.2.2, 6.5.5 and 6.7.2.2.
+void integer_enumerator_arguments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/integer-args/use.c";
+  constexpr auto header = "/integer-args/limits.h";
+  const std::string prototype = "int space(unsigned long, unsigned char, unsigned int);\n";
+  const std::string first = "enum Bounds { Span = 5, Offset = 259, Bias = -7 };\n";
+  const std::string changed = "\nenum Bounds { Span = 11, Offset = 259, Bias = -7 };\n";
+  const std::string missing = "enum Bounds { Other = 11, Offset = 259, Bias = -7 };\n";
+  const std::string include = "#include \"limits.h\"\n";
+  const std::string call = "return space(sizeof(int) * Span, Offset, Bias); }";
+  const auto root = include + "int dispatch(void) { " + call;
+  const auto hidden = include + "int dispatch(int Span) { " + call;
+  const auto wrong = include + "int dispatch(int *Span) { " + call;
+  const auto later = root + "\nenum { Span = 7 };\n";
+  const auto conditional = include + "int f(int n) { return space(n ? Span : Offset, 2, Bias); }";
+  const auto unselected = include + "int f(void) { return space(1 ? Span : Unknown, 2, Bias); }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, const std::string& text,
+                           const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+    const auto result = tree.get<ast::Return>(stmts.front().id).value;
+    if (!tree.is<ast::Call>(result.id)) return false;
+    const auto args = tree.children(tree.get<ast::Call>(result.id).args);
+    if (args.size() != 3 || !tree.is<ast::Binary>(args[0].id)) return false;
+    const auto product = tree.get<ast::Binary>(args[0].id);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const std::array formals{ast::builtin(in, ast::Builtin::unsigned_long),
+                             ast::builtin(in, ast::Builtin::unsigned_char), ast::builtin(in, ast::Builtin::unsigned_int)};
+    if (product.op != ast::BinaryOp::mul || product.info.type != formals[0] ||
+        !tree.is<ast::Literal>(product.lhs.id) ||
+        tree.get<ast::Literal>(product.lhs.id).value != ast::int_value(in, target, formals[0], 4)) return false;
+    const std::array values{layout == first ? 5 : 11, 259, -7};
+    constexpr std::array names{"Span", "Offset", "Bias"};
+    const auto base = fn.body_offset + stmts.front().at + result.at;
+    for (unsigned i = 0; i < args.size(); ++i) {
+      const auto operand = i ? args[i] : product.rhs;
+      if (!tree.is<ast::ImplicitConversion>(operand.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(operand.id);
+      const auto use = text.rfind(names[i]);
+      const auto at = base + args[i].at + (i ? 0 : product.rhs.at) + cast.operand.at;
+      if (cast.conversion != ast::ConversionKind::integral || cast.info.type != formals[i] ||
+          s.byte_offset(tu, {fn.item, at}) != use) return false;
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+      if (!i && text == hidden) {
+        if ((site && site->path == header) || !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(read.operand.id) ||
+            tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+      } else {
+        if (!site || site->path != header || site->offset != layout.find(names[i]) ||
+            !tree.is<ast::Literal>(cast.operand.id)) return false;
+        const auto literal = tree.get<ast::Literal>(cast.operand.id);
+        if (literal.info.type != integer || literal.value != ast::int_value(in, target, integer, values[i])) return false;
+      }
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    if (std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 1) return false;
+    const auto node = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+    const auto inputs = graph.operands_of(node);
+    if (inputs.size() != 4) return false;
+    for (unsigned i = 0; i < formals.size(); ++i) {
+      const auto arg = graph.value(inputs[i + 1]);
+      if (arg.param || arg.type != ir::Ty::of(formals[i]) ||
+          graph.node(ir::NodeId(arg.def)).op != (i ? ir::Op::iconv : ir::Op::mul)) return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, std::string_view error = {}) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout + prototype);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (error.empty())
+            check(object(*s) && (text == conditional || inspect(*s, *target, text, layout)), text);
+          else
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.rfind(error), text);
+        }
+        check(object(warm) == object(cold), "enumerator argument conversions agree cold and resident");
+      };
+      verify(root, first);
+      const auto before = object(warm);
+      verify(root, changed);
+      check(before && before != object(warm), "the edited Span changes the unsigned long product");
+      verify(hidden, changed);
+      const auto shadowed = object(warm);
+      verify(hidden, missing);
+      check(shadowed && shadowed == object(warm), "removing a hidden enumerator leaves the parameter read intact");
+      verify(root, missing, "Span");
+      verify(later, missing, "Span,");
+      verify(wrong, first, "Span,");
+      verify(conditional, first);
+      verify(unselected, first, "Unknown");
+      verify(root, first);
+      check(before && object(warm) == before, "repair restores all three ABI arguments");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), first + prototype);
+      cpp.set_source(tu, "/integer-args/use.cpp", root, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ promotes and converts ordinary enumerators for the same prototype");
+    }
+  }
 }
 
 // #4588. N3096 §§6.2.1, 6.5.1, 6.5.15, 6.5.16 and 6.7.2.2.
@@ -15860,6 +15983,7 @@ int main(int argc, char** argv) {
     integer_casts();
     enumerator_array_bounds();
     enumerator_conditions();
+    integer_enumerator_arguments();
     enumerator_assignment_operands();
     enumerator_subscripts();
     unsigned_int_initializer_calls();

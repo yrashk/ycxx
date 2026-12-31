@@ -934,7 +934,7 @@ private:
         const auto outer_row = row_argument_;
         row_argument_.reset();
         if (!indirect && pointer_param && !null_only) row_argument_ = at;
-        const auto outer_enumerator = std::exchange(allow_enumerator_, param == int_type);
+        const auto outer_enumerator = std::exchange(allow_enumerator_, admitted_integer_value(in_, param));
         // N3096 §§6.3.2.1/4, 6.5.2.2/2. A bare function argument
         // undergoes the same decay and type check as a callback store.
         const bool function_name = !indirect && named_argument && callback_pointer(param);
