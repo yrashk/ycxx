@@ -758,8 +758,12 @@ private:
       // N3096 §§6.5.2.2, 6.7.10. Lack of a declaration initializer
       // says nothing about a later scalar assignment. Keep the slot
       // metadata and let ordinary operand analysis check the read.
+      // This applies to a whole scalar argument. Keep the stricter
+      // checks for subscript operands and increment expressions.
+      const bool whole = !array && at == pos_ && at + 1 < end_ &&
+                         (tokens[at + 1].kind == Tk::comma || tokens[at + 1].kind == Tk::r_paren);
       if (local.entity != ast::EntityId::none || (local.flags & ast::local_flag::bypass_indeterminate) ||
-          (array && (local.flags & ast::local_flag::indeterminate))) return false;
+          (!whole && (local.flags & ast::local_flag::indeterminate))) return false;
       auto type = local.type;
       if (array) {
         if (!ast::is_array(in_, type)) return false;
