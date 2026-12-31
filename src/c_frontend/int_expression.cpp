@@ -817,8 +817,10 @@ private:
     // The composite alone cannot reveal an intervening compatible
     // integer declaration. Ask for the visible group's witness.
     const bool enum_guard = enum_guard_start_ == begin;
+    const bool enum_result = enum_result_site_ && enum_result_site_->first == begin &&
+                             in_.same_type(enum_result_site_->second, fn.ret);
     const bool enum_call = !indirect && begin == designator.token && calls_->enum_call &&
-                           (enum_guard || discarded_root_ == begin) &&
+                           (enum_guard || enum_result || discarded_root_ == begin) &&
                            in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
     if (enum_call) {
       const auto result = (*calls_->enum_call)(name, in_.canonical(fn.ret));
@@ -2679,12 +2681,20 @@ private:
       // the destination type, regardless of how the lvalue was formed.
       const bool integer_store = enum_store || admitted_integer_value(in_, type);
       const auto outer_enumerator = std::exchange(allow_enumerator_, allow_enumerator_ || integer_store);
+      // N3096 §§6.5.2.2, 6.5.16.1. Only the direct call supplying a
+      // whole nominal store inherits its destination. Nested calls and
+      // unrelated argument expressions still check their own prototypes.
+      const auto outer_result = enum_result_site_;
+      if (enum_store && local && kind() == Tk::identifier && pos_ + 1 < end_ &&
+          region_.tokens[pos_ + 1].kind == Tk::l_paren)
+        enum_result_site_.emplace(start, type);
       const auto outer_row = row_assignment_site_;
       if (simple && local && discarded_root_ == stores.back().start && ast::is_pointer(in_, type) &&
           admitted_integer_object(in_, ast::pointee_of(in_, type)))
         row_assignment_site_ = start;
       value = expression(depth);
       row_assignment_site_ = outer_row;
+      enum_result_site_ = outer_result;
       allow_enumerator_ = outer_enumerator;
       if (!value && member && ast::is_pointer(in_, type) &&
           (value.error().problem == nonzero_null_pointer_cast || value.error().problem == unsupported_body_int_cast_type))
@@ -3044,6 +3054,7 @@ private:
   std::optional<u32> negated_name_;
   std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_, row_argument_;
   std::optional<u32> enum_guard_start_, guard_enumerator_;
+  std::optional<std::pair<u32, ast::QualType>> enum_result_site_;
   std::optional<u32> discarded_root_;
   std::optional<u32> first_store_slot_;
   std::optional<VoidContext> void_context_;

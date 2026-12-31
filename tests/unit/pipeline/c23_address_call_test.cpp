@@ -3528,6 +3528,154 @@ void uninitialized_enum_declarations() {
   }
 }
 
+// #4712. N3096 §§6.2.7, 6.5.2.2, 6.5.16.1 and 6.7.2.2.
+void enum_call_stores() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/enum-call-store/use.c";
+  constexpr auto header = "/enum-call-store/status.h";
+  const std::string types = "typedef enum { Failed = -3, Done = 7 } Status;\n";
+  const auto decl = types + "Status simple(int);\n";
+  const auto aliases = types + "typedef Status Reply; typedef int Code;\n"
+      "Reply simple(Code);\nStatus simple(int);\n";
+  const auto mixed = decl + "Status simple(Status);\n";
+  const auto distinct = types + "typedef enum { OtherLow = -3, OtherHigh = 7 } Other;\nOther simple(int);\n";
+  const auto alternate = decl + "Status next(int);\n";
+  const std::string include = "#include \"status.h\"\n";
+  const auto root = include + "int probe(int n) { Status s; s = simple(n); return s; }";
+  const auto edited = include + "int probe(int n) { Status s; s = next(n); return s; }";
+  const auto hidden = include + "int probe(int simple) { Status s; s = simple(1); return s; }";
+  const auto frozen = include + "int probe(int n) { const Status s = Done; s = simple(n); return s; }";
+  const auto trailing = include + "int probe(int n) { Status s; s = simple(n) + 1; return s; }";
+  const auto nested = include + "int probe(int n) { Status s = Done; { Status s; s = simple(n); } return s; }";
+  const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
+  const auto inspect = [&](pl::Session& s, const std::string& text, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const std::string_view name = text == edited ? "next" : "simple";
+    const auto callee = std::ranges::find(unit.entities, name, &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || callee == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 2 || !(slots[1].flags & ast::local_flag::indeterminate) ||
+        !tree.is<ast::Compound>(fn.body.tree) || !in.types.is<ast::TFunction>(in.canonical(callee->type))) return false;
+    const auto prototype = in.types.get<ast::TFunction>(in.canonical(callee->type));
+    const auto nominal = in.canonical(prototype.ret);
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto params = in.seqs.elements(prototype.params);
+    if (!in.types.is<ast::TEnum>(nominal) || nominal != in.canonical(slots[1].type) ||
+        prototype.linkage != ast::LangLinkage::c || prototype.variadic ||
+        params.size() != 1 || in.canonical(params.front()) != integer) return false;
+    const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (stmts.size() != 3 || !tree.is<ast::ExprStmt>(stmts[1].id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(stmts[1].id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+      return false;
+    const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+    if (store.op != ast::AssignOp::assign || in.canonical(store.info.type) != nominal ||
+        in.canonical(store.computation) != nominal || !tree.is<ast::LocalRef>(store.lhs.id) ||
+        tree.get<ast::LocalRef>(store.lhs.id).local != 1 || !tree.is<ast::Call>(store.rhs.id)) return false;
+    const auto call = tree.get<ast::Call>(store.rhs.id);
+    const auto args = tree.children(call.args);
+    if (call.function != callee->id || in.canonical(call.info.type) != nominal ||
+        call.info.category != ast::ValueCategory::prvalue || args.size() != 1 ||
+        !tree.is<ast::ImplicitConversion>(args.front().id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(args.front().id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+        !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+    const auto base = fn.body_offset + stmts[1].at + expr.at + discard.operand.at;
+    const auto at = [&](ast::u32 delta) { return s.byte_offset(tu, {fn.item, base + delta}); };
+    const auto use = text.find(name);
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(file), static_cast<ast::u32>(use)});
+    if (!site || site->path != header || site->offset != layout.find(name) ||
+        at(store.lhs.at) != text.find("s =") || at(store.rhs.at) != use ||
+        at(store.rhs.at + args.front().at) != text.find("n)", use) ||
+        at(store.rhs.at + tree.width(store.rhs.id) - 1) != text.find(')', use)) return false;
+
+    const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& graph = *lowered.body;
+    if (std::ranges::count(graph.nodes, ir::Op::call, &ir::Node::op) != 1) return false;
+    const auto id = ir::NodeId(std::ranges::find(graph.nodes, ir::Op::call, &ir::Node::op) - graph.nodes.begin());
+    const auto inputs = graph.operands_of(id);
+    const auto results = graph.results_of(id);
+    if (inputs.size() != 2 || results.size() != 2 || graph.imms_of(id).empty() ||
+        graph.imms_of(id).front() != std::to_underlying(callee->id) ||
+        graph.value(inputs.back()).type != ir::Ty::of(integer) ||
+        graph.value(results.back()).type != ir::Ty::of(nominal)) return false;
+    std::optional<ir::ValueId> address;
+    unsigned reads = 0;
+    for (auto node : graph.nodes_of(ir::BlockId{0})) {
+      const auto op = graph.node(node).op;
+      const auto operands = graph.operands_of(node);
+      if (op == ir::Op::store && graph.value(operands.back()).type == ir::Ty::of(nominal)) {
+        if (address || operands.back() != results.back()) return false;
+        address = operands[1];
+      }
+      if (op == ir::Op::load && graph.value(graph.results_of(node).back()).type == ir::Ty::of(nominal)) {
+        if (!address || operands.back() != *address) return false;
+        ++reads;
+      }
+    }
+    return reads == 1;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& text, const std::string& layout, std::string_view error = {}) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(header), layout);
+          s->set_source(tu, file, text, "use.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (!error.empty()) {
+            check(front.has_errors() && !object(*s) && !front.messages.empty() &&
+                  front.messages.front().offset == text.rfind(error), text);
+            if (layout == mixed && !front.messages.empty()) {
+              const auto& diagnostic = front.messages.front();
+              check(diagnostic.text == "C enum call requires identical adjusted prototypes" &&
+                    diagnostic.notes.size() == 1 && diagnostic.notes.front().source &&
+                    diagnostic.notes.front().source->file == header &&
+                    diagnostic.notes.front().source->first.line == 3 &&
+                    diagnostic.notes.front().source->first.column == 8, "the conflicting declaration is identified");
+            }
+          } else if (text == nested)
+            check(object(*s).has_value(), text);
+          else
+            check(object(*s) && inspect(*s, text, layout), layout);
+        }
+        check(object(warm) == object(cold), "enum call stores agree cold and resident across declaration edits");
+      };
+      verify(root, decl);
+      const auto before = object(warm);
+      verify(root, aliases);
+      verify(edited, alternate);
+      check(before && before != object(warm), "the store receives the result from the edited provider");
+      verify(nested, decl);
+      verify(root, mixed, "simple");
+      verify(root, distinct, "simple");
+      verify(root, "typedef enum { Failed = 3, Done = 7 } Status; Status simple(int);", "simple");
+      verify(hidden, decl, "simple");
+      verify(frozen, decl, "s =");
+      verify(trailing, decl, "+ 1");
+      verify(root, decl);
+      check(before && before == object(warm), "repair restores the nominal result, store and read");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(header), decl);
+      cpp.set_source(tu, "/enum-call-store/use.cpp", root, "use.o", {}, config);
+      check(object(cpp).has_value(), "C++ accepts a call returning the same enum type as the destination");
+    }
+  }
+}
+
 // #4555. N3096 §§6.3.1.1, 6.3.2.1, 6.5.2.3, 6.7.2.2 and 6.8.4.2.
 void enum_field_promotions() {
   namespace ast = ycxx::ast;
@@ -15319,6 +15467,7 @@ int main(int argc, char** argv) {
     automatic_enum_objects();
     automatic_enum_stores();
     uninitialized_enum_declarations();
+    enum_call_stores();
     enum_field_promotions();
     short_member_reads();
     short_member_stores();
