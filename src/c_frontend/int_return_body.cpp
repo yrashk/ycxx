@@ -1201,6 +1201,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const ast::ExprInfo info{record.type, ast::ValueCategory::prvalue, 0};
     return Initializer{record.type, builder.add(ast::InitList{info, builder.list(elements)}, pos - init), init};
   };
+  // N3096 §§6.2.4, 6.7.10. Both static structures and array rows keep
+  // a complete padded image and dense handles for their scalar members.
+  const auto charge_static_records = [&](const LocalStructBinding& record, ast::u64 count) {
+    auto& bytes = statics->remaining_table_bytes;
+    return charge_dense_initializer(bytes, count, record.size) &&
+           ast::array_size_fits(record.members.size(), count, bytes) &&
+           charge_dense_initializer(bytes, count * record.members.size(), 0);
+  };
+  const auto supported_static_record_field = [&](ast::QualType type) {
+    return ast::cv_of(type) == ast::Cv::none && admitted_scalar_object(in, type);
+  };
   // N3096 §§6.2.1/7, 6.7.6.2, 6.7.10. The bound sees the outer
   // name. An unknown bound remains incomplete through the last row.
   const auto record_array_initializer = [&](u32 index, u32 name_token, u32& pos, const LocalStructBinding& record,
@@ -1214,10 +1225,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // inferred bounds one padded row at a time, before expansion.
     const auto charge = [&](ast::u64 extent) -> std::expected<void, IntReturnBodyError> {
       if (is_static) {
-        auto& bytes = statics->remaining_table_bytes;
-        if (!charge_dense_initializer(bytes, extent, record.size) ||
-            !ast::array_size_fits(record.members.size(), extent, bytes) ||
-            !charge_dense_initializer(bytes, extent * record.members.size(), 0))
+        if (!charge_static_records(record, extent))
           return failure(dense_static_array_initializer_too_large, bound_at);
       } else {
         if (extent > remaining_elements) return failure(unsupported_local_declarator, bound_at);
@@ -1242,8 +1250,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (record.members.empty()) return failure(unsupported_local_declarator, bound_at);
       for (const auto& field : record.members) {
         const auto type = in.canonical(field.type);
-        if (ast::cv_of(type) != ast::Cv::none || !admitted_scalar_object(in, type))
-          return failure(unsupported_local_initializer, name_token);
+        if (!supported_static_record_field(type)) return failure(unsupported_local_initializer, name_token);
         zero_fields.push_back(static_scalar_zero(in, target, type));
       }
     }
@@ -1477,13 +1484,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §6.7.8. Once an ordinary name resolves to a structure
     // synonym, both spellings share automatic objects, pointers and arrays.
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
+    const bool inline_static_record = is_static && kind(pos) == kw_struct && kind(pos + 1) == l_brace && local_types;
     if (alias || kind(pos) == kw_struct) {
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
       // the same saved bindings and slot lifetimes as scalar locals.
       // Keep switch entry out until bypassed pointer initialization is modeled.
       if (*resolved || (storage != eof && !is_static) || scope.switch_entry || (returns_record && is_static))
         return failure(unsupported_local_declarator, pos);
-      if (!alias && is_static && kind(pos + 1) == l_brace && local_types) {
+      if (inline_static_record) {
         auto cursor = begin + pos;
         const auto found = local_types->define(cursor, visible_typedef);
         if (!found) return failure(unsupported_local_declarator, pos);
@@ -1595,14 +1603,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (tagged && kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7, 6.7.6. In struct S *p, a, *q only a needs a
       // complete type and consumes space in the aggregate storage budget.
-      // N3096 §§6.2.4, 6.7.10. Copy and list initializers run on each
-      // entry, using the block's saved bindings and LocalVar lifetime.
+      // N3096 §§6.2.4, 6.7.10. Automatic copy and list initializers run
+      // on each entry. A static list supplies the image before startup.
       const bool record_array = tagged && type == base && kind(pos + 1) == l_square;
-      if (tagged && is_static && !record_array) return failure(unsupported_local_declarator, pos);
       const bool record_init = tagged && type == base && kind(pos + 1) == equal;
       const bool literal_copy = record_init && !scope.nested && kind(pos + 2) == l_paren;
       const bool record_copy = literal_copy || (record_init && (kind(pos + 2) == identifier || kind(pos + 2) == star));
       const bool record_list = record_init && kind(pos + 2) == l_brace;
+      if (tagged && is_static && !record_array && (!record_list || inline_static_record))
+        return failure(unsupported_local_declarator, pos);
       if (tagged && type == base) {
         const bool initialized = record_copy || record_list || record_array;
         // N3096 §§6.2.4, 6.7.10. Both spellings use the same
@@ -1611,10 +1620,21 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             (ast::cv_of(base) != ast::Cv::none && !(initialized && ast::cv_of(base) == ast::Cv::const_)))
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
-        if (tagged->flexible && (record_array || (record_list && !simple_integer_record(*tagged))))
+        if (tagged->flexible && (record_array || (record_list && (is_static || !simple_integer_record(*tagged)))))
           return failure(unsupported_local_declarator, pos);
-        if (!record_array && !charge_records(*tagged, 1))
-          return failure(local_struct_storage_limit, pos);
+        if (!record_array) {
+          if (is_static) {
+            if (tagged->members.empty()) return failure(unsupported_local_declarator, pos);
+            const auto ordinary_field = [&](const auto& field) {
+              const auto type = in.canonical(field.type);
+              return !field.bit_width && !ast::is_pointer(in, type) && supported_static_record_field(type);
+            };
+            if (!std::ranges::all_of(tagged->members, ordinary_field) || !charge_static_records(*tagged, 1))
+              return failure(unsupported_local_initializer, pos);
+          } else if (!charge_records(*tagged, 1)) {
+            return failure(local_struct_storage_limit, pos);
+          }
+        }
       }
       const auto outer = type;
       const auto site = group ? group->name : object_name(in, type, tokens, pos);
@@ -1783,7 +1803,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
       if (record_list) ++pos;  // Skip the assignment token.
       LiteralStorage pending{literal_record};
-      const auto init = record_list ? record_initializer(name, *tagged, pos)
+      const auto init = record_list ? record_initializer(name, *tagged, pos, is_static)
                       : record_array ? record_array_initializer(index, name_token, pos, *tagged, is_static)
                       : array ? array_initializer(index, name_token, pos, is_static, alias_bound)
                               : scalar_initializer(name, type, pos, is_static, literal_copy ? &pending : nullptr);

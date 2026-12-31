@@ -126,7 +126,9 @@ bool admitted_record_parameter(ast::Interners& in, const ast::TFunction& functio
 static bool bound_record_object(const ast::Interners& in, const ast::LocalRec& local) {
   return in.types.is<ast::TClass>(in.canonical(local.type)) &&
          ((local.flags & sema::local_flag::parameter) ||
-          (local.decl != ast::NodeId::none && ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>()));
+          (local.decl != ast::NodeId::none &&
+           (ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() ||
+            ast::kind_of(local.decl) == ast::Nodes::index_of<ast::StaticVar>())));
 }
 
 // N3096 §§6.2.4, 6.3.2.1/2. A parameter has an incoming value.
