@@ -2932,7 +2932,7 @@ void integer_member_reads() {
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
           front.messages.front().text ==
               "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
-              "complete nonfixed enum, integer pointer or void pointer field without a bit width" &&
+              "complete nonfixed enum, integer pointer, void pointer or function pointer field without a bit width" &&
           front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
           front.messages.front().notes.front().source->first.line == 1 &&
           front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
@@ -2960,7 +2960,7 @@ void integer_member_reads() {
                   front.messages.front().offset == root.find("key") &&
                   (layout == &missing || front.messages.front().text ==
                       "C scalar member read requires a nonvolatile int, unsigned int, unsigned long, short, unsigned short, "
-                      "complete nonfixed enum, integer pointer or void pointer field without a bit width"),
+                      "complete nonfixed enum, integer pointer, void pointer or function pointer field without a bit width"),
                   "the first missing or volatile member is diagnosed at its use");
           } else {
             const auto use = static_cast<ast::u32>(root.rfind("key"));
@@ -12147,6 +12147,105 @@ void assigned_pointer_loop_reads() {
   reject(assign + "do { State *p; if (p->active) return 1; } while (0); return n; }");
 }
 
+// #4768. N3096 §§6.3.2.1, 6.5.2.3, 6.5.15 and 7.2.
+// Reading a function pointer as a condition does not invoke it.
+void callback_field_conditions() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "typedef int (*Visit)(int); void fail(void);\n";
+  const auto first = types + "struct Job { Visit visit; int pad; };\n";
+  const auto moved = types + "struct Job { int pad; Visit visit; };\n";
+  const auto root = std::string(field_include) +
+      "int ready(struct Job *p) { return p->visit ? 7 : 3; }\n"
+      "void require_visit(struct Job *p) { p->visit ? (void)0 : fail(); }\n";
+  field_edits(root, first, moved,
+      {{types + "struct Job { Visit other; };\n", "visit"},
+       {types + "struct Job { volatile Visit visit; };\n", "visit"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto fail = std::ranges::find(unit.entities, std::string_view("fail"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 2 || fail == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || (i ? !tree.is<ast::ExprStmt>(body.front().id) : !tree.is<ast::Return>(body.front().id)))
+        return false;
+      const auto expr = i ? tree.get<ast::ExprStmt>(body.front().id).expr : tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::Conditional>(expr.id)) return false;
+      const auto choice = tree.get<ast::Conditional>(expr.id);
+      if (choice.info.type != ast::builtin(in, i ? ast::Builtin::void_ : ast::Builtin::int_) ||
+          !tree.is<ast::ImplicitConversion>(choice.condition.id)) return false;
+      const auto truth = tree.get<ast::ImplicitConversion>(choice.condition.id);
+      if (truth.conversion != ast::ConversionKind::boolean || !tree.is<ast::ImplicitConversion>(truth.operand.id))
+        return false;
+      const auto read = tree.get<ast::ImplicitConversion>(truth.operand.id);
+      const auto pointer = in.canonical(read.info.type);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !ast::is_pointer(in, pointer) ||
+          !in.types.is<ast::TFunction>(in.canonical(ast::pointee_of(in, pointer))) ||
+          !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto field = tree.get<ast::Member>(read.operand.id);
+      const auto pos = i ? root.rfind("visit") : root.find("visit");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      if (!field.arrow || field.field != (layout == first ? 0u : 1u) || in.canonical(field.info.type) != pointer ||
+          field.info.category != ast::ValueCategory::lvalue || !site || site->path != field_header ||
+          site->offset != layout.find("visit")) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      const auto branch = g.terminator(ir::BlockId{0});
+      const auto edges = g.succs_of(branch);
+      if (count(ir::Op::call_ind) || count(ir::Op::call) != i || count(ir::Op::ptr_member) != 1 ||
+          count(ir::Op::load) != 2 || g.node(branch).op != ir::Op::cond_br || edges.size() != 2) return false;
+      const auto test = ir::NodeId(g.value(g.operands_of(branch).front()).def);
+      if (g.node(test).op != ir::Op::tobool) return false;
+      const auto input = g.operands_of(test).front();
+      if (g.value(input).type != ir::Ty::of(pointer) || g.node(ir::NodeId(g.value(input).def)).op != ir::Op::load)
+        return false;
+      if (i) {
+        bool found = false;
+        for (auto node : g.nodes_of(edges[1].target)) {
+          if (g.node(node).op != ir::Op::call) continue;
+          found = !g.imms_of(node).empty() && g.imms_of(node).front() == std::to_underlying(fail->id);
+        }
+        if (!found) return false;
+      }
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto macro = first + "#define CHECK(x) ((x) ? (void)0 : fail())\n"
+      "int run(struct Job *p) { CHECK(p->visit); return p->visit(1); }";
+  source(s, field_file, macro);
+  check(s.get<pl::Tu>({tu}).object.has_value(), macro);
+  const auto reject = [&](std::string expression, std::string_view token) {
+    const auto text = first + "int bad(struct Job *p, void *other) { return " + expression + " ? 7 : 3; }";
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject("p->visit + 1", "+");
+  reject("p->visit == other", "other");
+  reject("p->visit - p->visit", "- p");
+  reject("(unsigned char *)p->visit", "p->visit");
+  reject("*p->visit", "p->visit");
+  reject("(other ? p->visit : other)", "? p");
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.compatibility = mode;
+    const auto text = first + "int bad(struct Job *p) { bool b = 0; b += p->visit; return b; }";
+    s.set_source(tu, field_file, text, "use.o", {}, config);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find("p->visit"), text);
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -17248,7 +17347,8 @@ void callback_member_null_comparisons() {
       for (const auto expression : {"!(state->open)[0]", "!(state->open)()"}) {
         const auto postfix = comparison_source(expression);
         install(resident, postfix);
-        rejects(postfix, "open", "C scalar member read requires a nonvolatile int", 5, 13);
+        if (postfix.contains("[0]")) rejects(postfix, "[", "C subscript requires a complete object element type");
+        else rejects(postfix, "()", "invalid or unsupported C expression");
       }
       const auto nonzero = comparison_source("state->open == 1");
       install(resident, nonzero);
@@ -20545,6 +20645,7 @@ int main(int argc, char** argv) {
     grouped_embedded_record_reads();
     enum_call_field_stores();
     assigned_pointer_loop_reads();
+    callback_field_conditions();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

@@ -1793,7 +1793,7 @@ private:
           (!admitted_call_pointer(in_, type) && !record_pointer(in_, type)))
         return reject(unsupported_context_member_type);
     } else if (scalar) {
-      if ((!integer && !integer_pointer_field(type) && !context_pointer(type)) ||
+      if ((!integer && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type)) ||
           member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
@@ -1962,7 +1962,10 @@ private:
         } else if (updating(begin + 1)) {
           update_receiver = 0;
         } else {
-          const auto use = comparison_site_ == begin ? FieldUse::comparison
+          // A discarded conditional still reads its test.
+          const bool test = tokens.size() >= 4 && tokens[3].kind == Tk::question;
+          const auto use = test ? FieldUse::scalar
+                         : comparison_site_ == begin ? FieldUse::comparison
                          : record_operand_site_ == begin && next == Tk::arrow ? FieldUse::callback
                          : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
           return field_path(depth, use);
@@ -2034,8 +2037,8 @@ private:
       // referent for the stride. A later definition cannot supply it.
       const auto pointer = lp ? left->type : right->type;
       const bool record = record_pointer(in_, pointer);
-      if (record && (!calls_ || !calls_->lookup_member ||
-                     !calls_->lookup_member->complete(ast::pointee_of(in_, pointer))))
+      if (callback_pointer(pointer) || (record && (!calls_ || !calls_->lookup_member ||
+          !calls_->lookup_member->complete(ast::pointee_of(in_, pointer)))))
         return failure_at(bracket, IntExpressionProblem::incomplete_subscript_element);
       // E1[E2] is *((E1)+(E2)) in either operand order. The C++ subscript
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
@@ -2479,7 +2482,7 @@ private:
             // the object representation starting at its lowest address.
             // Only an explicit cast permits this change of access type.
             const auto character = ast::builtin_of(in_, to);
-            if (!character || !sema::ordinary_string_element(*character))
+            if (callback_pointer(operand->type) || !character || !sema::ordinary_string_element(*character))
               return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
             const auto node = scalar_conversion(builder_, *operand, type, ast::ConversionKind::reinterpret,
                                                 operand_at - at);
@@ -2508,7 +2511,7 @@ private:
       }
       const bool pointer = ast::is_pointer(in_, operand->type);
       if (!cast && region_.tokens[at].kind == Tk::star) {
-        if (!pointer || ast::is_void(in_, ast::pointee_of(in_, operand->type)))
+        if (!pointer || callback_pointer(operand->type) || ast::is_void(in_, ast::pointee_of(in_, operand->type)))
           return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
         // Only (*p).field and a whole assignment destination consume
         // a record lvalue here. Keep it out of scalar conversions.
@@ -2953,7 +2956,7 @@ private:
         }
         converted = value->node;
       } else if (target.op == A::add && boolean_destination(type) && ast::is_pointer(in_, value->type) &&
-                 !ast::is_void(in_, ast::pointee_of(in_, value->type))) {
+                 !callback_pointer(value->type) && !ast::is_void(in_, ast::pointee_of(in_, value->type))) {
         // N3096 §6.5.16.2/1 excludes a pointer RHS here. Both peers
         // apply /4 despite that constraint. For b += p the old bool is
         // the offset. Only the resulting pointer converts back to bool.
@@ -3245,6 +3248,10 @@ private:
         // pairs. Two void pointers can be compared but have no stride.
         const auto token = region_.tokens[right_at - 1].kind;
         const auto element = ast::pointee_of(in_, lp ? left->type : right->type);
+        // Function pointers admit equality but have neither object
+        // ordering nor a stride for arithmetic (N3096 §§6.5.6, 6.5.8).
+        if (ast::is_function(in_, element) && op->precedence != BinaryPrecedence::equality)
+          return failure_at(right_at - 1, IntExpressionProblem::unsupported_infix_operator);
         const bool compatible = lp && rp &&
             same_unqualified(element, ast::pointee_of(in_, right->type));
         if (op->precedence == BinaryPrecedence::relational) {
