@@ -31,6 +31,9 @@ set_tests_properties(daemon.c23_flexible_index PROPERTIES LABELS "daemon;compat"
 add_test(NAME daemon.c23_flexible_local
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_flexible_local.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_flexible_local PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_flexible_static
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_flexible_static.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_flexible_static PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_post_store_guards
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_post_store_guards.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_post_store_guards PROPERTIES LABELS "daemon;compat")

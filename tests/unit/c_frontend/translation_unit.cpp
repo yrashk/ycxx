@@ -4445,9 +4445,16 @@ void file_scope_extern_pointer_objects() {
             conflicting.region.site(rejected.error().at.offset).offset == text.rfind("slot") &&
             conflicting.region.site(rejected.error().previous->offset).offset == text.find("slot"), text);
     }
+    // N3096 §6.9.2. A complete structure can be a tentative
+    // definition, with one storage allocation across repeated declarations.
+    const auto tentative = pp::preprocess(session,
+        "struct End { int x; }; struct End slot; struct End slot;", file);
+    const auto defined = analyze(tentative.region);
+    check(defined && defined->objects.size() == 1 && defined->objects.front().first_tentative &&
+          !defined->objects.front().initializer, "one tentative structure definition");
     for (const std::string_view deferred : {
              "extern struct End slot;", "struct End; struct End slot = {};",
-             "struct End { int x; }; struct End slot;", "struct End { int x; }; extern struct End slot[2];",
+             "struct End { int x; }; extern struct End slot[2];",
              "struct End; extern struct End slot, other;", "union End; extern union End slot;",
              "extern struct End *slot;", "typedef struct End Handle; extern Handle * const slot;",
              "typedef struct End Handle; extern Handle **slot;", "typedef struct End Handle; Handle *slot;",

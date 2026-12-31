@@ -2385,10 +2385,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto record_initializer = [&](ast::QualType type, u32& next)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     const auto found = completed.find(types.class_of(type));
-    if (found == completed.end() || found->second.union_ || found->second.copy_limits.flexible || kind(next) != l_brace)
+    if (found == completed.end() || found->second.union_ || kind(next) != l_brace)
       return failure(next, unsupported_object_initializer);
     const auto& record = found->second;
-    const auto& members = result.records[record.index].members;
+    const auto members = initializer_fields(record);
     if (!charge_dense_initializer(remaining_table_bytes, members.size(), 0) ||
         record.placement.size > remaining_table_bytes)
       return failure(next, static_record_budget_exceeded);
@@ -2437,6 +2437,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto selected = owner.ordinals.find(name_at(next));
       if (selected == owner.ordinals.end()) return failure(next, unknown_initializer_member);
       index = selected->second.ordinal;
+      if (&owner == &record && index >= members.size())
+        return failure(next, excess_record_initializer_elements);
       ++next;
       return {};
     };
@@ -2791,9 +2793,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.2/4, 6.7, 6.9.2. A bare extern declaration
     // needs no layout. Its eventual initializer requires a complete
     // type at the definition, even when that definition says extern.
-    const auto record_object_name = [&](u32 token, bool single_tagged) {
-      return kind(token) == identifier && (kind(token + 1) == equal ||
-             (single_tagged && storage == ast::Storage::extern_ && kind(token + 1) == semi));
+    const auto record_object_name = [&](u32 token, bool single_tagged, ast::QualType type) {
+      if (kind(token) != identifier) return false;
+      if (kind(token + 1) == equal) return true;
+      if (!single_tagged || kind(token + 1) != semi) return false;
+      if (storage == ast::Storage::extern_) return true;
+      // N3096 §6.9.2. A complete, writable structure can use the
+      // same compact tentative storage as other uninitialized objects.
+      return specifiers.qualifiers() == ast::Cv::none && visible_record(type);
     };
     std::optional<PrototypeStructTagUse> return_struct_tag;
     const bool enum_tag = kind(pos) == kw_enum;
@@ -2841,7 +2848,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
         const auto tag = prototype_struct(token, kind(keyword));
-        if (kind(pos) != star && !record_object_name(pos, true) &&
+        if (kind(pos) != star && !(tag && record_object_name(pos, true, tag->type)) &&
             !(kind(pos) == identifier && kind(pos + 1) == l_paren && tag))
           return failure(pos, unsupported_record_return_type);
         if (!tag) return failure(token, kind(pos) == star ? unknown_return_struct_tag : unsupported_record_use);
@@ -3063,7 +3070,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                          ast::Loc{source_item, return_enum_typedef->declaration_token});
       }
       const bool record_object = record_alias && record_kind == kw_struct &&
-                                 record_object_name(pos, tag_specifier && declarator == first);
+                                 record_object_name(pos, tag_specifier && declarator == first, base_type);
       const bool record_result = direct && (return_record_typedef || return_struct_tag);
       if (record_alias && !record_object && !record_result) {
         const bool direct_pointer = kind(pos + 1) == identifier && kind(pos + 2) == l_paren;
@@ -3317,6 +3324,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (unaligned)
         return failure(std::max(object.alignment->token, *unaligned), unsupported_alignment_redeclaration,
                        ast::Loc{source_item, std::min(object.alignment->token, *unaligned)});
+    }
+    // Charge the final tentative definition once. An explicit initializer
+    // has already paid for the complete image, including trailing padding.
+    if (object.first_tentative && !object.initializer && types.is_class(object.type)) {
+      const auto* record = visible_record(object.type);
+      if (!record || record->placement.size > remaining_table_bytes)
+        return failure(*object.first_tentative, static_record_budget_exceeded);
+      remaining_table_bytes -= record->placement.size;
     }
     if (!in.types.is<ast::TArray>(object.type)) continue;
     const auto array = types.rec(object.type);

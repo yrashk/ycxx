@@ -3993,7 +3993,7 @@ void flexible_record_edits(const ast::Target& target, ast::Compatibility mode) {
   accept(bytes + "int f(struct Packet *d, struct Packet *s) { d[0] = s[0]; return 0; }");
   // Reject forbidden arrays even in abstract operands.
   reject(bytes + "int f(void) { struct Packet a[2]; return 0; }", "a[");
-  reject(bytes + "struct Packet global = { 1 };", "{");
+  accept(bytes + "struct Packet global = { 1 };");
   reject(bytes + "unsigned long f(void) { return sizeof(struct Packet[2]); }", "struct Packet");
   reject(bytes + "unsigned long f(void) { return alignof(struct Packet[2]); }", "Packet");
   accept(bytes + "int f(struct Packet *s) { return s->data[0]; }");
