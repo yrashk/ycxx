@@ -10766,7 +10766,7 @@ void tagless_pointer_results() {
         open(warm, std::string(include) + definition);
         check(warm.get<pl::Tu>({tu}).object && qualified_result(), definition);
       }
-      constexpr auto bare = "C record pointer return requires a readable named pointer, integer zero literal or nullptr";
+      constexpr auto bare = "C record pointer return requires a readable named pointer, cast call, integer zero literal or nullptr";
       open(warm, std::string(include) + "LoadRef pick(LoadRef value) { return nullptr; }\n");
       check(warm.get<pl::Tu>({tu}).object.has_value(), "a tagless pointer alias accepts nullptr");
       check(rejected("LoadRef pick(LoadRef value) { return (0); }\n", "(0)", bare) &&
@@ -12567,6 +12567,1169 @@ void enum_provider_callback_parameters() {
   check(s.get<pl::Tu>({tu}).object.has_value(), invoke);
 }
 
+// #4773. N3096 §§6.5, 6.5.16 and 6.5.16.1. Narrow first, then
+// propagate that value outwards through every intervening assignment.
+void long_member_chains() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Row { unsigned long wide; unsigned int mid; unsigned short tiny; };\n";
+  const std::string moved = "struct Row { unsigned short tiny; unsigned long wide; unsigned int mid; };\n";
+  const auto root = std::string(field_include) +
+      "int reset(struct Row *p) { int x = 0; int y = 0; "
+      "x = y = p->wide = p->mid = p->tiny = 65537UL; return x; }\n";
+  field_edits(root, first, moved,
+      {{"struct Row { unsigned long wide; unsigned int mid; const unsigned short tiny; };\n", "tiny"},
+       {"struct Row { unsigned long wide; unsigned int mid; unsigned short other; };\n", "tiny"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 4 || !tree.is<ast::ExprStmt>(body[2].id)) return false;
+    auto expr = tree.get<ast::ExprStmt>(body[2].id).expr;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+    if (discard.conversion != ast::ConversionKind::to_void) return false;
+    expr = discard.operand;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const std::array types{integer, integer, ast::builtin(in, ast::Builtin::unsigned_long),
+                           ast::builtin(in, ast::Builtin::unsigned_int), ast::builtin(in, ast::Builtin::unsigned_short)};
+    const auto ordinal = [&](unsigned i) { return (i + (layout == first ? 0u : 1u)) % 3; };
+    for (unsigned i = 0; i < types.size(); ++i) {
+      if (!tree.is<ast::ScalarAssign>(expr.id)) return false;
+      const auto store = tree.get<ast::ScalarAssign>(expr.id);
+      if (store.op != ast::AssignOp::assign || store.info.category != ast::ValueCategory::prvalue ||
+          store.info.type != types[i] || store.computation != types[i]) return false;
+      if (i < 2) {
+        if (!tree.is<ast::LocalRef>(store.lhs.id) || tree.get<ast::LocalRef>(store.lhs.id).local != i + 1) return false;
+      } else if (!tree.is<ast::Member>(store.lhs.id) || tree.get<ast::Member>(store.lhs.id).field != ordinal(i - 2))
+        return false;
+      expr = store.rhs;
+      if (!i) continue;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(expr.id);
+      if (cast.conversion != ast::ConversionKind::integral || cast.info.type != types[i]) return false;
+      expr = cast.operand;
+    }
+    if (!tree.is<ast::Literal>(expr.id) ||
+        ast::int_bits(in, tree.get<ast::Literal>(expr.id).value) != ast::Bits128{65537, 0}) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    unsigned remaining = 3;
+    std::optional<ir::ValueId> previous;
+    for (auto node : g.nodes_of(ir::BlockId{0})) {
+      if (g.node(node).op != ir::Op::store) continue;
+      const auto args = g.operands_of(node);
+      const auto address = ir::NodeId(g.value(args[1]).def);
+      if (g.node(address).op != ir::Op::ptr_member) continue;
+      if (!remaining || g.imms_of(address).back() != ir::encode({ir::Step::field, ordinal(remaining - 1)})) return false;
+      const auto value = g.value(args.back());
+      const auto conversion = ir::NodeId(value.def);
+      if (value.type != ir::Ty::of(types[remaining + 1]) || g.node(conversion).op != ir::Op::iconv ||
+          (previous && g.operands_of(conversion).front() != *previous)) return false;
+      previous = args.back();
+      --remaining;
+    }
+    return remaining == 0;
+  });
+  pl::Session s;
+  std::string fields, stores;
+  for (unsigned i = 0; i < 129; ++i) {
+    fields += std::format("int m{}; ", i);
+    stores += std::format("p->m{} = ", i);
+  }
+  const auto text = "struct Big { " + fields + "}; int f(struct Big *p) { " + stores + "0; return 1; }";
+  source(s, field_file, text);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == text.find("p->m128"), "the 129th receiver exceeds the chain limit");
+}
+
+// #4774. N3096 §§6.2.4, 6.4.5, 6.6 and 6.7.10. The second row
+// omits the integer, and the last row omits both the string and integer.
+void block_static_record_tables() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Row { const char *name; int code; };\n";
+  const std::string moved = "struct Row { const char *name; int code; unsigned long flags; };\n";
+  const std::string bad = "struct Row { int name; int code; };\n";
+  const auto root = std::string(field_include) +
+      "int size_rows(void) { static struct Row rows[3] = {{\"one\", 7}, {\"two\"}}; return sizeof rows; }\n";
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, bool expanded, unsigned count) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& object = s.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 1 || !object) return false;
+    const auto& fn = unit.functions.front();
+    const auto& var = unit.variables.front();
+    auto& in = s.interners();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto entity = std::ranges::find(unit.entities, var.entity, &pl::Entity::id);
+    if (slots.size() != 1 || slots.front().entity != var.entity || slots.front().type != var.type ||
+        !in.ast.is<ast::StaticVar>(slots.front().decl) || in.ast.get<ast::StaticVar>(slots.front().decl).value != var.init ||
+        entity == unit.entities.end() || entity->local_function != fn.entity || entity->guard ||
+        var.dynamic || var.guarded || !in.types.is<ast::TArray>(var.type)) return false;
+    const auto array = in.types.get<ast::TArray>(var.type);
+    if (!in.types.is<ast::TClass>(array.elem) || array.bound == ast::ConstId::none ||
+        ast::int_bits(in, array.bound) != ast::Bits128{count, 0}) return false;
+    const auto aggregate = [&](ast::QualType type, const std::vector<ast::ConstId>& elements) {
+      return in.intern_value(ast::VAggregate{type, in.intern_seq(std::span<const ast::ConstId>(elements))});
+    };
+    const auto chars = ast::array_of(in, target, ast::builtin(in, ast::Builtin::char_),
+                                     ast::int_value(in, target, target.size_type, 4));
+    const std::array<std::array<ast::u32, 4>, 2> names{{{'o', 'n', 'e', 0}, {'t', 'w', 'o', 0}}};
+    std::vector<ast::ConstId> rows;
+    for (unsigned i = 0; i < count; ++i) {
+      auto pointer = in.intern_value(ast::VNullptr{});
+      if (i < 2) {
+        const auto text = in.intern_value(ast::VString{chars, in.intern_seq(std::span<const ast::u32>(names[i]))});
+        pointer = in.intern_value(ast::VLvalue{text, in.intern_seq(std::span<const ast::u32>{}), 0});
+      }
+      std::vector<ast::ConstId> fields{pointer, ast::int_value(in, target, ast::Builtin::int_, i ? 0 : 7)};
+      if (expanded) fields.push_back(ast::int_value(in, target, ast::Builtin::unsigned_long, 0));
+      rows.push_back(aggregate(array.elem, fields));
+    }
+    if (var.init != aggregate(var.type, rows)) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    for (const auto& node : generated.body->nodes)
+      if (node.op == ir::Op::call || node.op == ir::Op::store || node.op == ir::Op::copy || node.op == ir::Op::alloc)
+        return false;
+    const auto stride = expanded ? 24u : 16u;
+    const auto& g = *generated.body;
+    const auto found = std::ranges::find(g.nodes, ir::Op::ret, &ir::Node::op);
+    if (found == g.nodes.end()) return false;
+    const auto ret = ir::NodeId(found - g.nodes.begin());
+    auto size = ir::NodeId(g.value(g.operands_of(ret).back()).def);
+    if (g.node(size).op == ir::Op::iconv) size = ir::NodeId(g.value(g.operands_of(size).front()).def);
+    const auto extent = ast::int_value(in, target, target.size_type, count * stride);
+    if (g.node(size).op != ir::Op::const_ || g.imms_of(size).size() != 1 ||
+        g.imms_of(size).front() != std::to_underlying(extent)) return false;
+    const bool elf = target.object_format == ast::ObjectFormat::elf;
+    const auto table = std::ranges::find_if(object->symbols, [&](const auto& sym) {
+      return sym.name_view() == (elf ? "size_rows.rows" : "_size_rows.rows");
+    });
+    if (table == object->symbols.end() || table->bind != obj::binding::local || !table->section ||
+        *table->section >= object->sections.size() || (elf && table->object_size != count * stride)) return false;
+    const auto& data = object->sections[*table->section];
+    std::vector<std::uint8_t> expected(count * stride);
+    expected[8] = 7;
+    if (table->offset != 0 || data.bytes != expected || data.relocs.size() != std::min(count, 2u)) return false;
+    for (unsigned i = 0; i < std::min(count, 2u); ++i) {
+      const auto reloc = std::ranges::find_if(data.relocs, [&](const auto& r) { return r.offset == i * stride; });
+      if (reloc == data.relocs.end() || reloc->kind != obj::reloc_kind::abs64 || reloc->addend ||
+          reloc->symbol >= object->symbols.size()) return false;
+      const auto& symbol = object->symbols[reloc->symbol];
+      if (!symbol.section || *symbol.section >= object->sections.size()) return false;
+      const auto& bytes = object->sections[*symbol.section].bytes;
+      if (symbol.offset > bytes.size() || bytes.size() - symbol.offset < names[i].size() ||
+          !std::equal(names[i].begin(), names[i].end(), bytes.begin() + static_cast<std::ptrdiff_t>(symbol.offset)))
+        return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& layout, const std::string& text, unsigned count) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(field_header), layout);
+          s->set_source(tu, field_file, text, "rows.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (layout == bad || !count)
+            check(front.has_errors() && !s->get<pl::Tu>({tu}).object && !front.messages.empty() &&
+                  front.messages.front().offset == text.find(count ? "\"one\"" : "]"), layout);
+          else check(inspect(*s, *target, layout == moved, count), text);
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, layout);
+        return warm.get<pl::Tu>({tu}).object;
+      };
+      const auto before = verify(first, root, 3);
+      const auto after = verify(moved, root, 3);
+      check(before && after && before != after, "padded stride changes both sizeof and the second string relocation");
+      verify(bad, root, 3);
+      check(before && verify(first, root, 3) == before, "repair restores both strings and all omitted fields");
+      // #4775. N3096 §§6.2.1, 6.7.6.2 and 6.7.10. The initializer
+      // completes the array, including the partially initialized second row.
+      const auto start = std::string(field_include) + "int size_rows(void) { static struct Row rows[] = {";
+      const std::string end = "}; return sizeof rows; }\n";
+      const auto one = start + "{\"one\", 7}," + end;
+      const auto two = start + "{\"one\", 7}, {\"two\"}" + end;
+      const auto single = verify(first, one, 1);
+      const auto pair = verify(first, two, 2);
+      check(single && pair && single != pair, "the second inferred row extends storage and adds a relocation");
+      verify(first, start + end, 0);
+      const auto repaired = verify(first, one, 1);
+      check(single && repaired == single, "shrinking after an empty list drops the second relocation");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(field_header), first);
+      cpp.set_source(tu, "/field-edits/use.cpp", root, "rows.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), root);
+      cpp.set_source(tu, "/field-edits/use.cpp", two, "rows.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), two);
+    }
+  }
+}
+
+// #4776. N3096 §§6.2.1–4, 6.7.2.1, 6.7.2.3 and 6.7.10.
+// Equal field lists and local names do not make either the record
+// types or their backing objects interchangeable across functions.
+void tagless_block_tables() {
+  namespace ast = ycxx::ast;
+  const std::string first = "#define EXTRA\n";
+  const std::string moved = "#define EXTRA unsigned long flags;\n";
+  const auto root = std::string(field_include) +
+      "int left(void) { static struct { int code; const char *text; EXTRA } rows[] = "
+      "{{7, \"red\"}, {8}}; return rows[0].code + sizeof rows; }\n"
+      "int right(void) { static struct { int code; const char *text; } rows[] = "
+      "{{9, \"sky\"}, {10}}; return rows[0].code + sizeof rows; }\n";
+  field_edits(root, first, moved, {}, [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& object = s.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || !object || unit.functions.size() != 2 || unit.variables.size() != 2) return false;
+    auto& in = s.interners();
+    auto previous_type = ast::EntityId::none;
+    auto previous_object = ast::EntityId::none;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 1 || !in.ast.is<ast::StaticVar>(slots.front().decl)) return false;
+      const auto id = slots.front().entity;
+      const auto owner = std::ranges::find(unit.entities, id, &pl::Entity::id);
+      const auto var = std::ranges::find(unit.variables, id, &pl::Variable::entity);
+      if (id == ast::EntityId::none || id == previous_object || owner == unit.entities.end() ||
+          owner->local_function != fn.entity || var == unit.variables.end() || var->dynamic || var->guarded ||
+          var->type != slots.front().type || !in.types.is<ast::TArray>(var->type)) return false;
+      const auto array = in.types.get<ast::TArray>(var->type);
+      if (!in.types.is<ast::TClass>(array.elem) || array.bound == ast::ConstId::none ||
+          ast::int_bits(in, array.bound) != ast::Bits128{2, 0}) return false;
+      const auto record = in.types.get<ast::TClass>(array.elem).entity;
+      if (record == previous_type || record == ast::EntityId::none) return false;
+      previous_type = record;
+      previous_object = id;
+      const auto init = in.ast.get<ast::StaticVar>(slots.front().decl).value;
+      if (init != var->init || !in.values.is<ast::VAggregate>(init)) return false;
+      const auto rows = in.seqs.elements(in.values.get<ast::VAggregate>(init).elems);
+      if (rows.size() != 2) return false;
+      const bool expanded = !i && layout == moved;
+      const auto stride = expanded ? 24u : 16u;
+      for (unsigned j = 0; j < 2; ++j) {
+        if (!in.values.is<ast::VAggregate>(rows[j])) return false;
+        const auto row = in.values.get<ast::VAggregate>(rows[j]);
+        const auto fields = in.seqs.elements(row.elems);
+        if (row.type != array.elem || fields.size() != (expanded ? 3u : 2u) ||
+            ast::int_bits(in, fields[0]) != ast::Bits128{7 + 2 * i + j, 0} ||
+            (j ? !in.values.is<ast::VNullptr>(fields[1]) : !in.values.is<ast::VLvalue>(fields[1]))) return false;
+      }
+      const auto here = [&](std::string_view token) { return i ? root.rfind(token) : root.find(token); };
+      const auto use = here("rows[0].code");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file),
+          static_cast<ast::u32>(use + std::string_view("rows[0].").size())});
+      if (!site || site->path != field_file || site->offset != here("code;")) return false;
+      const auto& declared = s.get<pl::TuFront>(tu).declared;
+      const auto declaration = [&](ast::EntityId entity) {
+        return std::ranges::find(declared, entity, [](const auto& d) { return d.first; });
+      };
+      const auto tag = declaration(record);
+      const auto storage = declaration(id);
+      if (storage == declared.end() || tag >= storage || s.byte_offset(tu, storage->second) != here("rows[]"))
+        return false;
+      for (auto token : {"code;", "text;"}) {
+        const auto field = std::find_if(tag + 1, storage, [&](const auto& d) {
+          return s.byte_offset(tu, d.second) == here(token);
+        });
+        if (field == storage) return false;
+      }
+      const std::string_view name = i ? "right.rows" : "left.rows";
+      const auto table = std::ranges::find_if(object->symbols, [&](const auto& sym) {
+        std::string_view spelled = sym.name_view();
+        if (spelled.starts_with('_')) spelled.remove_prefix(1);
+        return spelled == name;
+      });
+      if (table == object->symbols.end() || table->bind != obj::binding::local || !table->section ||
+          *table->section >= object->sections.size()) return false;
+      const auto& data = object->sections[*table->section];
+      if (table->offset + 2 * stride > data.bytes.size() || data.bytes[table->offset] != 7 + 2 * i ||
+          data.bytes[table->offset + stride] != 8 + 2 * i) return false;
+      const auto reloc = std::ranges::find_if(data.relocs, [&](const auto& r) { return r.offset == table->offset + 8; });
+      if (reloc == data.relocs.end() || reloc->kind != obj::reloc_kind::abs64 || reloc->addend ||
+          reloc->symbol >= object->symbols.size()) return false;
+      const auto& literal = object->symbols[reloc->symbol];
+      if (!literal.section || *literal.section >= object->sections.size()) return false;
+      const auto& bytes = object->sections[*literal.section].bytes;
+      const std::string_view expected = i ? "sky" : "red";
+      if (literal.offset + 4 > bytes.size() || bytes[literal.offset + 3] ||
+          !std::equal(expected.begin(), expected.end(), bytes.begin() + static_cast<std::ptrdiff_t>(literal.offset)))
+        return false;
+    }
+    return true;
+  });
+}
+
+// #4777. N3096 §§6.2.1, 6.6, 6.7.2.2 and 6.7.10. One
+// enumerator initializes both a scalar and a narrower record member.
+void static_table_enumerators() {
+  namespace ast = ycxx::ast;
+  const std::string row = "struct Row { unsigned short code; int flags; };\n";
+  const auto first = row + "enum Code { Ready = 17 };\n";
+  const auto moved = "\nenum Code { Waiting = 0, Ready = 513 };\n" + row;
+  const auto root = std::string(field_include) +
+      "int read_code(void) { static int fallback = Ready; "
+      "static struct Row rows[] = {{Ready}}; return fallback + rows[0].code; }\n";
+  field_edits(root, first, moved, {{row + "enum Code { Other = 17 };\n", "Ready"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 2) return false;
+    auto& in = s.interners();
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 2 || slots[0].entity == slots[1].entity) return false;
+    const auto expected = ast::Bits128{layout == first ? 17u : 513u, 0};
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto var = std::ranges::find(unit.variables, slots[i].entity, &pl::Variable::entity);
+      if (var == unit.variables.end() || var->dynamic || var->guarded || !in.ast.is<ast::StaticVar>(slots[i].decl))
+        return false;
+      const auto value = in.ast.get<ast::StaticVar>(slots[i].decl).value;
+      if (value == ast::ConstId::none || value != var->init) return false;
+      if (!i) {
+        if (var->type != ast::builtin(in, ast::Builtin::int_) || ast::int_bits(in, value) != expected) return false;
+      } else {
+        if (!in.values.is<ast::VAggregate>(value)) return false;
+        const auto rows = in.seqs.elements(in.values.get<ast::VAggregate>(value).elems);
+        if (rows.size() != 1 || !in.values.is<ast::VAggregate>(rows.front())) return false;
+        const auto fields = in.seqs.elements(in.values.get<ast::VAggregate>(rows.front()).elems);
+        const auto code = in.intern_value(ast::VInt{ast::builtin(in, ast::Builtin::unsigned_short), expected});
+        const auto zero = in.intern_value(ast::VInt{ast::builtin(in, ast::Builtin::int_), ast::Bits128{}});
+        if (fields.size() != 2 || fields[0] != code || fields[1] != zero) return false;
+      }
+      const auto use = i ? root.rfind("Ready") : root.find("Ready");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (!site || site->path != field_header || site->offset != layout.find("Ready")) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (auto declaration : {"static int value = Ready;", "static struct Row rows[] = {{Ready}};"}) {
+    const auto hidden = first + "int f(void) { int Ready = 1; " + declaration + " return 0; }";
+    source(s, field_file, hidden);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == hidden.rfind("Ready"), hidden);
+  }
+}
+
+// #4778. N3096 §§6.5.3.3 and 6.5.13–14. Only the false edge
+// of the first test evaluates !cb. The callback is invoked separately.
+void callback_parameter_guards() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string status = "typedef enum { Failed = -1, Done = 7 } Status;\n";
+  const std::string callback = "typedef void (*Visit)(void *);\n";
+  const auto first = status + callback;
+  const auto moved = callback + "typedef enum { Failed = -3, Done = 11 } Status;\n";
+  const auto root = std::string(field_include) +
+      "Status run(Visit cb, void *ctx, int stop) { if (stop || !cb) return Failed; cb(ctx); return Done; }\n"
+      "int missing(Visit cb) { return !cb; }\n";
+  field_edits(root, first, moved, {{status + "typedef void (*Visit)(int);\n", "ctx);"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto& run = unit.functions.front();
+    const auto& missing = unit.functions.back();
+    const auto slots = in.seqs.elements(run.body.locals);
+    if (slots.size() != 3 || !tree.is<ast::Compound>(missing.body.tree)) return false;
+    const auto pointer = in.canonical(slots.front().type);
+    if (!ast::is_pointer(in, pointer) || !in.types.is<ast::TFunction>(in.canonical(ast::pointee_of(in, pointer))))
+      return false;
+    const auto body = tree.children(tree.get<ast::Compound>(missing.body.tree).stmts);
+    if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+    const auto expr = tree.get<ast::Return>(body.front().id).value;
+    if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+    const auto promote = tree.get<ast::ImplicitConversion>(expr.id);
+    if (promote.conversion != ast::ConversionKind::integral || promote.info.type != ast::builtin(in, ast::Builtin::int_) ||
+        !tree.is<ast::Unary>(promote.operand.id)) return false;
+    const auto negate = tree.get<ast::Unary>(promote.operand.id);
+    if (negate.op != ast::UnaryOp::not_ || !tree.is<ast::ImplicitConversion>(negate.operand.id)) return false;
+    const auto truth = tree.get<ast::ImplicitConversion>(negate.operand.id);
+    if (truth.conversion != ast::ConversionKind::boolean || !tree.is<ast::ImplicitConversion>(truth.operand.id))
+      return false;
+    const auto read = tree.get<ast::ImplicitConversion>(truth.operand.id);
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+        !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+    const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find("Failed"))});
+    if (!site || site->path != field_header || site->offset != layout.find("Failed")) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, run.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    const auto entry = ir::BlockId{0};
+    const auto branch = g.terminator(entry);
+    const auto edges = g.succs_of(branch);
+    if (g.node(branch).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target ||
+        std::ranges::count(g.nodes, ir::Op::call_ind, &ir::Node::op) != 1) return false;
+    unsigned tests = 0;
+    for (auto block : {entry, edges[1].target}) {
+      for (auto node : g.nodes_of(block)) {
+        if (g.node(node).op == ir::Op::call_ind) return false;
+        if (g.node(node).op != ir::Op::tobool) continue;
+        const auto input = g.operands_of(node).front();
+        if (g.value(input).type != ir::Ty::of(pointer)) continue;
+        if (block == entry || g.value(input).param || g.node(ir::NodeId(g.value(input).def)).op != ir::Op::load)
+          return false;
+        ++tests;
+      }
+    }
+    return tests == 1;
+  });
+  pl::Session s;
+  const auto compare = first + "int absent(Visit cb) { return cb == 0 || 0 == cb; }";
+  source(s, field_file, compare);
+  check(s.get<pl::Tu>({tu}).object.has_value(), compare);
+  const auto reject = [&](const std::string& body, std::string_view token) {
+    const auto text = first + "int test(Visit cb, void *ctx) { " + body + " }";
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject("return !(cb + 1);", "cb +");
+  reject("if (!cb) return 1; { int cb = 0; cb(ctx); } return 0;", "cb(ctx)");
+}
+
+// #4779. N3096 §§6.5.2.1, 6.5.3.4 and 6.7.2.1. Check the
+// subscript semantically but never emit the index read or increment.
+void subscripted_record_sizes() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Row { int code; short kind; };\n";
+  const std::string moved = "struct Row { int code; unsigned long kind; };\n";
+  const std::string storage = "static struct Row rows[2] = {{1}}; return sizeof";
+  const auto root = field_include + std::string("int plain(void) { ") + storage + " rows[0]; }\n" +
+      "int measure(int i) { " + storage + "(rows[i++]); }\n" +
+      "int grouped(int i) { " + storage + "(((rows[i++]))); }\n";
+  field_edits(root, first, moved, {}, [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto size_type = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto expected = ast::Bits128{layout == first ? 8u : 16u, 0};
+    auto pos = root.find("sizeof");
+    for (const auto& fn : unit.functions) {
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      const auto result = tree.get<ast::Return>(body.back().id).value;
+      if (!tree.is<ast::ImplicitConversion>(result.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(result.id);
+      if (cast.conversion != ast::ConversionKind::integral || !tree.is<ast::Literal>(cast.operand.id)) return false;
+      const auto size = tree.get<ast::Literal>(cast.operand.id);
+      const auto at = fn.body_offset + body.back().at + result.at + cast.operand.at;
+      if (size.info.type != size_type || ast::int_bits(in, size.value) != expected ||
+          s.byte_offset(tu, {fn.item, at}) != pos ||
+          s.byte_offset(tu, {fn.item, at + tree.width(cast.operand.id) - 1}) != root.find(';', pos) - 1) return false;
+      pos = root.find("sizeof", pos + 1);
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::load) || count(ir::Op::add) || count(ir::Op::ptr_add) || count(ir::Op::ptr_member) ||
+          count(ir::Op::useq__begin) || count(ir::Op::store) > 1) return false;
+      const auto literal = std::ranges::find(g.nodes, ir::Op::const_, &ir::Node::op);
+      if (literal == g.nodes.end() || g.imms_of(ir::NodeId(literal - g.nodes.begin())).front() !=
+          std::to_underlying(size.value)) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (auto invalid : {"rows[0] + 1", "!rows[0]", "rows[rows[0]]", "(rows[0]) + 1", "(int)rows[0]"}) {
+    const auto text = first + "int f(void) { " + storage + "(" + invalid + "); }";
+    source(s, field_file, text);
+    check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, text);
+  }
+  for (auto index : {"missing", "bad"}) {
+    const auto text = first + "int f(void *bad) { " + storage + "(rows[" + index + "]); }";
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find(std::string_view(index) == "bad" ? "[bad]" : "missing"), text);
+  }
+}
+
+// #4780. N3096 §§6.5.2.2, 6.5.9 and 6.5.16.1. Convert the
+// nominal result for comparison, then assign the C int truth value.
+void assigned_enum_comparisons() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string decl = "Status run(int);\n";
+  const auto first = "typedef enum { Bad = -1, Good = 0 } Status;\n" + decl;
+  const auto moved = "\ntypedef enum { Bad = -1, Good = 9 } Status;\n" + decl;
+  const auto root = std::string(field_include) +
+      "int equal(int x) { int ok; ok = (run(x) == Good); return ok; }\n"
+      "int different(int x) { int ok; ok = (run(x) != Good); return ok; }\n";
+  field_edits(root, first, moved,
+      {{"typedef enum { Bad = -1, Other = 0 } Status;\n" + decl, "Good"},
+       {"typedef enum { Bad = 1, Good = 0 } Status;\n" + decl, "run"},
+       {first + "Status run(Status);\n", "run"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto callee = std::ranges::find(unit.entities, std::string_view("run"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 2 || callee == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto result = in.canonical(in.types.get<ast::TFunction>(in.canonical(callee->type)).ret);
+    if (!in.types.is<ast::TEnum>(result)) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 3 || !tree.is<ast::ExprStmt>(body[1].id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(body[1].id).expr;
+      if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+      const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+      if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+        return false;
+      const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+      if (store.op != ast::AssignOp::assign || store.info.type != integer || !tree.is<ast::LocalRef>(store.lhs.id) ||
+          tree.get<ast::LocalRef>(store.lhs.id).local != 1 || !tree.is<ast::Paren>(store.rhs.id)) return false;
+      const auto group = tree.get<ast::Paren>(store.rhs.id);
+      if (group.info.type != integer || !tree.is<ast::ImplicitConversion>(group.operand.id)) return false;
+      const auto truth = tree.get<ast::ImplicitConversion>(group.operand.id);
+      if (truth.conversion != ast::ConversionKind::integral || truth.info.type != integer ||
+          !tree.is<ast::Binary>(truth.operand.id)) return false;
+      const auto cmp = tree.get<ast::Binary>(truth.operand.id);
+      if (cmp.op != (i ? ast::BinaryOp::ne : ast::BinaryOp::eq) || cmp.info.type != ast::builtin(in, ast::Builtin::bool_) ||
+          !tree.is<ast::ImplicitConversion>(cmp.lhs.id) || !tree.is<ast::Literal>(cmp.rhs.id)) return false;
+      const auto promote = tree.get<ast::ImplicitConversion>(cmp.lhs.id);
+      if (promote.conversion != ast::ConversionKind::integral || promote.info.type != integer ||
+          !tree.is<ast::Call>(promote.operand.id)) return false;
+      const auto call = tree.get<ast::Call>(promote.operand.id);
+      const auto value = tree.get<ast::Literal>(cmp.rhs.id);
+      if (call.function != callee->id || in.canonical(call.info.type) != result || value.info.type != integer ||
+          ast::int_bits(in, value.value) != ast::Bits128{layout == first ? 0u : 9u, 0}) return false;
+      for (auto name : {"run", "Good"}) {
+        const auto pos = i ? root.rfind(name) : root.find(name);
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+        if (!site || site->path != field_header || site->offset != layout.find(name)) return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::icmp) != 1 || count(ir::Op::call_ind)) return false;
+      const auto node = [&](ir::Op op) {
+        return ir::NodeId(std::ranges::find(g.nodes, op, &ir::Node::op) - g.nodes.begin());
+      };
+      const auto compared = node(ir::Op::icmp);
+      const auto lhs = ir::NodeId(g.value(g.operands_of(compared).front()).def);
+      if (g.imms_of(compared).front() != std::to_underlying(i ? ir::Pred::ne : ir::Pred::eq) ||
+          g.node(lhs).op != ir::Op::iconv || g.operands_of(lhs).front() != g.results_of(node(ir::Op::call)).back())
+        return false;
+      unsigned writes = 0;
+      for (auto id : g.nodes_of(ir::BlockId{0})) {
+        if (g.node(id).op != ir::Op::store) continue;
+        const auto input = g.value(g.operands_of(id).back());
+        if (input.param) continue;
+        const auto cast = ir::NodeId(input.def);
+        if (input.type != ir::Ty::of(integer) || g.node(cast).op != ir::Op::iconv ||
+            g.operands_of(cast).front() != g.results_of(compared).front()) return false;
+        ++writes;
+      }
+      if (writes != 1) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (auto name : {"Good", "run"}) {
+    const auto text = first + "int f(int x) { int ok; int " + name + " = 0; ok = (run(x) == Good); return ok; }";
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(name), text);
+  }
+}
+
+// #4781. N3096 §§6.5.2.2, 6.5.9, 6.5.13–14 and 6.5.16.1.
+// Reading the old value of ok controls whether the provider runs.
+void short_circuit_enum_assignments() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string api = "typedef enum { Stop, Go } Action;\nStatus run(int); Status step(Action);\n";
+  const auto first = "typedef enum { Bad = -1, Good = 0 } Status;\n" + api;
+  const auto moved = "\ntypedef enum { Bad = -1, Good = 13 } Status;\n" + api;
+  const auto root = std::string(field_include) +
+      "int both(int seed, int x) { int ok = seed; ok = ok && (run(x) == Good); return ok; }\n"
+      "int either(int seed, Action x) { int ok = seed; ok = ok || (step(x) == Good); return ok; }\n";
+  field_edits(root, first, moved,
+      {{first + "Status run(Status);\n", "run"},
+       {"typedef enum { Bad = -1, Other = 0 } Status;\n" + api, "Good"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto boolean = ast::builtin(in, ast::Builtin::bool_);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const std::string_view name = i ? "step" : "run";
+      const auto callee = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (callee == unit.entities.end() || slots.size() != 3 || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto arg = in.canonical(slots[1].type);
+      const auto nominal = in.canonical(in.types.get<ast::TFunction>(in.canonical(callee->type)).ret);
+      if (!in.types.is<ast::TEnum>(nominal) || (i ? !in.types.is<ast::TEnum>(arg) : arg != integer) || nominal == arg)
+        return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 3 || !tree.is<ast::ExprStmt>(body[1].id)) return false;
+      const auto convert = [&](ast::NodeId id, ast::ConversionKind kind, ast::QualType type) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return ast::NodeId::none;
+        const auto cast = tree.get<ast::ImplicitConversion>(id);
+        return cast.conversion == kind && cast.info.type == type ? cast.operand.id : ast::NodeId::none;
+      };
+      const auto expr = tree.get<ast::ExprStmt>(body[1].id).expr;
+      const auto assignment = convert(expr.id, ast::ConversionKind::to_void, ast::builtin(in, ast::Builtin::void_));
+      if (assignment == ast::NodeId::none || !tree.is<ast::ScalarAssign>(assignment)) return false;
+      const auto store = tree.get<ast::ScalarAssign>(assignment);
+      const auto op = convert(store.rhs.id, ast::ConversionKind::integral, integer);
+      if (store.op != ast::AssignOp::assign || store.info.type != integer || !tree.is<ast::LocalRef>(store.lhs.id) ||
+          tree.get<ast::LocalRef>(store.lhs.id).local != 2 || op == ast::NodeId::none ||
+          !tree.is<ast::OrderedBinary>(op)) return false;
+      const auto logical = tree.get<ast::OrderedBinary>(op);
+      if (logical.op != (i ? ast::OrderedOp::logical_or : ast::OrderedOp::logical_and) || logical.info.type != boolean)
+        return false;
+      const auto left = convert(logical.lhs.id, ast::ConversionKind::boolean, boolean);
+      const auto right = convert(logical.rhs.id, ast::ConversionKind::boolean, boolean);
+      if (left == ast::NodeId::none || right == ast::NodeId::none || !tree.is<ast::Paren>(right)) return false;
+      const auto old = convert(left, ast::ConversionKind::lvalue_to_rvalue, integer);
+      if (old == ast::NodeId::none || !tree.is<ast::LocalRef>(old) || tree.get<ast::LocalRef>(old).local != 2)
+        return false;
+      const auto test = convert(tree.get<ast::Paren>(right).operand.id, ast::ConversionKind::integral, integer);
+      if (test == ast::NodeId::none || !tree.is<ast::Binary>(test)) return false;
+      const auto cmp = tree.get<ast::Binary>(test);
+      const auto called = convert(cmp.lhs.id, ast::ConversionKind::integral, integer);
+      if (cmp.op != ast::BinaryOp::eq || called == ast::NodeId::none || !tree.is<ast::Call>(called) ||
+          tree.get<ast::Call>(called).function != callee->id || !tree.is<ast::Literal>(cmp.rhs.id) ||
+          ast::int_bits(in, tree.get<ast::Literal>(cmp.rhs.id).value) != ast::Bits128{layout == first ? 0u : 13u, 0})
+        return false;
+      const auto pos = i ? root.rfind("Good") : root.find("Good");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      if (!site || site->path != field_header || site->offset != layout.find("Good")) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto branch = g.terminator(ir::BlockId{0});
+      const auto edges = g.succs_of(branch);
+      if (g.node(branch).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target ||
+          std::ranges::count(g.nodes, ir::Op::call, &ir::Node::op) != 1 ||
+          std::ranges::count(g.nodes, ir::Op::icmp, &ir::Node::op) != 1) return false;
+      const auto taken = g.nodes_of(edges[i].target);
+      const auto opcode = [&](ir::NodeId id) { return g.node(id).op; };
+      const auto invoke = std::ranges::find(taken, ir::Op::call, opcode);
+      const auto compare = std::ranges::find(taken, ir::Op::icmp, opcode);
+      if (invoke == taken.end() || compare == taken.end() || g.imms_of(*invoke).front() != std::to_underlying(callee->id) ||
+          g.value(g.operands_of(*invoke).back()).type != ir::Ty::of(arg) ||
+          g.value(g.results_of(*invoke).back()).type != ir::Ty::of(nominal)) return false;
+      const auto promotion = ir::NodeId(g.value(g.operands_of(*compare).front()).def);
+      if (g.node(promotion).op != ir::Op::iconv || g.operands_of(promotion).front() != g.results_of(*invoke).back())
+        return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (auto name : {"run", "Good"}) {
+    const auto text = first + "int f(int x) { int " + name +
+        " = 1; int ok = x; ok = ok && (run(x) == Good); return ok; }";
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(name), text);
+  }
+}
+
+// #4784. N3096 §§6.3.2.3, 6.5.2.2 and 6.5.16.1.
+// The void pointer comes from the assigned slot, not a record load.
+void assigned_record_cleanup() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "struct Cell { int key; }; struct Cell *pick(int);\n";
+  const auto first = types + "void cleanup(void *);\n#define INDEX 3\n";
+  const auto moved = "\n" + types + "void cleanup(const void *);\n#define INDEX 9\n";
+  const std::string start = "int run(int n) { struct Cell *q; ";
+  const std::string assign = "q = pick(INDEX); ";
+  const std::string use = "cleanup(q); return n; }\n";
+  const auto root = field_include + start + assign + use;
+  field_edits(root, first, moved, {{types + "void cleanup(int *);\n#define INDEX 3\n", "q);"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto sink = std::ranges::find(unit.entities, std::string_view("cleanup"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || sink == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    if (slots.size() != 2 || !(slots[1].flags & ast::local_flag::indeterminate) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto pointer = in.canonical(slots[1].type);
+    const auto formal = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_,
+                                                       layout == first ? ast::Cv::none : ast::Cv::const_));
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 4 || !tree.is<ast::ExprStmt>(body[2].id)) return false;
+    const auto expr = tree.get<ast::ExprStmt>(body[2].id).expr;
+    if (!tree.is<ast::Call>(expr.id)) return false;
+    const auto call = tree.get<ast::Call>(expr.id);
+    const auto args = tree.children(call.args);
+    if (call.function != sink->id || args.size() != 1 || !tree.is<ast::ImplicitConversion>(args.front().id))
+      return false;
+    const auto cast = tree.get<ast::ImplicitConversion>(args.front().id);
+    if (cast.conversion != ast::ConversionKind::pointer || cast.info.type != formal ||
+        !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+    const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+    const auto at = fn.body_offset + body[2].at + expr.at + args.front().at;
+    if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+        !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 1 ||
+        s.byte_offset(tu, {fn.item, at}) != root.find("q);")) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    std::optional<ir::ValueId> selected, slot;
+    unsigned calls = 0;
+    for (auto node : g.nodes_of(ir::BlockId{0})) {
+      const auto inputs = g.operands_of(node);
+      if (g.node(node).op == ir::Op::store && selected == inputs.back()) slot = inputs[1];
+      if (g.node(node).op != ir::Op::call) continue;
+      if (++calls == 1) {
+        selected = g.results_of(node).back();
+        if (g.value(*selected).type != ir::Ty::of(pointer)) return false;
+      } else {
+        if (!slot || g.imms_of(node).front() != std::to_underlying(sink->id) ||
+            g.value(inputs.back()).type != ir::Ty::of(formal)) return false;
+        const auto conversion = ir::NodeId(g.value(inputs.back()).def);
+        if (g.node(conversion).op != ir::Op::ptr_cast) return false;
+        const auto load = ir::NodeId(g.value(g.operands_of(conversion).front()).def);
+        if (g.node(load).op != ir::Op::load || g.operands_of(load)[1] != *slot) return false;
+      }
+    }
+    return calls == 2 && !std::ranges::count(g.nodes, ir::Op::copy, &ir::Node::op);
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& text) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind("q);"), text);
+  };
+  reject(first + start + use);
+  reject(first + start + "if (n) { " + assign + "} " + use);
+  reject(first + start + "if (n) goto skip; " + assign + "skip: " + use);
+  reject(first + start + assign + "{ struct Cell *q; cleanup(q); } return n; }");
+  reject(first + "typedef int (*Callback)(int); int f(Callback q) { cleanup(q); return 0; }");
+  const std::string frozen = "struct Cell { int key; }; const struct Cell *pick(int);\n";
+  const std::string body = "int run(int n) { const struct Cell *q; q = pick(n); " + use;
+  reject(frozen + "void cleanup(void *);\n" + body);
+  source(s, field_file, frozen + "void cleanup(const void *);\n" + body);
+  check(s.get<pl::Tu>({tu}).object.has_value(), "cleanup preserves an assigned pointer's const pointee");
+}
+
+// #4785. N3096 §§6.3.2.3, 6.5.4 and 6.7.10. The cast reads
+// the parameter exactly once and initializes a separate pointer slot.
+void void_parameter_record_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "typedef struct State { int key; int pad; } S;\n";
+  const std::string moved = "\ntypedef struct State { int pad; int key; } S;\n";
+  const auto root = std::string(field_include) +
+      "int read_alias(void *raw) { S *p = (S *)raw; return p->key; }\n"
+      "int read_tag(void *raw) { struct State *p = (struct State *)raw; return p->key; }\n"
+      "int view(const void *raw) { const S *p = (const S *)raw; return p->key; }\n";
+  field_edits(root, first, moved, {{"typedef struct State { int other; } S;\n", "key"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& shapes = s.get<pl::TuFront>(tu).shapes.classes;
+    if (unit.front_failed || unit.functions.size() != 3 || shapes.size() != 1) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto state = in.intern_type(ast::TClass{shapes.front().entity});
+    auto use = root.find("raw;");
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto cv = i == 2 ? ast::Cv::const_ : ast::Cv::none;
+      const auto raw = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_, cv));
+      const auto pointer = ast::pointer_to(in, ast::with_cv(state, cv));
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || in.canonical(slots[0].type) != raw || in.canonical(slots[1].type) != pointer ||
+          (slots[1].flags & ast::local_flag::indeterminate) || !tree.is<ast::LocalVar>(slots[1].decl) ||
+          !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 2 || !tree.is<ast::DeclStmt>(body[0].id)) return false;
+      const auto decls = tree.children(tree.get<ast::DeclStmt>(body[0].id).decls);
+      const auto init = tree.get<ast::LocalVar>(slots[1].decl).init;
+      if (decls.size() != 1 || decls[0].id != slots[1].decl || !tree.is<ast::ImplicitConversion>(init.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(init.id);
+      if (cast.conversion != ast::ConversionKind::pointer || in.canonical(cast.info.type) != pointer ||
+          cast.operand.at != (i ? 5u : 4u) || !tree.is<ast::ImplicitConversion>(cast.operand.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(cast.operand.id);
+      const auto at = fn.body_offset + body[0].at + decls[0].at + init.at;
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != raw ||
+          !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0 ||
+          s.byte_offset(tu, {fn.item, at}) != root.rfind('(', use) ||
+          s.byte_offset(tu, {fn.item, at + cast.operand.at}) != use) return false;
+      const auto pos = root.find("key", use);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(pos)});
+      if (!site || site->path != field_header || site->offset != layout.find("key")) return false;
+      use = root.find("raw;", use + 1);
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::ptr_cast) != 1 || count(ir::Op::load) != 3 || count(ir::Op::ptr_member) != 1 ||
+          count(ir::Op::call) || count(ir::Op::copy)) return false;
+      std::optional<ir::ValueId> converted, slot;
+      for (auto node : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(node).op;
+        const auto args = g.operands_of(node);
+        if (op == ir::Op::ptr_cast) {
+          if (g.value(args.front()).type != ir::Ty::of(raw) ||
+              g.node(ir::NodeId(g.value(args.front()).def)).op != ir::Op::load) return false;
+          converted = g.results_of(node).front();
+          if (g.value(*converted).type != ir::Ty::of(pointer)) return false;
+        }
+        if (op == ir::Op::store && args.back() == converted) slot = args[1];
+        if (op == ir::Op::ptr_member) {
+          const auto load = ir::NodeId(g.value(args.front()).def);
+          if (!slot || g.node(load).op != ir::Op::load || g.operands_of(load)[1] != *slot ||
+              g.imms_of(node).back() != ir::encode({ir::Step::field, layout == first ? 0u : 1u})) return false;
+        }
+      }
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& body, std::string_view token) {
+    const auto text = first + body;
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject("int f(void *raw) { { int raw = 0; S *p = (S *)raw; } return 0; }", "raw;");
+  reject("int f(void *raw) { { S *raw = (S *)raw; } return 0; }", "raw;");
+  reject("int f(void *raw, int S) { struct State *p = (S *)raw; return 0; }", ")raw;");
+  reject("struct Other { int key; }; int f(void *raw) { struct Other *p = (S *)raw; return 0; }", "S *");
+  // N3096 §§6.5.4, 6.7.3. The explicit cast itself is permitted.
+  // Do not modify a const object through the converted pointer.
+  const auto cast = first + "int f(const void *raw) { S *p = (S *)raw; return 0; }";
+  source(s, field_file, cast);
+  check(s.get<pl::Tu>({tu}).object.has_value(), cast);
+}
+
+// #4786. N3096 §§6.3.2.3, 6.5.2.3, 6.5.4, 6.5.9, 6.5.16 and 6.8.4.1.
+// Compare the value stored, without loading the pointer member again.
+void assigned_buffer_null_tests() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string api = "void *allocate(unsigned long);\n";
+  const auto first = api + "struct Buffer { unsigned char *data; unsigned long count; };\n";
+  const auto moved = api + "struct Buffer { unsigned long count; unsigned char *data; };\n";
+  const std::string assignment = "(p->data = (unsigned char *)allocate(p->count))";
+  const auto root = field_include + std::string("int empty(struct Buffer *p) { if (") + assignment +
+      " == 0) return 1; return 0; }\nint ready(struct Buffer *p) { if (0 != " + assignment +
+      ") return 1; return 0; }\n";
+  field_edits(root, first, moved,
+      {{api + "struct Buffer { unsigned char *const data; unsigned long count; };\n", "= (unsigned"},
+       {api + "struct Buffer { unsigned char *volatile data; unsigned long count; };\n", "data"},
+       {api + "struct Buffer { unsigned char *data; unsigned long other; };\n", "count"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto allocator = std::ranges::find(unit.entities, std::string_view("allocate"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 2 || allocator == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto pointer = ast::pointer_to(in, ast::builtin(in, ast::Builtin::unsigned_char));
+    const auto raw = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto ordinal = layout == first ? 0u : 1u;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 2 || !tree.is<ast::If>(body.front().id)) return false;
+      auto expr = tree.get<ast::If>(body.front().id).condition;
+      for (auto kind : {ast::ConversionKind::boolean, ast::ConversionKind::integral}) {
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto conversion = tree.get<ast::ImplicitConversion>(expr.id);
+        if (conversion.conversion != kind) return false;
+        expr = conversion.operand;
+      }
+      if (!tree.is<ast::Binary>(expr.id)) return false;
+      const auto cmp = tree.get<ast::Binary>(expr.id);
+      const auto lhs = i ? cmp.rhs : cmp.lhs;
+      const auto rhs = i ? cmp.lhs : cmp.rhs;
+      if (cmp.op != (i ? ast::BinaryOp::ne : ast::BinaryOp::eq) || !tree.is<ast::Paren>(lhs.id) ||
+          !tree.is<ast::ImplicitConversion>(rhs.id)) return false;
+      const auto null = tree.get<ast::ImplicitConversion>(rhs.id);
+      const auto group = tree.get<ast::Paren>(lhs.id);
+      if (null.conversion != ast::ConversionKind::null_pointer || null.info.type != pointer ||
+          group.info.type != pointer || !tree.is<ast::ScalarAssign>(group.operand.id)) return false;
+      const auto store = tree.get<ast::ScalarAssign>(group.operand.id);
+      if (store.op != ast::AssignOp::assign || store.info.type != pointer ||
+          store.info.category != ast::ValueCategory::prvalue || !tree.is<ast::Member>(store.lhs.id) ||
+          tree.get<ast::Member>(store.lhs.id).field != ordinal || !tree.is<ast::ImplicitConversion>(store.rhs.id))
+        return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(store.rhs.id);
+      if (cast.conversion != ast::ConversionKind::pointer || cast.info.type != pointer ||
+          !tree.is<ast::Call>(cast.operand.id)) return false;
+      const auto call = tree.get<ast::Call>(cast.operand.id);
+      const auto args = tree.children(call.args);
+      if (call.function != allocator->id || call.info.type != raw || args.size() != 1 ||
+          !tree.is<ast::ImplicitConversion>(args.front().id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(args.front().id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(read.operand.id) ||
+          tree.get<ast::Member>(read.operand.id).field != 1 - ordinal) return false;
+      for (auto name : {"data", "allocate", "count"}) {
+        const auto use = i ? root.rfind(name) : root.find(name);
+        const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+        if (!site || site->path != field_header || site->offset != layout.find(name)) return false;
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::ptr_member) != 2 || count(ir::Op::ptr_cast) != 1 ||
+          count(ir::Op::ptr_cmp) != 1 || g.node(g.terminator(ir::BlockId{0})).op != ir::Op::cond_br) return false;
+      const auto node = [&](ir::Op op) {
+        return ir::NodeId(std::ranges::find(g.nodes, op, &ir::Node::op) - g.nodes.begin());
+      };
+      const auto conversion = node(ir::Op::ptr_cast);
+      const auto value = g.results_of(conversion).front();
+      const auto test = node(ir::Op::ptr_cmp);
+      if (g.operands_of(conversion).front() != g.results_of(node(ir::Op::call)).back() ||
+          g.value(value).type != ir::Ty::of(pointer) || g.operands_of(test)[i] != value ||
+          g.imms_of(test).front() != std::to_underlying(i ? ir::Pred::ne : ir::Pred::eq)) return false;
+      unsigned writes = 0;
+      for (auto id : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(id).op;
+        if (op != ir::Op::load && op != ir::Op::store) continue;
+        const auto operands = g.operands_of(id);
+        const auto address = ir::NodeId(g.value(operands[1]).def);
+        if (g.node(address).op != ir::Op::ptr_member ||
+            g.imms_of(address).back() != ir::encode({ir::Step::field, ordinal})) continue;
+        // The comparison and store consume the same value. The store
+        // must complete before branching, not necessarily before testing.
+        if (op != ir::Op::store || operands.back() != value) return false;
+        ++writes;
+      }
+      if (writes != 1) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject(first + "int f(struct Buffer *p, int allocate) { if (" + assignment + " == 0) return 1; return 0; }",
+         "allocate");
+  reject(first + "int f(struct Buffer *p) { if (" + assignment + " != 2) return 1; return 0; }", "2)");
+}
+
+// #4787. N3096 §§6.5.2.2, 6.5.9 and 6.8.4–5. Only the
+// unsuccessful edge runs cleanup. The loop repeats its provider test.
+void fallthrough_enum_conditions() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string api = "typedef enum { Stop, Go } Action;\n"
+      "Status step(Action); Status poll(int); void cleanup(void *);\n";
+  const auto first = "typedef enum { Failed = -1, Good = 0 } Status;\n" + api;
+  const auto moved = "\ntypedef enum { Failed = -1, Good = 17 } Status;\n" + api;
+  const auto root = std::string(field_include) +
+      "int run(Action mode, void *ctx) { if (step(mode) != Good) { cleanup(ctx); } return 0; }\n"
+      "int loop(int n) { while (poll(n) == Good) { n = 0; } return n; }\n";
+  field_edits(root, first, moved,
+      {{first + "Status poll(Status);\n", "poll"},
+       {"typedef enum { Failed = -1, Other = 0 } Status;\n" + api, "Good"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto cleanup = std::ranges::find(unit.entities, std::string_view("cleanup"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 2 || cleanup == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const std::string_view name = i ? "poll" : "step";
+      const auto provider = std::ranges::find(unit.entities, name, &pl::Entity::name);
+      if (provider == unit.entities.end() || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto nominal = in.canonical(in.types.get<ast::TFunction>(in.canonical(provider->type)).ret);
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (!in.types.is<ast::TEnum>(nominal) || body.size() != 2 || !tree.is<ast::Return>(body.back().id) ||
+          (i ? !tree.is<ast::While>(body.front().id) : !tree.is<ast::If>(body.front().id))) return false;
+      auto test = i ? tree.get<ast::While>(body.front().id).condition : tree.get<ast::If>(body.front().id).condition;
+      for (auto kind : {ast::ConversionKind::boolean, ast::ConversionKind::integral}) {
+        if (!tree.is<ast::ImplicitConversion>(test.id)) return false;
+        const auto cast = tree.get<ast::ImplicitConversion>(test.id);
+        if (cast.conversion != kind) return false;
+        test = cast.operand;
+      }
+      if (!tree.is<ast::Binary>(test.id)) return false;
+      const auto cmp = tree.get<ast::Binary>(test.id);
+      if (cmp.op != (i ? ast::BinaryOp::eq : ast::BinaryOp::ne) || !tree.is<ast::ImplicitConversion>(cmp.lhs.id) ||
+          !tree.is<ast::Literal>(cmp.rhs.id) ||
+          ast::int_bits(in, tree.get<ast::Literal>(cmp.rhs.id).value) != ast::Bits128{layout == first ? 0u : 17u, 0})
+        return false;
+      const auto promote = tree.get<ast::ImplicitConversion>(cmp.lhs.id);
+      if (promote.conversion != ast::ConversionKind::integral || !tree.is<ast::Call>(promote.operand.id)) return false;
+      const auto call = tree.get<ast::Call>(promote.operand.id);
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find(name))});
+      if (call.function != provider->id || in.canonical(call.info.type) != nominal ||
+          !site || site->path != field_header || site->offset != layout.find(name)) return false;
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      auto head = ir::BlockId{0};
+      if (i) {
+        const auto begin = g.succs_of(g.terminator(head));
+        if (begin.size() != 1) return false;
+        head = begin.front().target;
+      }
+      const auto branch = g.terminator(head);
+      const auto edges = g.succs_of(branch);
+      if (g.node(branch).op != ir::Op::cond_br || edges.size() != 2 || edges[0].target == edges[1].target ||
+          std::ranges::count(g.nodes, ir::Op::call, &ir::Node::op) != 2 - i) return false;
+      const auto invokes = [&](ir::BlockId block, ast::EntityId id) {
+        for (auto node : g.nodes_of(block))
+          if (g.node(node).op == ir::Op::call && g.imms_of(node).front() == std::to_underlying(id)) return true;
+        return false;
+      };
+      if (!invokes(head, provider->id)) return false;
+      if (!i) {
+        if (!invokes(edges[0].target, cleanup->id)) return false;
+      } else {
+        const auto back = g.succs_of(g.terminator(edges[0].target));
+        if (back.size() != 1 || back.front().target != head) return false;
+      }
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.rfind(token), text);
+  };
+  reject(first + "int f(int Good) { if (poll(1) == Good) Good = 0; return 1; }", "Good)");
+  reject(first + "int f(int poll) { while (poll(1) != Good) poll = 0; return 1; }", "poll(");
+  const auto cells = first + "struct Cell { int key; }; struct Cell *pick(int); Status check(struct Cell *);\n";
+  const std::string use = "if (check(q) != Good) n = 0; return n; }";
+  const auto start = cells + "int f(int n) { struct Cell *q; ";
+  const auto valid = start + "q = pick(n); " + use;
+  source(s, field_file, valid);
+  check(s.get<pl::Tu>({tu}).object.has_value(), valid);
+  reject(start + "if (n) { q = pick(n); } " + use, "q)");
+}
+
+// #4788. N3096 §§6.3.2.3, 6.5.2.2, 6.5.3.4, 6.5.4 and 6.8.6.4.
+// The allocator's argument needs a complete type only when sizeof
+// measures the record. The pointer result can point to an opaque tag.
+void cast_allocator_returns() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string types = "typedef struct State { int key; } S;\nstruct Hidden;\n";
+  const std::string api = "void *allocate(unsigned long);\n";
+  const auto first = types + api;
+  const auto moved = "\ntypedef struct State { int key; unsigned long pad; } S;\nstruct Hidden;\n" + api;
+  const auto root = std::string(field_include) +
+      "S *make(void) { return (S *)allocate(sizeof(S)); }\n"
+      "const struct State *view(void) { return (const struct State *)allocate(sizeof(S)); }\n"
+      "struct Hidden *opaque(void) { return (struct Hidden *)allocate(4UL); }\n";
+  field_edits(root, first, moved,
+      {{"typedef struct State S; struct Hidden;\n" + api, "S))"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto allocator = std::ranges::find(unit.entities, std::string_view("allocate"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 3 || allocator == unit.entities.end()) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto raw = ast::pointer_to(in, ast::builtin(in, ast::Builtin::void_));
+    const auto size_type = ast::builtin(in, ast::Builtin::unsigned_long);
+    auto state = ast::EntityId::none;
+    auto use = root.find("allocate");
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto entity = std::ranges::find(unit.entities, fn.entity, &pl::Entity::id);
+      if (entity == unit.entities.end() || !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto pointer = in.canonical(in.types.get<ast::TFunction>(in.canonical(entity->type)).ret);
+      if (!ast::is_pointer(in, pointer)) return false;
+      const auto record = ast::pointee_of(in, pointer);
+      if (!in.types.is<ast::TClass>(record) || ast::cv_of(record) != (i == 1 ? ast::Cv::const_ : ast::Cv::none))
+        return false;
+      const auto tag = in.types.get<ast::TClass>(record).entity;
+      if (!i) state = tag;
+      if ((tag == state) != (i < 2)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+      const auto value = tree.get<ast::Return>(body.front().id).value;
+      if (!tree.is<ast::ImplicitConversion>(value.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(value.id);
+      if (cast.conversion != ast::ConversionKind::pointer || in.canonical(cast.info.type) != pointer ||
+          !tree.is<ast::Call>(cast.operand.id)) return false;
+      const auto call = tree.get<ast::Call>(cast.operand.id);
+      const auto args = tree.children(call.args);
+      if (call.function != allocator->id || call.info.type != raw || args.size() != 1 ||
+          !tree.is<ast::Literal>(args.front().id)) return false;
+      const auto size = tree.get<ast::Literal>(args.front().id);
+      const auto at = fn.body_offset + body.front().at + value.at;
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      if (size.info.type != size_type || ast::int_bits(in, size.value) != ast::Bits128{i == 2 || layout == first ? 4u : 16u, 0} ||
+          !site || site->path != field_header || site->offset != layout.find("allocate") ||
+          s.byte_offset(tu, {fn.item, at}) != root.rfind('(', use) ||
+          s.byte_offset(tu, {fn.item, at + cast.operand.at}) != use ||
+          s.byte_offset(tu, {fn.item, at + cast.operand.at + args.front().at}) != root.find(i == 2 ? "4UL" : "sizeof", use) ||
+          s.byte_offset(tu, {fn.item, at + tree.width(value.id) - 1}) != root.find(';', use) - 1) return false;
+      use = root.find("allocate", use + 1);
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call) != 1 || count(ir::Op::ptr_cast) != 1 || count(ir::Op::load) || count(ir::Op::store))
+        return false;
+      const auto invoke = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call, &ir::Node::op) - g.nodes.begin());
+      const auto conversion = ir::NodeId(std::ranges::find(g.nodes, ir::Op::ptr_cast, &ir::Node::op) - g.nodes.begin());
+      const auto arg = ir::NodeId(g.value(g.operands_of(invoke).back()).def);
+      const auto ret = g.terminator(ir::BlockId{0});
+      if (g.node(arg).op != ir::Op::const_ || g.imms_of(arg).front() != std::to_underlying(size.value) ||
+          g.imms_of(invoke).front() != std::to_underlying(allocator->id) ||
+          g.operands_of(conversion).front() != g.results_of(invoke).back() ||
+          g.value(g.results_of(conversion).front()).type != ir::Ty::of(pointer) ||
+          g.node(ret).op != ir::Op::ret || g.operands_of(ret).back() != g.results_of(conversion).front()) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  const auto reject = [&](const std::string& text, std::string_view token) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset == text.find(token, text.find("return")), text);
+  };
+  reject(first + "S *f(int allocate) { return (S *)allocate(4UL); }", "allocate");
+  reject(types + "S *f(void) { return (S *)allocate(4UL); }\n" + api, "allocate");
+  reject(first + "S *f(void) { return (struct Hidden *)allocate(4UL); }", "struct Hidden");
+  reject(first + "S *f(void) { return (const S *)allocate(4UL); }", "const S");
+  reject(first + "struct State *f(int S) { return (S *)allocate(4UL); }", "(S *");
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -12714,7 +13877,7 @@ State *choose(State *left, State *right, int select) {
         check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == text.rfind(token) &&
               (reason.empty() || front.messages.front().text == reason) && !warm.get<pl::Tu>({tu}).object, text);
       };
-      constexpr auto unreadable = "C record pointer return requires a readable named pointer, integer zero literal or nullptr";
+      constexpr auto unreadable = "C record pointer return requires a readable named pointer, cast call, integer zero literal or nullptr";
       // Subset guards only. Do not execute an indeterminate read.
       reject("State *f(State *p) { State *v; return v; }", "v;", unreadable);
       reject("State *f(State *p) { State *volatile v; return v; }", "v;", unreadable);
@@ -13041,7 +14204,7 @@ void null_pointer_member_stores() {
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
+          "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
       constexpr auto callback_rhs = "C callback assignment requires a visible function or callback parameter";
       check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
@@ -13296,7 +14459,7 @@ void integer_member_store_sequences() {
       constexpr auto immutable = "C assignment requires a modifiable struct member";
       constexpr auto wrong_field =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-          "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
+          "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
@@ -13509,9 +14672,13 @@ void chained_member_stores() {
       reject("state->wide = state->watched = 1;", "watched");
       reject("state->wide = state->packed = 1;", "packed");
       reject("state->wide = state->label = 0;", "label");
-      reject("state->wide = state->small = state->third = 1;", "state->third");
+      install(warm, program("state->wide = state->small = state->third = 1;"));
+      check(object(warm).has_value(), "three distinct integer members accept a chained assignment");
+      reject("state->wide = state->small = state->wide = 1;", "wide");
+      reject("state->wide = state->small = other->third = 1;", "other->", "TallyRef state, TallyRef other");
       reject("state->wide = (state++)->small = 1;", "state++");
-      reject("state->wide = state->small = n;", "n;", "TallyRef state, int n");
+      install(warm, program("state->wide = state->small = n;", "TallyRef state, int n"));
+      check(object(warm).has_value(), "a nonvolatile integer parameter supplies the final value");
       reject("state->wide = state->small = n++;", "n++", "TallyRef state, int n");
       const std::string overlap =
           "union Overlap { unsigned long wide; unsigned int small; };\n"
@@ -13942,7 +15109,7 @@ void callback_member_stores() {
       check(object(warm).has_value(), "the same callback conversion works outside an if");
       check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
                    "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
-                   "short, unsigned short, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field"),
+                   "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field"),
             "the volatile field is diagnosed at the store independently of a guarded read");
       check(verify(original, layout, "default_alloc", 1) == first, "repair restores the original callback binding and object");
     }
@@ -14648,7 +15815,7 @@ void first_record_pointer_call_stores() {
       };
       constexpr auto modifiable = "C record pointer first assignment requires a nonvolatile modifiable pointer to a struct";
       constexpr auto first = "C record pointer first assignment requires an uninitialized automatic local";
-      constexpr auto same = "C record pointer assignment cast requires the same pointer type as the local";
+      constexpr auto same = "C record pointer cast requires the same pointer type as the destination";
       const auto set = std::format("pending = {};", callback);
       for (const auto* decl : {"Record *const pending;", "Record *volatile pending;", "volatile Record *pending;"})
         reject(program(decl, set), "pending =", modifiable);
@@ -20971,6 +22138,19 @@ int main(int argc, char** argv) {
     named_enum_call_results();
     automatic_named_enums();
     enum_provider_callback_parameters();
+    long_member_chains();
+    block_static_record_tables();
+    tagless_block_tables();
+    static_table_enumerators();
+    callback_parameter_guards();
+    subscripted_record_sizes();
+    assigned_enum_comparisons();
+    short_circuit_enum_assignments();
+    assigned_record_cleanup();
+    void_parameter_record_initializers();
+    assigned_buffer_null_tests();
+    fallthrough_enum_conditions();
+    cast_allocator_returns();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

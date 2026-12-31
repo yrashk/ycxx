@@ -73,8 +73,11 @@ image must change, repeat byte-for-byte, then return to its cold hash.
 
 The consumer link reads objects. To check reuse of the provider builds,
 the driver also replays all three original provider requests between the
-repeat and restoration while the edit is active. These 18 `provider-reuse`
-rows each require a reused Build with zero execution and identical output
+repeat and restoration while the edit is active. The consumer edit advances
+the revision. The first 18 `provider-validation` rows allow a verified Build
+when the engine checks unchanged dependencies, or a reused Build on a hit.
+Each request is immediately repeated. All 18 `provider-reuse` rows require
+a reused Build. Both stages require zero execution and identical output
 bytes. For repeats and provider replays, both `executed` and `cutoff` in
 the trace summary must be zero. A [cutoff](../TRACE.md#the-summary)
 means the cell ran and produced an unchanged result. Unavailable pairs,

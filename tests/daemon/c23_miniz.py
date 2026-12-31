@@ -165,8 +165,11 @@ def trace(records, rc, row):
 
 
 def check_reuse(row):
-    if row['root'] != 'reused' or row['executed'] != 0 or row['cutoff'] != 0 or row['reused'] <= 0:
-        raise ValueError('expected reused Build with no execution')
+    # A changed consumer header advances the revision. The first provider
+    # lookup may validate unchanged dependencies. The next must hit directly.
+    allowed = ('verified', 'reused') if row['stage'] == 'provider-validation' else ('reused',)
+    if row['root'] not in allowed or row['executed'] != 0 or row['cutoff'] != 0 or row['reused'] <= 0:
+        raise ValueError(f'expected Build in {allowed} with no execution')
 
 
 def edit_cycle(work, attempt, compile_one, fields, ready, flags, name, baseline, providers):
@@ -221,6 +224,7 @@ def edit_cycle(work, attempt, compile_one, fields, ready, flags, name, baseline,
             raise ValueError('reused provider object differs')
 
     for root in ROOTS:
+        attempt('provider-validation', replay, provider=root, **fields)
         attempt('provider-reuse', replay, provider=root, **fields)
     return attempt('restore', rebuild, expected=0, case='short', **fields)
 

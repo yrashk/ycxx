@@ -124,6 +124,8 @@ struct LookupLocalTypes {
   // A nested field carries its resolved tag identity, including unions.
   std::function_ref<std::optional<LocalStructBinding>(ast::QualType)> nested;
   std::function_ref<std::optional<ast::QualType>(ast::u32)> enum_tag;
+  // Consume one tagless definition and leave the declarator to the block.
+  std::function_ref<std::optional<LocalStructBinding>(ast::u32&)> define;
 };
 
 struct IntReturnBodyError {

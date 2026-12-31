@@ -878,6 +878,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     out.bodies.push_back({id, offset, definition.body.tree});
     out.unit.functions.push_back({declaration.entity, declaration, definition.body, id, offset});
     for (const auto& [index, token] : definition.static_locals) {
+      if (!publish_types_before(token)) return out;
       const auto slot = in.seqs.at(definition.body.locals, index);
       const auto storage = in.ast.get<ast::StaticVar>(slot.decl);
       const ast::Loc at{id, token - item->begin};
