@@ -86,6 +86,41 @@ void body_enum_operands() {
           in.ast.is<ast::UnsequencedCall>(returned_expression(in, *tu->functions.back().definition)) == effects,
           arguments);
   }
+  // #3840. N3096 §§6.3.1.2, 6.5.4, 6.7.2.2/15. Check the
+  // nominal type, the written prefix and the single volatile read.
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    const bool low_bit = mode == ast::Compatibility::clang;
+    const auto input = pp::preprocess(session, std::format(
+        "enum Gate : bool; static_assert((enum Gate)8 == {}); "
+        "int f(void) {{ volatile int n = 8; return (enum Gate)n; }}", low_bit ? 0 : 1), path);
+    const auto tu = analyze(input.region, mode);
+    const auto inspect = [&] {
+      if (!tu || tu->functions.size() != 1 || !tu->functions.front().definition || tu->enums.size() != 1 ||
+          tu->enum_tag_uses.size() != 2) return false;
+      const auto& tree = in.ast;
+      auto id = returned_expression(in, *tu->functions.front().definition);
+      const auto conversion = [&](ast::ConversionKind kind, ast::QualType type, ast::u32 prefix = 0) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto node = tree.get<ast::ImplicitConversion>(id);
+        id = node.operand.id;
+        return node.conversion == kind && node.info.type == type && node.operand.at == prefix;
+      };
+      using K = ast::ConversionKind;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto boolean = ast::builtin(in, ast::Builtin::bool_);
+      if (!conversion(K::integral, integer) || !conversion(K::integral, boolean) ||
+          !conversion(K::integral, tu->enums.front().type) || !conversion(K::boolean, boolean, 4)) return false;
+      if (low_bit) {
+        if (!tree.is<ast::Binary>(id)) return false;
+        const auto mask = tree.get<ast::Binary>(id);
+        if (mask.op != ast::BinaryOp::bit_and || !tree.is<ast::Literal>(mask.rhs.id)) return false;
+        id = mask.lhs.id;
+      }
+      return conversion(K::lvalue_to_rvalue, integer) && tree.is<ast::LocalRef>(id) &&
+             ast::cv_of(tree.get<ast::LocalRef>(id).info.type) == ast::Cv::volatile_;
+    };
+    check(input.diags.empty() && inspect(), "a fixed enum conversion reads once and retains the explicit tag");
+  }
   constexpr std::string_view enum_call_source =
       "enum { Mode = 11, Next };\n"
       "#define SELECTED Mode\n"

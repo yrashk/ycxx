@@ -2572,11 +2572,19 @@ private:
   std::optional<ast::QualType> type_name_base(BuiltinSpecifiers& specs, u32& cursor,
                                               std::optional<ast::QualType> base, bool layout = false) {
     const auto token = [&] { return cursor < end_ ? region_.tokens[cursor].kind : Tk::eof; };
-    if (!base && (token() == Tk::kw_struct || (layout && token() == Tk::kw_union))) {
+    const bool enumeration = layout && token() == Tk::kw_enum;
+    if (!base && (enumeration || token() == Tk::kw_struct || (layout && token() == Tk::kw_union))) {
       ++cursor;
       if (!calls_ || token() != Tk::identifier) return std::nullopt;
-      const auto tag = layout && calls_->lookup_member ? calls_->lookup_member->layout_type(cursor, std::nullopt)
-                     : calls_->lookup_tag ? (*calls_->lookup_tag)(cursor) : std::nullopt;
+      std::optional<ast::QualType> tag;
+      if (enumeration) {
+        if (!calls_->enum_tag) return std::nullopt;
+        if (const auto entry = (*calls_->enum_tag)(cursor)) tag = entry->underlying;
+      } else if (layout && calls_->lookup_member) {
+        tag = calls_->lookup_member->layout_type(cursor, std::nullopt);
+      } else if (calls_->lookup_tag) {
+        tag = (*calls_->lookup_tag)(cursor);
+      }
       if (!tag) return std::nullopt;
       ++cursor;
       while (token() == Tk::kw_const || token() == Tk::kw_volatile) {
@@ -2605,10 +2613,10 @@ private:
     // were consumed by the type-name lookahead.
     if (!alignment) {
       const auto first = region_.tokens[type_at].kind;
-      pos_ = type_at + (first != Tk::kw_struct && first != Tk::kw_union);
+      pos_ = type_at + (first != Tk::kw_struct && first != Tk::kw_union && first != Tk::kw_enum);
     }
     type_specifiers(specs, pos_);
-    const bool tag = kind() == Tk::kw_struct || kind() == Tk::kw_union;
+    const bool tag = kind() == Tk::kw_struct || kind() == Tk::kw_union || kind() == Tk::kw_enum;
     if (alignment && pos_ == type_at && !tag) return failure(unsupported);
     const auto site = alignment && tag ? pos_ + 1 : type_at;
     const auto type = specs.resolve(in_);
@@ -2622,7 +2630,7 @@ private:
         break;
       }
     }
-    const auto resolved = type_name_base(specs, pos_, *type, alignment || kind() == Tk::kw_union);
+    const auto resolved = type_name_base(specs, pos_, *type, alignment || kind() == Tk::kw_union || kind() == Tk::kw_enum);
     if (!resolved) return failure(invalid);
     auto operand = in_.canonical(*resolved);
     const auto tokens = std::span(region_.tokens).first(end_);
@@ -2679,6 +2687,7 @@ private:
     struct Cast {
       u32 begin, operand;
       ast::QualType type;
+      std::optional<ast::QualType> enumeration = std::nullopt;
     };
     std::vector<Cast> casts;
     // An inner update in sizeof ++x is unevaluated, but an outer
@@ -2694,6 +2703,7 @@ private:
         // for ordinary expression parsing, including postfix operators.
         if (end_ - pos_ > 2 && region_.tokens[pos_ + 1].kind == Tk::l_paren &&
             (region_.tokens[pos_ + 2].kind == Tk::kw_struct || region_.tokens[pos_ + 2].kind == Tk::kw_union ||
+             region_.tokens[pos_ + 2].kind == Tk::kw_enum ||
              size_specs.add(region_.tokens[pos_ + 2].kind, pos_ + 2, calls_ ? calls_->lookup_typedef : std::nullopt)))
           break;
         first_sizeof = std::min(first_sizeof, pos_);
@@ -2703,6 +2713,20 @@ private:
         BuiltinSpecifiers specs;
         u32 next = pos_ + 1;
         using enum IntExpressionProblem;
+        if (region_.tokens[next].kind == Tk::kw_enum) {
+          // N3096 §§6.5.4, 6.7.2.2/15. A prior fixed declaration
+          // supplies a complete representation even before the list.
+          if (enum_parameter || !calls_ || !calls_->enum_tag || next + 2 >= end_ ||
+              region_.tokens[next + 1].kind != Tk::identifier ||
+              region_.tokens[next + 2].kind != Tk::r_paren)
+            return failure_at(next, unsupported_body_int_cast_type);
+          const auto tag = (*calls_->enum_tag)(next + 1);
+          if (!tag || !tag->fixed) return failure_at(next + 1, unsupported_body_int_cast_type);
+          casts.push_back({pos_, next + 3, tag->underlying, tag->type});
+          pos_ = next + 3;
+          if (count == max_depth) return failure_at(begin, nested_too_deeply);
+          continue;
+        }
         type_specifiers(specs, next);
         if (next == pos_ + 1) {
           if (enum_parameter && pos_ == begin) return failure_at(next, unsupported_body_int_cast_type);
@@ -2981,12 +3005,32 @@ private:
                                            : IntExpressionProblem::unsupported_identifier_operand);
       if (cast) {
         const auto type = casts.back().type;
+        const auto enumeration = casts.back().enumeration;
         casts.pop_back();
+        if (enumeration && !admitted_integer_value(in_, ast::without_cv(operand->type)))
+          return failure_at(operand_at, IntExpressionProblem::unsupported_body_int_cast_type);
+        if (enumeration && boolean_cast && calls_->compatibility == ast::Compatibility::clang) {
+          // #3840. Clang 23.1.6 tests bit zero for integer conversions
+          // to a bool-backed C enum. Read a volatile source only once.
+          const auto integer = promote(*operand);
+          const auto read = convert_int_expression(builder_, *operand, integer);
+          const ast::ExprInfo info{integer, ast::ValueCategory::prvalue, 0};
+          const auto one = builder_.add(ast::Literal{info, ast::int_value(in_, target_, integer, 1)}, 1);
+          const auto mask = ast::Binary{info, ast::BinaryOp::bit_and, {read, 0}, {one, 0}};
+          operand = IntExpression{builder_.add(mask, pos_ - operand_at), integer};
+        }
         // N3096 §§6.3.1.2–3. Test bool in the full source width. Signed
         // narrowing uses the same low-bit policy as return conversion.
         const auto conversion = boolean_cast ? ast::ConversionKind::boolean : ast::ConversionKind::integral;
         const auto node = scalar_conversion(builder_, *operand, type, conversion, operand_at - at);
         operand = IntExpression{node, type};
+        if (enumeration) {
+          if (!constant_) {
+            const auto nominal = convert_int_expression(builder_, *operand, *enumeration);
+            operand = integer_object_value({nominal, *enumeration}, type);
+          }
+          operand->nominal_enum = *enumeration;
+        }
         continue;
       }
       const auto op = *sema::arithmetic_prefix_operator(region_.tokens[at].kind);

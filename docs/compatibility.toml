@@ -415,6 +415,20 @@ limits = "Named file-scope fixed enum definitions. Conversion to an enum with a 
 evidence = ["tests/own/c23/fixed-enum-definitions/negative.reject.c", "tests/own/c23/fixed-enum-definitions/bool-negative.reject.c", "tests/own/c23/fixed-enum-definitions/cast.accept.c", "https://github.com/yrashk/ycxx/issues/3838"]
 
 [[divergence]]
+id = "c23-fixed-bool-enum-cast"
+status = "supported"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §§6.3.1.2/1, 6.5.4/6, 6.7.2.2/15 fn 155 and N3220 §§6.3.1.2/1, 6.5.5/6, 6.7.3.3/16 fn 141 (#3840)"
+probe = "Cast volatile integers 8, -4, 3 and 0 to a named enum with fixed bool base. Pack their results into bits 0 through 3. Check separate constant assertions for 8 and -4 and compare ordinary bool casts."
+spec = "Convert through bool. Every nonzero integer yields one. The resulting type is the enum."
+gcc = "Compare the full integer with zero, producing mask 7."
+clang = "Use the low bit of each integer in this cast, producing mask 4."
+gcc_observed = "GCC 16.2.0 accepts both nonzero assertions and returns 7 at -O0 and -O2 on Linux x86-64."
+clang_observed = "Clang 23.1.6 rejects both assertions and returns 4 in the separate runtime probe at -O0 and -O2 on Linux x86-64. Ordinary bool casts return 7 with both peers."
+limits = "Explicit casts from supported standard integer expressions to a named fixed bool enum in C. Initial enumerator representability, implicit conversions, C++ casts and other scalar categories have separate rules."
+evidence = ["tests/own/c23/expressions/fixed_bool_cast/constant.accept.c", "tests/own/c23/expressions/fixed_bool_cast/mask.run.c", "tests/own/c23/expressions/fixed_bool_cast/plain.run.c", "https://github.com/yrashk/ycxx/issues/3840"]
+
+[[divergence]]
 id = "c23-direct-enum-prototype-composite"
 status = "supported"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
