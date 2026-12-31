@@ -5181,6 +5181,33 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
       const auto unit = analyze(words.region);
       check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.rfind(site), text);
     };
+    // #4836. N3096 §§6.5.2.2 and 6.7.10. An aggregate call already
+    // produces a value. The local consumes the call without a second read.
+    const auto caller = [&](unsigned count) {
+      std::string params = "int", args = "1";
+      for (unsigned i = 1; i < count; ++i) {
+        params += ",int";
+        args += ",1";
+      }
+      return block + "struct Block make(" + params + "); int f(void) { struct Block b = make(" +
+             args + "); return b.code; }";
+    };
+    const auto call_input = pp::preprocess(session, caller(31), file);
+    const auto call_unit = analyze(call_input.region);
+    const auto direct_init = [&] {
+      if (!call_input.diags.empty() || !call_unit || call_unit->functions.size() != 2 ||
+          !call_unit->functions.back().definition) return false;
+      const auto slots = in.seqs.elements(call_unit->functions.back().definition->body.locals);
+      if (slots.size() != 1 || !in.ast.is<ast::LocalVar>(slots[0].decl)) return false;
+      const auto init = in.ast.get<ast::LocalVar>(slots[0].decl).init.id;
+      return in.ast.is<ast::Call>(init) &&
+             in.ast.get<ast::Call>(init).function == call_unit->functions.front().declaration.entity;
+    };
+    check(direct_init(), "a record call leaves 31 explicit argument positions");
+    reject_result(caller(32), "make");
+    reject_result("struct Large { int lane[9]; }; struct Large make(void); "
+                  "int f(void) { struct Large b = make(); return 0; }", "make");
+
     // The hidden result occupies one of the 32 IR argument slots, even
     // when the target ultimately returns this small record in a register.
     for (auto last : {"int tail", "struct Block tail"}) {

@@ -302,6 +302,12 @@ std::optional<u32> compound_literal_brace(const pp::Region& region, u32 begin, u
   return std::nullopt;
 }
 
+struct CallSite {
+  const IntExpression* indirect = nullptr;
+  bool designator_effect = false;
+  std::optional<ast::QualType> record_destination = std::nullopt;
+};
+
 class Parser {
 public:
   Parser(ast::Interners& in, ast::Builder& builder, const ast::Target& target, const pp::Region& region,
@@ -864,8 +870,8 @@ private:
 
   enum class SlotAddress { none, local, field };
 
-  Expression call(u32& depth, DirectName designator, const IntExpression* indirect = nullptr,
-                  bool designator_effect = false) {
+  Expression call(u32& depth, DirectName designator, CallSite site = {}) {
+    auto [indirect, designator_effect, record_destination] = site;
     using enum DirectIntCallProblem;
     std::optional<u32> callee_token;
     const auto fail = [&](u32 at, DirectIntCallProblem problem) {
@@ -946,6 +952,12 @@ private:
       return calls_->lookup_member &&
              admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
     };
+    // N3096 §§6.5.2.2/1, 6.7.10/14. Both ends of the call
+    // must agree on the result object and see a supported layout.
+    // Only the outer call consumes the initializer destination.
+    if (record_destination &&
+        (indirect || !in_.same_type(fn.ret, *record_destination) || !supported_record(fn.ret)))
+      return failure_at(begin, IntExpressionProblem::incompatible_structure_initializer);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (indirect && (!callback_result || !std::ranges::all_of(params, [&](auto p) {
@@ -954,7 +966,7 @@ private:
                  record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
-        (!discarded_void && !enum_call && !record_result && !factory &&
+        (!discarded_void && !enum_call && !record_result && !factory && !record_destination &&
          !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
         return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
@@ -1282,7 +1294,7 @@ private:
     // Preserve the nominal result at the ABI boundary. Only the
     // comparison promotes it (N3096 §§6.3.1.1, 6.3.1.8).
     const IntExpression call{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
-    if (factory) return this->call(depth, {designator.token, pos_}, &call);
+    if (factory) return this->call(depth, {designator.token, pos_}, {.indirect = &call});
     return enum_call && enum_guard ? integer_object_value(call, int_type) : call;
   }
 
@@ -2230,7 +2242,7 @@ private:
         if (!callback_pointer(field->type))
           return failure_at(begin + 4, IntExpressionProblem::unsupported_callback_member_type);
         const auto callee = grouped_indirection(*field, begin);
-        return call(depth, {begin + 4, pos_}, &callee);
+        return call(depth, {begin + 4, pos_}, {.indirect = &callee});
       }
       if (kind() == Tk::identifier && (next == Tk::arrow || next == Tk::period)) {
         // N3096 §§6.5.2.2–3. The call is a postfix expression. Read
@@ -2238,7 +2250,7 @@ private:
         if (named_call_start(begin)) {
           const auto field = field_path(depth, FieldUse::callback);
           if (!field) return field;
-          return call(depth, {pos_ - 1, pos_}, &*field);
+          return call(depth, {pos_ - 1, pos_}, {.indirect = &*field});
         }
         if (compound(1)) return field_path(depth, FieldUse::store);
         // N3096 §§6.5.2.1, 6.5.2.3. Feed the decayed member into
@@ -2336,7 +2348,7 @@ private:
       // N3096 §§6.5.2.1–2. Keep the selected slot as the callee.
       // The implicit load and the index expression each occur once.
       if (callback_pointer(left->type) && kind() == Tk::l_paren)
-        return call(depth, {begin, pos_}, &*left, effects_ != before_designator);
+        return call(depth, {begin, pos_}, {.indirect = &*left, .designator_effect = effects_ != before_designator});
       // N3096 §§6.5.2.4, 6.5.3.1. Both updates consume the same
       // element lvalue. Never reparse the index or update a decayed row.
       if (indexed_member && !record && !left->array_type) {
@@ -3005,6 +3017,14 @@ private:
     const bool result = use == CopyUse::result;
     const auto mismatch = result ? unsupported_structure_return_operand
                          : assignment ? incompatible_structure_source : incompatible_structure_initializer;
+    // A returned value already initializes the result object. Do not
+    // read it as an lvalue or materialize a second temporary.
+    if (use == CopyUse::initialization && kind() == Tk::identifier &&
+        pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren) {
+      auto value = call(depth, {rhs, rhs + 1}, {.record_destination = type});
+      if (value && kind() != Tk::eof) return failure(mismatch);
+      return value;
+    }
     const auto designator = [&]() -> Expression {
       // N3096 §§6.3.2.1, 6.5.2.2, 6.5.16.1. Check literal
       // identity and load the lvalue just like a named source.

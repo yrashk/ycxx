@@ -1297,6 +1297,16 @@ void callback_definition_edits(const ast::Target& target, ast::Compatibility mod
       }
     }
   };
+  // #4836. N3096 §§6.2.7 and 6.5.2.2. The same caller changes
+  // between a register and an indirect result solely through the header.
+  const std::string reader = "#include \"action.h\"\nint read(int n) { struct R r = make(n); return r.a[0]; }\n";
+  const std::string small = "struct R { int a[2]; }; struct R make(int);\n";
+  const std::string wide = "struct R { int a[6]; }; struct R make(int);\n";
+  const std::string wrong = "struct R { int a[2]; }; struct S { int a[2]; }; struct S make(int);\n";
+  recover(reader, small, wrong);
+  const auto narrow = session.get<pl::Tu>({c}).object;
+  recover(reader, wide, wrong);
+  check(narrow != session.get<pl::Tu>({c}).object, "changing the result ABI changes the caller");
   // #4832. N3096 §6.8.6.4. Invalidate function decay at return.
   recover("#include \"action.h\"\nAction pick(void) { return step; }\n",
           "typedef int (*Action)(int); int step(int);\n",
