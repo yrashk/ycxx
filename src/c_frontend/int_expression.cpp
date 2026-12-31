@@ -796,6 +796,18 @@ private:
     return std::nullopt;
   }
 
+  // N3096 §§6.3.2.1/4, 6.5.3.2. Read a callback pointer once.
+  // The grouped function designator decays without a second load.
+  // Both callers have checked the closing parenthesis at pos_.
+  IntExpression grouped_indirection(IntExpression pointer, u32 begin) {
+    auto function = dereference(pointer, begin + 1, 1);
+    ++pos_;
+    function = grouped(function, begin, 1, ast::GroupingForm::parenthesized);
+    const auto type = ast::pointer_to(in_, function.type);
+    const auto decay = ast::builtin_conversion(function.node, ast::ConversionKind::function_to_pointer, type);
+    return IntExpression{builder_.add(decay, pos_ - begin), type};
+  }
+
   enum class SlotAddress { none, local, field };
 
   Expression call(u32& depth, DirectName designator, const IntExpression* indirect = nullptr) {
@@ -825,15 +837,8 @@ private:
         if ((local.flags & sema::local_flag::parameter) && callback_pointer(local.type)) {
           parameter = int_local_designator(builder_, local.type, *slot);
           if (designator.dereferenced) {
-            // N3096 §6.3.2.1/4. Read the pointer once. Its function
-            // designator decays without loading any function storage.
             pos_ = designator.token + 1;
-            auto function = dereference(*parameter, begin + 1, 1);
-            pos_ = designator.after;
-            function = grouped(function, begin, 1, ast::GroupingForm::parenthesized);
-            const auto type = ast::pointer_to(in_, function.type);
-            const auto decay = ast::builtin_conversion(function.node, ast::ConversionKind::function_to_pointer, type);
-            parameter = IntExpression{builder_.add(decay, pos_ - begin), type};
+            parameter = grouped_indirection(*parameter, begin);
           } else {
             const ast::ExprInfo info{local.type, ast::ValueCategory::lvalue, 0};
             parameter->node = group_designator(parameter->node, info, begin, designator.token);
@@ -1879,6 +1884,19 @@ private:
         return after != Tk::equal && sema::assignment_operator(after);
       };
       const auto next = tokens[1].kind;
+      // N3096 §§6.5.2.2–3, 6.5.3.2. In (*p->handler)(args)
+      // the indirection belongs to the designator, before the call.
+      if (tokens.size() >= 7 && kind() == Tk::l_paren && next == Tk::star &&
+          tokens[2].kind == Tk::identifier && (tokens[3].kind == Tk::arrow || tokens[3].kind == Tk::period) &&
+          tokens[4].kind == Tk::identifier && tokens[5].kind == Tk::r_paren && tokens[6].kind == Tk::l_paren) {
+        pos_ += 2;
+        const auto field = field_path(depth, FieldUse::callback);
+        if (!field) return field;
+        if (!callback_pointer(field->type))
+          return failure_at(begin + 4, IntExpressionProblem::unsupported_callback_member_type);
+        const auto callee = grouped_indirection(*field, begin);
+        return call(depth, {begin + 4, pos_}, &callee);
+      }
       if (kind() == Tk::identifier && (next == Tk::arrow || next == Tk::period)) {
         // N3096 §§6.5.2.2–3. The call is a postfix expression. Read
         // the selected pointer once, including on each loop iteration.

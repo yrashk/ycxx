@@ -10161,6 +10161,120 @@ void automatic_record_context_arguments() {
   });
 }
 
+// #4746. N3096 §§6.3.2.1, 6.5.2.2–3 and 6.5.3.2.
+// The grouped function designator reads the callback field once and
+// only when control reaches the call.
+void grouped_callback_fields() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int apply(struct Hooks *p, int n) { return (*p->handler)(n); }\n"
+      "int guard(struct Hooks *p, int n) { if (p) return (*p->handler)(n); return 0; }\n";
+  const std::string method = "typedef int (*Method)(unsigned long);\n";
+  const std::string record = "struct Hooks { Method handler; int pad; };\n";
+  const auto first = method + record;
+  const auto moved = method + "struct Hooks { int pad; Method handler; };\n";
+  field_edits(root, first, moved,
+      {{method + "struct Hooks { Method volatile handler; };\n", "handler"},
+       {method + "struct Hooks { Method other; };\n", "handler"},
+       {"struct Hooks { int handler; };\n", "handler"},
+       {"typedef int (*Method)(unsigned long, int);\n" + record, ");"},
+       {"typedef int (*Method)(void *);\n" + record, "n);"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+    const auto ordinal = layout == first ? 0u : 1u;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() != i + 1) return false;
+      auto stmt = body.front();
+      auto at = fn.body_offset + stmt.at;
+      if (i) {
+        if (!tree.is<ast::If>(stmt.id)) return false;
+        stmt = tree.get<ast::If>(stmt.id).then_;
+        at += stmt.at;
+      }
+      if (!tree.is<ast::Return>(stmt.id)) return false;
+      const auto expr = tree.get<ast::Return>(stmt.id).value;
+      if (!tree.is<ast::Call>(expr.id)) return false;
+      const auto call = tree.get<ast::Call>(expr.id);
+      const auto args = tree.children(call.args);
+      if (call.function != ast::EntityId::none || call.info.type != integer || args.size() != 1 ||
+          !tree.is<ast::ImplicitConversion>(call.callee.id) || !tree.is<ast::ImplicitConversion>(args.front().id))
+        return false;
+      const auto widen = tree.get<ast::ImplicitConversion>(args.front().id);
+      if (widen.conversion != ast::ConversionKind::integral || widen.info.type != wide ||
+          !tree.is<ast::ImplicitConversion>(widen.operand.id)) return false;
+      const auto arg = tree.get<ast::ImplicitConversion>(widen.operand.id);
+      if (arg.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::LocalRef>(arg.operand.id) ||
+          tree.get<ast::LocalRef>(arg.operand.id).local != 1) return false;
+      const auto decay = tree.get<ast::ImplicitConversion>(call.callee.id);
+      const auto pointer = in.canonical(decay.info.type);
+      if (decay.conversion != ast::ConversionKind::function_to_pointer || !ast::is_pointer(in, pointer) ||
+          !tree.is<ast::Paren>(decay.operand.id)) return false;
+      const auto group = tree.get<ast::Paren>(decay.operand.id);
+      const auto function = ast::pointee_of(in, pointer);
+      if (!in.types.is<ast::TFunction>(function) || in.canonical(group.info.type) != function ||
+          !tree.is<ast::Unary>(group.operand.id)) return false;
+      const auto deref = tree.get<ast::Unary>(group.operand.id);
+      if (deref.op != ast::UnaryOp::deref || in.canonical(deref.info.type) != function ||
+          !tree.is<ast::ImplicitConversion>(deref.operand.id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(deref.operand.id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != pointer ||
+          !tree.is<ast::Member>(read.operand.id)) return false;
+      const auto member = tree.get<ast::Member>(read.operand.id);
+      const auto use = i ? root.rfind("handler") : root.find("handler");
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+      const auto receiver = at + expr.at + call.callee.at + decay.operand.at + group.operand.at +
+                            deref.operand.at + read.operand.at;
+      if (!member.arrow || member.field != ordinal || member.info.category != ast::ValueCategory::lvalue ||
+          !site || site->path != field_header || site->offset != layout.find("handler") ||
+          s.byte_offset(tu, {fn.item, receiver + 2}) != use ||
+          s.byte_offset(tu, {fn.item, at + expr.at + args.front().at}) != root.find("n)", use)) return false;
+
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call_ind) != 1 || count(ir::Op::call) || count(ir::Op::ptr_member) != 1 ||
+          count(ir::Op::load) != (i ? 4 : 3)) return false;
+      ir::BlockId block{0};
+      if (i) {
+        const auto branch = g.terminator(block);
+        if (g.node(branch).op != ir::Op::cond_br || g.succs_of(branch).size() != 2) return false;
+        block = g.succs_of(branch).front().target;
+      }
+      std::optional<ir::ValueId> field, callback, result;
+      for (auto node : g.nodes_of(block)) {
+        const auto op = g.node(node).op;
+        const auto inputs = g.operands_of(node);
+        if (op == ir::Op::ptr_member) {
+          if (g.imms_of(node).back() != ir::encode({ir::Step::field, ordinal})) return false;
+          field = g.results_of(node).front();
+        }
+        if (op == ir::Op::load && field && inputs[1] == *field) {
+          if (callback) return false;
+          callback = g.results_of(node).back();
+        }
+        if (op == ir::Op::call_ind) {
+          if (!callback || inputs.size() != 3 || inputs[1] != *callback ||
+              g.value(inputs[1]).type != ir::Ty::of(pointer) || g.value(inputs[2]).type != ir::Ty::of(wide))
+            return false;
+          result = g.results_of(node).back();
+        }
+      }
+      if (!result || g.operands_of(g.terminator(block)).back() != *result) return false;
+    }
+    return true;
+  });
+}
+
 // #3919. N3096 §§6.3.2.1, 6.3.2.3 and 6.8.6.4. Adapt f0c84d2b9
 // to the current pointer slots, direct result references and return path.
 void tagless_pointer_results() {
@@ -18718,6 +18832,7 @@ int main(int argc, char** argv) {
     record_call_initializers();
     grouped_pointer_member_stores();
     automatic_record_context_arguments();
+    grouped_callback_fields();
     tagless_pointer_results();
     record_result_locals();
     null_pointer_member_stores();
