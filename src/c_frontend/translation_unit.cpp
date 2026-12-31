@@ -101,6 +101,12 @@ std::expected<ast::ConstId, IntReturnBodyError> static_pointer_value(
         return static_scalar_zero(in, target, expression.type);
       }
       descend(conversion.operand);
+      // N3096 §§6.3.2.1/4, 6.6. A function address has the same
+      // symbolic base as an object address, but never an element offset.
+      if (conversion.conversion == function_to_pointer) {
+        if (!steps.empty()) return unsupported;
+        break;
+      }
       if (conversion.conversion == array_to_pointer) {
         decayed = true;
         break;
@@ -465,6 +471,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!object) return std::nullopt;
     return ast::DeclRef{{in.canonical(object->type), ast::ValueCategory::lvalue, 0}, object->entity};
   };
+  std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
+  const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
+    functions.note_use(name, {source_item, token});
+    if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
+  };
+  // Both a file initializer and a function body see the same prior
+  // declaration, including the first visible nominal enum signature.
+  const auto prior_function = [&](ast::NameId callee) -> const ast::DeclSema* {
+    const auto prior = functions.lookup(callee);
+    if (!prior) return nullptr;
+    const auto site = prior->first_enum_component.value_or(prior->first);
+    const auto after = std::ranges::upper_bound(result.functions, site.at.offset, {}, &FileScopeFunction::begin);
+    return &std::prev(after)->declaration;
+  };
+  const auto callback_object = [&](ast::QualType type) {
+    return ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
+  };
   IntCallContext file_scope{.lookup_typedef = lookup_typedef, .lookup_object = lookup_object,
                                    .compatibility = compatibility, .warn = warn};
   // N3096 §§6.2.1/7, 6.5.3.4, 6.6, 6.7.10/12. Scalars and array
@@ -473,10 +496,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto file_scalar = [&](ast::QualType type, ScalarInitializerRange range, bool element)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     if (range.empty_braces()) return static_scalar_zero(in, target, type);
-    const auto first = range.begin;
+    auto first = range.begin;
     const auto end = range.end;
     if (end - first > ast::max_node_index / 8) return failure(first, unsupported_object_initializer);
-    auto value = evaluate_scalar(type, first, end, file_scope);
+    auto scope = file_scope;
+    if (callback_object(type)) {
+      // N3096 §§6.3.2.1/4, 6.5.3.2, 6.6. For a single function
+      // designator, &f and decay of f denote the same address. Check
+      // the signature and record the use at f through callback_designator.
+      if (end - first == 2 && kind(first) == amp && kind(first + 1) == identifier) ++first;
+      if (end - first == 1 && kind(first) == identifier) {
+        scope.lookup = prior_function;
+        scope.note_use = note_function_use;
+      }
+    }
+    auto value = evaluate_scalar(type, first, end, scope);
     if (value) return *value;
     auto& error = value.error();
     const auto* problem = std::get_if<IntExpressionProblem>(&error.problem);
@@ -1420,11 +1454,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                               limits, std::move(names), std::move(layout.offsets)});
     return {};
   };
-  std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
-  const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
-    functions.note_use(name, {source_item, token});
-    if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
-  };
   // Both nonnull and format use ordinary integer literal ordinals.
   const auto ordinal_type = [&](u32 token) -> std::optional<ast::Builtin> {
     if (kind(token) != int_lit) return std::nullopt;
@@ -2193,11 +2222,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // must not bypass the enum checks via its first integer declaration.
     auto lookup = [&](ast::NameId callee) -> const ast::DeclSema* {
       if (callee == name) return &declaration;
-      const auto prior = functions.lookup(callee);
-      if (!prior) return nullptr;
-      const auto site = prior->first_enum_component.value_or(prior->first);
-      const auto after = std::ranges::upper_bound(result.functions, site.at.offset, {}, &FileScopeFunction::begin);
-      return &std::prev(after)->declaration;
+      return prior_function(callee);
     };
     std::optional<FunctionDefinition> body;
     if (definition) {
@@ -3226,7 +3251,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(name_token, incompatible_object_type, ast::Loc{source_item, previous});
       }
       const auto canonical = in.canonical(object_type);
-      if (!array && !extern_pointer && !record_object && !admitted_scalar_object(in, canonical))
+      // N3096 §§6.7.8, 6.9.2. Admit callback typedef objects without
+      // admitting function pointers to the object arithmetic domain.
+      const bool callback = alias_specifier && callback_object(canonical) && !types.is_volatile(canonical);
+      if (!array && !extern_pointer && !record_object && !callback && !admitted_scalar_object(in, canonical))
         return failure(pos, unsupported_declarator);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
       if (prior && prior->linkage != linkage)

@@ -457,6 +457,61 @@ void block_enumerator_navigation() {
   check(inspect(bounds, program), "restoring the original text restores both sets of references");
 }
 
+// N3096 §§6.3.2.1, 6.6, 6.7.10. Check the identity behind an address
+// constant and the relocation at the slot, independently of runtime loads.
+void callback_storage_targets() {
+  namespace ast = ycxx::ast;
+  namespace obj = ycxx::obj;
+  constexpr auto file = "/c23-callback/slots.c";
+  const std::string declarations =
+      "typedef int (*Action)(int);\n"
+      "int first(int); int other(int);\n"
+      "extern Action slot; extern Action unused;\n";
+  const auto inspect = [&](pl::Session& session, const ast::Target& target, std::string_view expression,
+                           std::string_view selected) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &target;
+    config.freestanding = true;
+    const auto text = declarations + std::format("Action slot = {};\n", expression);
+    session.set_source(tu, file, text, "slots.o", {}, config);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    if (!object || unit.front_failed || !unit.functions.empty() || unit.variables.size() != 1) return false;
+    auto& in = session.interners();
+    const auto& variable = unit.variables.front();
+    const auto fn = std::ranges::find(unit.entities, selected, &pl::Entity::name);
+    const auto slot = std::ranges::find(unit.entities, std::string_view("slot"), &pl::Entity::name);
+    if (fn == unit.entities.end() || slot == unit.entities.end() || variable.entity != slot->id ||
+        variable.dynamic || variable.guarded || variable.init == ast::ConstId::none ||
+        !ast::is_pointer(in, variable.type) || !in.same_type(ast::pointee_of(in, variable.type), fn->type) ||
+        !in.values.is<ast::VLvalue>(variable.init)) return false;
+    const auto address = in.values.get<ast::VLvalue>(variable.init);
+    if (address.offset || in.seqs.size(address.path) || !in.values.is<ast::VEntity>(address.base) ||
+        in.values.get<ast::VEntity>(address.base).entity != fn->id) return false;
+
+    const std::string prefix = target.object_format == ast::ObjectFormat::elf ? "" : "_";
+    const auto symbol = std::ranges::find_if(object->symbols, [&](const auto& sym) {
+      return sym.name_view() == prefix + "slot";
+    });
+    if (symbol == object->symbols.end() || symbol->bind != obj::binding::global || !symbol->section ||
+        *symbol->section >= object->sections.size()) return false;
+    const auto& data = object->sections[*symbol->section];
+    if (data.relocs.size() != 1) return false;
+    const auto& relocation = data.relocs.front();
+    if (relocation.offset != symbol->offset || relocation.kind != obj::reloc_kind::abs64 ||
+        relocation.addend || relocation.symbol >= object->symbols.size()) return false;
+    const auto& referred = object->symbols[relocation.symbol];
+    return !referred.defined() && referred.name_view() == prefix + std::string(selected);
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session warm;
+    check(inspect(warm, *target, "first", "first"), "a function designator selects the declared target");
+    check(inspect(warm, *target, "&other", "other"), "editing an address redirects the static relocation");
+    check(inspect(warm, *target, "first", "first"), "repair restores the original entity and relocation");
+  }
+}
+
 void enum_call_returning_guards() {
   namespace ast = ycxx::ast;
   namespace ir = ycxx::ir;
@@ -1221,6 +1276,7 @@ int main(int argc, char** argv) {
                     "case 0 ? 1 : (2 << 3): n += 3; break; default: ; } return n; }");
     complete_struct_typedef_sizeof();
     block_enumerator_navigation();
+    callback_storage_targets();
     enum_call_returning_guards();
     returning_guards_after_null_store();
     flexible_record_assignment();
