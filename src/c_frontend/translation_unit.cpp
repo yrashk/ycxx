@@ -359,7 +359,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     while (kind(cursor) == kw___extension__) ++cursor;
   };
   const auto declarator_end = [&](u32 token) { return kind(token) == semi || kind(token) == comma; };
-  FileScopeFunctions functions(in, owner);
+  FileScopeFunctions functions(in, owner, compatibility);
   std::unordered_map<ast::NameId, TypedefBinding> typedefs;
   const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
   const auto declared_typedef = [&](u32 token) -> std::optional<ast::QualType> {
@@ -1908,7 +1908,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto token = parameter.begin;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_va_list_parameter, {}});
         }
-        if (parameter.callback) {
+        // N3096 §§6.2.1, 6.7.6.3, 6.9.1. A named grouped
+        // declarator already has the same pointer object and parameter
+        // slot as a callback typedef. Its nested names stay local.
+        if (parameter.callback && !parameter.name) {
           const auto token = parameter.callback->open;
           return failure(token, PrototypeError{token, PrototypeProblem::unsupported_callback_parameter_definition, {}});
         }
@@ -3271,7 +3274,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_record_value_parameter_definition:
         return "unsupported by-value record parameter in C function definition";
       case unsupported_callback_parameter_definition:
-        return "C grouped function pointer parameters are currently supported only in declarations";
+        return "unnamed grouped C callback parameters are unsupported in definitions";
       case unsupported_restrict_parameter_definition:
         return "restrict-qualified parameters are not supported in C function definitions";
       case unknown_parameter_struct_tag: return "C struct parameter needs a prior visible tag declaration";
@@ -3292,7 +3295,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
         return "C callback call currently requires an int, long long, void pointer or discarded void result and fixed int, "
-               "long long, unsigned long, void pointer, record pointer or supported integer structure parameters";
+               "long long, unsigned long, integer pointer, void pointer, record pointer or supported integer structure parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
@@ -3467,9 +3470,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_member_assignment_value:
         return "C pointer member assignment requires a compatible pointer or null pointer constant";
       case unsupported_callback_assignment_value:
-        return "C callback assignment requires a visible function or callback parameter";
+        return "C callback conversion requires a compatible function, callback pointer or null pointer constant";
       case incompatible_callback_assignment_value:
-        return "C callback member assignment currently requires an exactly matching function type";
+        return "C callback conversion currently requires an exactly matching function type";
       default: break;
     }
     if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;

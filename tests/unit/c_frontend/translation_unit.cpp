@@ -1860,6 +1860,38 @@ void direct_call_statements() {
   constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
   reject(value, unsupported_prototype, value.rfind("step"));
 
+  // #4835. N3096 §§6.5.2.1–2. The index can be either operand.
+  // Its update and the argument read belong to unsequenced children.
+  for (const auto text : {
+           "typedef int (*F)(int); int run(F f,int i,int x) { F a[]={f}; return a[i++](x); }",
+           "typedef int (*F)(int); int run(F f,int i,int x) { F a[]={f}; return i++[a](x); }"}) {
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition &&
+          in.ast.is<ast::UnsequencedCall>(returned_expression(in, *tu->back().definition)), text);
+  }
+
+  // #4833. N3096 §6.5.2.2. Even a plain argument read is not
+  // sequenced after the call producing the function pointer.
+  {
+    constexpr std::string_view text =
+        "typedef int (*Action)(int); Action pick(void); int apply(int n) { return pick()(n); }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+    if (tu && !tu->empty() && tu->back().definition) {
+      const auto id = returned_expression(in, *tu->back().definition);
+      check(in.ast.is<ast::UnsequencedCall>(id), text);
+      if (in.ast.is<ast::UnsequencedCall>(id)) {
+        const auto outer = in.ast.get<ast::UnsequencedCall>(id);
+        const auto args = in.ast.children(outer.args);
+        check(outer.function == ast::EntityId::none && in.ast.is<ast::Call>(outer.callee.id) &&
+              outer.callee.at == 0 && args.size() == 1 && args[0].at == 4 && in.ast.width(id) == 6,
+              "retain a single factory call as the designator at the original source position");
+      }
+    }
+  }
+
   // N3096 §§6.5.2.2 and 6.5.17. A void call already has the
   // discarded type. Retain its effect and its position in the comma chain.
   {
@@ -11832,6 +11864,82 @@ void file_scope_enum_typedefs(const ast::Target& target) {
         "typedef enum { jammed = -2, ready = 1 } Status;\n"
         "typedef Status View;\n"
         "typedef enum { queued, running = 4 } Mode;\n";
+    // #4511. N3096 §§6.2.7, 6.7.2.2/12, 6.7.6.3/14. Each expected
+    // string gives the visible type after each successful declaration.
+    // A shorter string ends just before the first conflict. The prior
+    // index names the declaration that actually conflicts, even if the
+    // first declaration used the compatible integer.
+    const bool clang = mode == ast::Compatibility::clang;
+    struct Redeclarations {
+      std::string_view written, spec, clang;
+      unsigned prior = 0;
+    };
+    constexpr std::array orders{
+        Redeclarations{"AI", "AA", "AI"}, Redeclarations{"IA", "IA", "II"},
+        Redeclarations{"ABI", "A", "A"}, Redeclarations{"BAI", "B", "B"},
+        Redeclarations{"AIB", "AA", "AII"}, Redeclarations{"BIA", "BB", "BII"},
+        Redeclarations{"IAB", "IA", "III", 1}, Redeclarations{"IBA", "IB", "III", 1},
+        Redeclarations{"AU", "A", "A"}, Redeclarations{"UA", "U", "U"},
+    };
+    for (const auto& order : orders) {
+      const auto expected = clang ? order.clang : order.spec;
+      for (const bool result_slot : {true, false}) {
+        std::string text = "typedef enum { a0 = -2, a1 = 1 } A; typedef enum { b0 = -2, b1 = 1 } B;\n";
+        std::array<std::size_t, 3> names{}, uses{};
+        for (std::size_t i = 0; i < order.written.size(); ++i) {
+          const auto code = order.written[i];
+          const auto spelling = code == 'I' ? "int" : code == 'U' ? "unsigned int" : code == 'A' ? "A" : "B";
+          const auto start = text.size();
+          text += result_slot ? std::format("{} probe(void);\n", spelling) : std::format("int probe({});\n", spelling);
+          names[i] = text.find("probe", start);
+          uses[i] = result_slot ? start : text.find('(', start) + 1;
+        }
+        const auto words = pp::preprocess(session, text, path);
+        const auto parsed = analyze(words.region);
+        if (expected.size() < order.written.size()) {
+          const auto* error = parsed ? nullptr : std::get_if<c23::FunctionDeclarationError>(&parsed.error().failure);
+          check(words.diags.empty() && error && error->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+                words.region.site(parsed.error().at.offset).offset == names[expected.size()] &&
+                parsed.error().previous && words.region.site(parsed.error().previous->offset).offset == names[order.prior],
+                text);
+          continue;
+        }
+        const auto inspect = [&] {
+          if (!words.diags.empty() || !parsed || parsed->functions.size() != expected.size() ||
+              parsed->standalone_aliases.size() != 2 || parsed->enums.size() != 2) return false;
+          const auto integer = ast::builtin(in, ast::Builtin::int_);
+          const auto signature = [&](char code) {
+            const auto type = code == 'I' ? integer : parsed->enums[code == 'A' ? 0 : 1].type;
+            if (result_slot) return ast::function_type(in, type, {}, {.linkage = ast::LangLinkage::c});
+            return ast::function_type(in, integer, std::array{type}, {.linkage = ast::LangLinkage::c});
+          };
+          const auto& first = parsed->functions.front();
+          for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto& fn = parsed->functions[i];
+            const auto& group = fn.group;
+            const auto code = order.written[i];
+            if (fn.declaration.type != signature(code) || group.visible.type != signature(expected[i]) ||
+                group.first != first.group.first || group.identity != first.group.identity ||
+                fn.declaration.entity != first.declaration.entity ||
+                words.region.site(group.visible.at.offset).offset != names[i] ||
+                fn.written_parameters.size() != (result_slot ? 0u : 1u)) return false;
+            if (i && (!group.first_distinct || group.first_distinct->type != signature(order.written[1]) ||
+                      words.region.site(group.first_distinct->at.offset).offset != names[1])) return false;
+            const auto& use = result_slot ? fn.return_enum_typedef : fn.written_parameters.front().enum_typedef;
+            const auto written = result_slot ? fn.written_return_type : fn.written_parameters.front().object_type;
+            if (code == 'I') {
+              if (use || written != integer) return false;
+            } else {
+              const auto& alias = parsed->standalone_aliases[code == 'A' ? 0 : 1];
+              if (!use || written != alias.type || use->declaration_token != alias.first_token ||
+                  words.region.site(use->use_token).offset != uses[i]) return false;
+            }
+          }
+          return true;
+        };
+        check(inspect(), text);
+      }
+    }
     // #3870. N3096 §§6.2.7/1–4, 6.7.2.2/12 and 6.7.6.3/14.
     // Each declaration refines a different component of the signature.
     const auto grouped = aliases +
@@ -11855,8 +11963,8 @@ void file_scope_enum_typedefs(const ast::Target& target) {
         if (fn.definition || fn.declaration.entity != functions.front().declaration.entity ||
             group.identity != functions.front().group.identity || group.first.at != functions.front().group.first.at ||
             written.linkage != ast::LangLinkage::c || visible.linkage != ast::LangLinkage::c ||
-            visible.ret != (i == 0 ? integer : status) || parameters.size() != 1 ||
-            parameters[0] != (i < 2 ? positive : mode_type) ||
+            visible.ret != (clang || i == 0 ? integer : status) || parameters.size() != 1 ||
+            parameters[0] != (clang || i < 2 ? positive : mode_type) ||
             written.ret != (i % 2 ? status : integer)) return false;
         if (i == 0) {
           if (group.first_enum_component) return false;
@@ -16095,7 +16203,7 @@ int main() {
         return error.problem == c23::PrototypeProblem::unsupported_parameter_declarator;
       }, 10);
   reject.operator()<c23::PrototypeError, true>(
-      "int f(int (*cb)(int)) { return 0; }", "(", {}, [](auto error) {
+      "int f(int (*)(int)) { return 0; }", "(", {}, [](auto error) {
         return error.problem == c23::PrototypeProblem::unsupported_callback_parameter_definition;
       }, 4);
   reject.operator()<c23::PrototypeError, true>(
@@ -16728,9 +16836,11 @@ int main() {
       "typedef int (*First)(int n); typedef int (*Second)(int values[n]);", "n", {}, [](auto error) {
         return error.problem == c23::PrototypeProblem::unknown_array_bound_parameter;
       });
-  // #4585. N3096 §§6.7.6.3 and 6.9.1. The grouped definition
-  // declarator remains a separate restriction from a named typedef.
+  // #4585, #4828, #4832. N3096 §§6.7.6.3 and 6.9.1. Grouped and
+  // named callback parameters share the same definition path.
   for (auto text : {"typedef int (*Method)(int); int callback_definition(Method method) { return 1; }",
+                    "int apply(int (*method)(int), int x) { return method(x); }",
+                    "typedef int (*Method)(int); Method keep(Method method) { return method; }",
                     "typedef int (*Method)(int); void consume(Method method) { return; }",
                     "typedef int (*Method)(int); int receive(Method); int f(void) { return receive(0); }"}) {
     const auto tokens = pp::preprocess(pointer_session, text, "/c23-unit/callback-definition.c");

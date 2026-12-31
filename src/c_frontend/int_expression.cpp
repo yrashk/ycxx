@@ -365,9 +365,9 @@ public:
     if ((use == ExpressionUse::integer_value || use == ExpressionUse::returned_value) &&
         calls_ && calls_->enum_call && calls_->destination && in_.types.is<ast::TEnum>(*calls_->destination))
       enum_result_site_.emplace(pos_, ast::without_cv(*calls_->destination));
-    // A named callback decays identically in a field initializer and
-    // a later assignment. Nulls use the ordinary pointer conversion.
-    if (use == ExpressionUse::integer_value && calls_ && calls_->destination &&
+    // N3096 §§6.3.2.1, 6.8.6.4. A named function decays identically
+    // in initializers and returns. Nulls use ordinary pointer conversion.
+    if ((use == ExpressionUse::integer_value || use == ExpressionUse::returned_value) && calls_ && calls_->destination &&
         callback_pointer(*calls_->destination) && kind() == Tk::identifier && pos_ + 1 == end_)
       return callback_designator(*calls_->destination);
     // N3096 §§6.5.2.2, 6.5.4, 6.7.10/12. A call supplying a
@@ -719,14 +719,19 @@ private:
     return DirectName{site, cursor};
   }
 
-  // N3096 §§6.2.1, 6.3.2.1. A parameter hides an outer function.
+  // N3096 §§6.2.1, 6.3.2.1. A local or parameter hides an outer function.
   // Keep its qualified object until the call or store reads the slot.
-  std::optional<IntExpression> callback_parameter(ast::NameId name) {
+  std::optional<IntExpression> callback_slot(ast::NameId name) {
     if (!calls_ || !calls_->find_slot) return std::nullopt;
     const auto slot = (*calls_->find_slot)(name);
     if (!slot || *slot >= calls_->locals.size()) return std::nullopt;
     const auto& local = calls_->locals[*slot];
-    if (!(local.flags & sema::local_flag::parameter) || !callback_pointer(local.type)) return std::nullopt;
+    // Scope starts before initialization. A pending slot hides an outer
+    // function but cannot supply a pointer value for its own initializer.
+    if (!callback_pointer(local.type) ||
+        (!(local.flags & sema::local_flag::parameter) &&
+         (local.decl == ast::NodeId::none || (local.flags & ast::local_flag::indeterminate))))
+      return std::nullopt;
     return int_local_designator(builder_, local.type, *slot);
   }
 
@@ -859,7 +864,8 @@ private:
 
   enum class SlotAddress { none, local, field };
 
-  Expression call(u32& depth, DirectName designator, const IntExpression* indirect = nullptr) {
+  Expression call(u32& depth, DirectName designator, const IntExpression* indirect = nullptr,
+                  bool designator_effect = false) {
     using enum DirectIntCallProblem;
     std::optional<u32> callee_token;
     const auto fail = [&](u32 at, DirectIntCallProblem problem) {
@@ -873,13 +879,13 @@ private:
       return failure(constant_ && unevaluated_ ? IntExpressionProblem::unsupported_unevaluated_call
                                               : IntExpressionProblem::unsupported_nested_call);
     }
-    const auto name = in_.names.intern(region_.name(region_.tokens[designator.token]));
+    const auto name = indirect ? ast::NameId{} : in_.names.intern(region_.name(region_.tokens[designator.token]));
     const ast::DeclSema* decl = nullptr;
-    // N3096 §§6.2.1, 6.3.2.1, 6.5.2.2. A parameter hides an outer
+    // N3096 §§6.2.1, 6.3.2.1, 6.5.2.2. A local or parameter hides an outer
     // function. Preserve parentheses and load its pointer just once,
     // using the same indirect call as a callback field.
     std::optional<IntExpression> parameter;
-    if (!indirect) parameter = callback_parameter(name);
+    if (!indirect) parameter = callback_slot(name);
     if (parameter) {
       if (designator.dereferenced) {
         pos_ = designator.token + 1;
@@ -932,6 +938,9 @@ private:
     const bool record_result = !indirect && record_result_site_ == begin && begin == designator.token &&
                                record_pointer(in_, fn.ret);
     const bool forwards_records = record_result || enum_call || admits_record_forwarding(in_, fn.ret);
+    // N3096 §6.5.2.2. A direct call can supply the designator
+    // of a second call. Check each prototype at its own argument list.
+    const bool factory = !indirect && callback_pointer(fn.ret);
     const bool callback_result = discarded_void || admitted_callback_integer(in_, fn.ret) || void_pointer_result(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
@@ -941,11 +950,11 @@ private:
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (indirect && (!callback_result || !std::ranges::all_of(params, [&](auto p) {
           const auto parameter = in_.canonical(p);
-          return admitted_callback_integer(in_, p) || p == ulong_type || context_pointer(p) ||
+          return admitted_callback_integer(in_, p) || p == ulong_type || context_pointer(p) || integer_pointer_field(p) ||
                  record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
-        (!discarded_void && !enum_call && !record_result &&
+        (!discarded_void && !enum_call && !record_result && !factory &&
          !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
         return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
@@ -971,7 +980,7 @@ private:
         const auto at = pos_;
         // N3096 §§6.3.2.1, 6.5.2.2–3. Keep a whole field argument
         // as a designator until the ordinary parameter conversion below.
-        // The prototype already limits indirect data pointers to context
+        // The prototype checks indirect integer and context pointer
         // parameters. The return type does not constrain field reads.
         const bool pointer_field = admitted_call_pointer(in_, param) && whole_field_argument(false);
         const bool link = !indirect && record_pointer(in_, param) && forwards_records &&
@@ -983,13 +992,13 @@ private:
         // N3096 §§6.5.2.2, 6.5.3.4. A size or product is a full
         // assignment-expression. Use the direct call parser and its
         // argument boundaries, effect tracking and parameter conversion.
-        // N3096 §§6.3.2.3, 6.5.2.2. Callback context pointers use
+        // N3096 §§6.3.2.3, 6.5.2.2. Callback context and integer pointers use
         // the same expression and assignment conversion as direct calls.
         // N3096 §§6.5.2.2, 6.5.4. Let assignment() resolve a cast
         // or grouped expression before converting to the integer formal.
         const bool grouped_integer = kind() == Tk::l_paren && admitted_callback_integer(in_, param);
         if (indirect && !pointer_field && !record && param != ulong_type &&
-            !context_pointer(param) && !grouped_integer) {
+            !context_pointer(param) && !integer_pointer_field(param) && !grouped_integer) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
@@ -1231,6 +1240,7 @@ private:
     ++pos_;
     depth = std::max(depth, designator.token - begin);
     if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
+    if (factory && kind() != Tk::l_paren) return fail(designator.token, unsupported_prototype);
     if (discarded_void && !void_operand(begin)) {
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
@@ -1262,7 +1272,9 @@ private:
     // A nested call, update or assignment can change a value read by
     // the indirect designator (even with one argument) or another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
-    const bool interleaved = (indirect || args.size() > 1) && effects_ != prior_effects;
+    // A factory or index update can change even a pure argument read.
+    const bool interleaved = (indirect && (designator_effect || indirect->direct_call()) && !args.empty()) ||
+                             ((indirect || args.size() > 1) && effects_ != prior_effects);
     if (!unevaluated_) ++effects_;
     const auto make = [&]<class Node>() {
       return builder_.add(Node{info, entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
@@ -1270,6 +1282,7 @@ private:
     // Preserve the nominal result at the ABI boundary. Only the
     // comparison promotes it (N3096 §§6.3.1.1, 6.3.1.8).
     const IntExpression call{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
+    if (factory) return this->call(depth, {designator.token, pos_}, &call);
     return enum_call && enum_guard ? integer_object_value(call, int_type) : call;
   }
 
@@ -1393,7 +1406,7 @@ private:
     const auto element = types.rec(type).inner;
     if (ast::is_array(in_, element))
       return admitted_integer_object(in_, types.innermost_array_element(element));
-    return admitted_array_element(in_, element);
+    return callback_pointer(element) || admitted_array_element(in_, element);
   }
 
   Expression array_identifier(ast::NodeId object, ast::QualType type) {
@@ -1573,7 +1586,7 @@ private:
         // N3096 §§6.5.3.3, 6.5.9, 6.5.13–14. A complete predicate
         // operand reads the same callback slot as an indirect call.
         if (!constant_ && (comparison_site_ == pos_ || negated_name_ == pos_)) {
-          if (const auto parameter = callback_parameter(name)) {
+          if (const auto parameter = callback_slot(name)) {
             ++pos_;
             return *parameter;
           }
@@ -2186,6 +2199,8 @@ private:
   enum class PostfixUse { ordinary, prefix_update, copy_source, address };
 
   Expression postfix(u32& depth, PostfixUse context = PostfixUse::ordinary) {
+    // N3096 §6.5.2.1. Either operand can be the index in E1[E2].
+    const auto before_designator = effects_;
     const bool prefix_update = context == PostfixUse::prefix_update;
     const auto begin = pos_;
     // N3096 §§6.5.2.3–4, 6.5.3.1. Keep the field lvalue for the
@@ -2318,6 +2333,10 @@ private:
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
       const auto address = pointer_binary(*left, *right, ast::BinaryOp::add, begin, right_at);
       left = dereference(address, begin, 0);
+      // N3096 §§6.5.2.1–2. Keep the selected slot as the callee.
+      // The implicit load and the index expression each occur once.
+      if (callback_pointer(left->type) && kind() == Tk::l_paren)
+        return call(depth, {begin, pos_}, &*left, effects_ != before_designator);
       // N3096 §§6.5.2.4, 6.5.3.1. Both updates consume the same
       // element lvalue. Never reparse the index or update a decayed row.
       if (indexed_member && !record && !left->array_type) {
@@ -2944,19 +2963,24 @@ private:
     return {common, common};
   }
 
+  // N3096 §§6.3.2.1, 6.5.16.1. Discard only the pointer
+  // object's qualifiers. Its adjusted function type must still match.
+  Expression callback_value(IntExpression object, ast::QualType destination, u32 token,
+                            std::optional<u32> declaration) {
+    if (!in_.same_type(ast::without_cv(object.type), ast::without_cv(destination)))
+      return Expression(std::unexpect, token, IntExpressionProblem::incompatible_callback_assignment_value,
+                        std::nullopt, std::nullopt, declaration);
+    return pointer_value(object);
+  }
+
   // #4027. The two prototypes already carry adjusted parameter types.
-  // Require exact identity before decay, without the object-pointer
-  // conversions or null constants accepted for other fields.
+  // Require exact identity before decay. A null pointer constant
+  // has no designator and takes the ordinary null conversion instead.
   Expression callback_designator(ast::QualType destination, std::optional<u32> declaration = {}) {
     using enum IntExpressionProblem;
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
-    if (const auto parameter = callback_parameter(name)) {
-      if (!in_.same_type(ast::without_cv(parameter->type), ast::without_cv(destination)))
-        return Expression(std::unexpect, pos_, incompatible_callback_assignment_value,
-                          std::nullopt, std::nullopt, declaration);
-      ++pos_;
-      return pointer_value(*parameter);
-    }
+    if (const auto parameter = callback_slot(name))
+      return callback_value(*parameter, destination, pos_++, declaration);
     const auto decl = visible_function(name);
     if (!decl) return failure(unsupported_callback_assignment_value);
     const auto type = in_.canonical((*decl)->type);
@@ -3278,6 +3302,28 @@ private:
       stores.push_back({*value, op, start, pos_, depth});
       start = ++pos_;
       if (callback_store) {
+        // N3096 §§6.3.2.3, 6.5.16.1. Check the whole operand before
+        // converting it to the precise destination function pointer.
+        // Object-pointer conversions do not apply to this field.
+        if (kind() == Tk::kw_nullptr || kind() == Tk::int_lit || kind() == Tk::l_paren) {
+          value = expression(depth);
+          if (!value) return value;
+          const auto converted = null_pointer(*value, ast::without_cv(type));
+          if (!converted) return failure_at(start, unsupported_callback_assignment_value);
+          value = *converted;
+          ++depth;
+          break;
+        }
+        // #4830. Resolve the source as a read even when both
+        // designators name the same slot. Only ScalarAssign stores.
+        if (kind() == Tk::identifier && end_ - pos_ >= 3 && region_.tokens[pos_ + 1].kind == Tk::arrow) {
+          const auto source = field_path(depth, FieldUse::callback);
+          if (!source) return source;
+          if (pos_ < end_ && kind() != Tk::comma) return failure(unsupported_callback_assignment_value);
+          value = callback_value(*source, type, pos_ - 1, value->member_declaration);
+          ++depth;
+          break;
+        }
         if (kind() != Tk::identifier || (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind != Tk::comma))
           return failure(unsupported_callback_assignment_value);
         value = callback_designator(type, value->member_declaration);

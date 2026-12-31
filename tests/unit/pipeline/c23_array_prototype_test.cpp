@@ -607,7 +607,11 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
     return params.size() == 1 && in.types.is<ast::TEnum>(params.front()) &&
            ast::cv_of(params.front()) == ast::Cv::none;
   };
-  check(before && after && before->id == after->id && before->type != after->type && nominal(*after) &&
+  // #4511. N3096 §§6.2.7, 6.7.6.3. The written declaration and
+  // navigation survive even when the compatible integer stays visible.
+  const bool integer = mode == ast::Compatibility::clang;
+  check(before && after && before->id == after->id && (before->type == after->type) == integer &&
+        nominal(*after) != integer &&
         reference && reference->path == header && reference->offset == original_header.find("Reading") &&
         trace.contains(std::format("C enum prototype inspect at {}:2:{}", file, scalar_col)) &&
         trace.contains(std::format("C enum prototype inspect at {}:3:{}", file, enum_col)) &&
@@ -615,7 +619,7 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
                                    result ? "result enum" : "enum", file, enum_decl.find("Reading") + 1, header)) &&
         trace.contains("compatible with unsigned int") && object && object->symbols.empty() &&
         resident.get<pl::Tu>({tu}).object == object,
-        "an enum refines the visible signature and adds a typedef reference without replacing the scalar entity");
+        "an enum adds a typedef reference without replacing the scalar entity");
 
   update_header(changed_header);
   const auto& failed = resident.get<pl::TuFront>(tu);
@@ -641,13 +645,21 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
   // compatible with one another. A note must identify an actual conflict.
   update_source(include + enum_decl + scalar_decl);
   const auto reversed = function();
-  check(reversed && after && nominal(*reversed) && reversed->type == after->type &&
+  check(reversed && after && nominal(*reversed) != integer && reversed->type == after->type &&
         resident.get<pl::Tu>({tu}).object == object,
-        "the composite retains the enum in either declaration order");
+        "the visible composite is independent of declaration order");
   update_header(original_header + "typedef enum { idle, busy } Other;\n");
   for (const bool scalar_first : {false, true}) {
     const auto declarations = scalar_first ? scalar_decl + enum_decl : enum_decl + scalar_decl;
-    update_source(include + declarations + other_decl);
+    const auto bridge = include + declarations + other_decl;
+    update_source(bridge);
+    if (integer) {
+      const auto accepted = function();
+      check(accepted && before && accepted->type == before->type &&
+            resident.get<pl::Tu>({tu}).object == object, "Clang keeps the compatible integer across the bridge");
+      config.compatibility = ast::Compatibility::spec;
+      update_source(bridge);
+    }
     const auto& bad = resident.get<pl::TuFront>(tu);
     check(bad.has_errors() && bad.messages.size() == 1 && bad.messages.front().source &&
           bad.messages.front().source->first.line == 4 &&
@@ -656,6 +668,12 @@ void enum_prototype_source_facts(const ast::Target& target, ast::Compatibility m
           bad.messages.front().notes.front().source->first.line == (scalar_first ? 3u : 2u) &&
           bad.messages.front().notes.front().source->first.column == enum_col && !resident.get<pl::Tu>({tu}).object,
           "the enum declaration is the incompatible predecessor, even with an intervening integer");
+    config.compatibility = ast::Compatibility::clang;
+    update_source(bridge);
+    const auto restored_bridge = function();
+    check(restored_bridge && before && restored_bridge->type == before->type &&
+          resident.get<pl::Tu>({tu}).object == object, "restoring Clang mode recovers the integer composite");
+    config.compatibility = mode;
   }
 }
 
@@ -1220,6 +1238,89 @@ void enum_member_bound_edits(const ast::Target& target, ast::Compatibility mode)
         "repair restores the array type, both references and the original symbol-free object");
 }
 
+// #4828. N3096 §§6.2.1, 6.7.6.3, 6.9.1. Only the outer names
+// survive into the function body. Both spellings use the same slot.
+void callback_definition_edits(const ast::Target& target, ast::Compatibility mode) {
+  const std::string file = "/c23-array-prototype/apply.c";
+  const std::string header = "/c23-array-prototype/action.h";
+  const std::string direct = "#include \"action.h\"\nint apply(int (*fn)(int x), int x) { return fn(x); }\n";
+  const std::string alias = "#include \"action.h\"\nint apply(Action fn, int x) { return fn(x); }\n";
+  const std::string valid = "typedef int (*Action)(int); int apply(Action, int);\n";
+  const std::string invalid = "typedef int (*Action)(unsigned); int apply(Action, int);\n";
+  pl::Session session;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto install = [&](pl::Session& s, const std::string& text, const std::string& declarations) {
+    s.set_source(c, file, text, "apply.o", {}, config);
+    s.db().set<pp::FileContent>(pp::path_id(header), declarations);
+  };
+  install(session, alias, valid);
+  const auto reference = session.get<pl::Tu>({c}).object;
+  const auto type = signature(session, c, "apply");
+  for (const auto* declarations : {&valid, &invalid, &valid}) {
+    pl::Session cold;
+    for (auto* s : {&session, &cold}) {
+      install(*s, direct, *declarations);
+      const auto& object = s->get<pl::Tu>({c}).object;
+      if (declarations == &invalid) {
+        const auto& front = s->get<pl::TuFront>(c);
+        check(!object && front.has_errors() && !front.messages.empty() && front.messages.front().source &&
+              front.messages.front().source->first.line == 2, "a changed signature invalidates the definition");
+        continue;
+      }
+      const auto site = definition(*s, c, file, direct.rfind("fn"));
+      const auto actual = signature(*s, c, "apply");
+      check(reference && object == reference && type && actual &&
+            s->interners().types.fp(*actual) == session.interners().types.fp(*type) &&
+            site && site->path == file && site->offset == direct.find("fn"),
+            "grouped and typedef callbacks share their type and native object and retain the outer name");
+    }
+  }
+
+  const auto recover = [&](const std::string& pick, const std::string& match, const std::string& mismatch) {
+    install(session, pick, match);
+    const auto original = session.get<pl::Tu>({c}).object;
+    for (const auto* declarations : {&mismatch, &match}) {
+      pl::Session cold;
+      for (auto* s : {&session, &cold}) {
+        install(*s, pick, *declarations);
+        const auto& object = s->get<pl::Tu>({c}).object;
+        if (declarations == &match) {
+          check(original && original == object, "restoring returned function signature restores the object");
+        } else {
+          const auto& front = s->get<pl::TuFront>(c);
+          check(!object && front.has_errors() && !front.messages.empty() && front.messages.front().source &&
+                front.messages.front().source->first.line == 2, "changed callback signature invalidates use");
+        }
+      }
+    }
+  };
+  // #4832. N3096 §6.8.6.4. Invalidate function decay at return.
+  recover("#include \"action.h\"\nAction pick(void) { return step; }\n",
+          "typedef int (*Action)(int); int step(int);\n",
+          "typedef int (*Action)(int); int step(long long);\n");
+  // #4833. N3096 §6.5.2.2. Only the second call changes arity.
+  recover("#include \"action.h\"\nint apply(int x) { return pick()(x); }\n",
+          "typedef int (*Action)(int); Action pick(void);\n",
+          "typedef int (*Action)(int,int); Action pick(void);\n");
+  // #4835. N3096 §§6.5.2.1–2 and 6.7.10. Only the second
+  // initializer changes its signature. The array extent is inferred.
+  recover("#include \"action.h\"\nint apply(Action fn, int x) { Action a[] = {fn, step}; return a[x++](7); }\n",
+          "typedef int (*Action)(int); int step(int);\n",
+          "typedef int (*Action)(int); int step(int,int);\n");
+  // #4834. N3096 §§6.2.1 and 6.7.10. A pending slot hides the
+  // function. YCXX does not support reading its indeterminate value.
+  recover("#include \"action.h\"\nint apply(int x) { Action fn = step; return fn(x); }\n",
+          "typedef int (*Action)(int); int step(int);\n",
+          "typedef int (*Action)(int); int step(int,int);\n");
+  const std::string self = "#include \"action.h\"\nint apply(int x) { Action step = step; return step(x); }\n";
+  install(session, self, "typedef int (*Action)(int); int step(int);\n");
+  check(!session.get<pl::Tu>({c}).object && session.get<pl::TuFront>(c).has_errors(),
+        "a pending initializer cannot decay a hidden outer function");
+}
+
 // #3652. A grouped callback has its own prototype scope. The macro
 // below denotes both a file-scope alias and an earlier parameter.
 void grouped_callback_references() {
@@ -1583,6 +1684,7 @@ int main() {
         "the array definition adds its own bracket site while preserving the header prototype and cold image");
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      callback_definition_edits(*target, mode);
       enum_prototype_source_facts(*target, mode, false);
       enum_prototype_source_facts(*target, mode, true);
       record_typedef_references(*target, mode);

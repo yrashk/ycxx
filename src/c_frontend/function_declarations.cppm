@@ -87,7 +87,8 @@ using AdmitsRecordParameter = std::function_ref<bool(ast::QualType)>;
 class FileScopeFunctions {
 public:
   // The owner identifies a TU across edits. It must not be a fingerprint of its source bytes.
-  FileScopeFunctions(ast::Interners& in, ast::Fp128 owner) : in_(in), owner_(owner) {}
+  FileScopeFunctions(ast::Interners& in, ast::Fp128 owner, ast::Compatibility mode = ast::Compatibility::spec)
+      : in_(in), owner_(owner), mode_(mode) {}
 
   // Keep the written type separate from the composite visible after each declaration.
   std::expected<FunctionDeclarationGroup, FunctionDeclarationError> declare(const FunctionDeclaration& declaration,
@@ -100,6 +101,7 @@ public:
 private:
   ast::Interners& in_;
   ast::Fp128 owner_;
+  ast::Compatibility mode_;
   struct State {
     FunctionDeclarationGroup group;
     // First written enum at each position. Slot zero holds the result.

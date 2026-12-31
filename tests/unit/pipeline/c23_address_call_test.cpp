@@ -15001,11 +15001,21 @@ void null_pointer_member_stores() {
       constexpr auto wrong_kind =
           "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
           "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field";
-      constexpr auto callback_rhs = "C callback assignment requires a visible function or callback parameter";
-      check(rejected("EntryRef", "box->hook = nullptr;", "nullptr", callback_rhs, layout) &&
+      constexpr auto callback_rhs = "C callback conversion requires a compatible function, callback pointer or null pointer constant";
+      for (const auto* rhs : {"nullptr", "0", "(0)", "(9 - 9)"}) {
+        const auto text = std::string(include) + "int wipe(EntryRef box) { box->hook = " + rhs + "; return 29; }\n";
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          records(*s, layout);
+          install(*s, text);
+        }
+        const auto& image = warm.get<pl::Tu>({tu}).object;
+        check(image && image == cold.get<pl::Tu>({tu}).object, "cold and resident typed null callback stores agree");
+      }
+      check(rejected("EntryRef", "box->hook = 1;", "1;", callback_rhs, layout) &&
             rejected("EntryRef", "box->memo = ((void *)0);", "memo", wrong_kind, volatile_field, "memo;") &&
             rejected("ReadEntryRef", "box->memo = ((void *)0);", "memo", immutable, layout, "memo;"),
-            "the null callback operand and qualified targets diagnose their respective tokens");
+            "the nonzero callback operand and qualified targets diagnose their respective tokens");
       check(rejected("EntryRef", "box->memo = 73;", "73", pointer_rhs, layout) &&
             rejected("EntryRef", "box->memo *= 0;", "*=", "unsupported C member assignment operator for this field", layout),
             "an inadmissible operand or assignment operator preserves its exact site");
@@ -15901,8 +15911,8 @@ void callback_member_stores() {
                           diagnostic.notes.front().source->first.line == 4 &&
                           diagnostic.notes.front().source->first.column == 19));
       };
-      constexpr auto needs_name = "C callback assignment requires a visible function or callback parameter";
-      constexpr auto mismatch = "C callback member assignment currently requires an exactly matching function type";
+      constexpr auto needs_name = "C callback conversion requires a compatible function, callback pointer or null pointer constant";
+      constexpr auto mismatch = "C callback conversion currently requires an exactly matching function type";
       const auto wrong = replace(layout, "int default_alloc", "long default_alloc");
       check(reject(original, wrong, "default_alloc", mismatch, true),
             "a changed return type diagnoses the designator and cites the declared field");
@@ -15927,14 +15937,67 @@ void callback_member_stores() {
                    "C member assignment currently requires a nonvolatile int, unsigned int, unsigned long, "
                    "short, unsigned short, unsigned char, ordinary enum, integer pointer, void pointer, record pointer, or C function pointer field"),
             "the volatile field is diagnosed at the store independently of a guarded read");
+      // #4830. N3096 §§6.3.2.1, 6.5.16.1. Moving the source
+      // and destination in opposite directions must rebind both.
+      const std::string copy = "#include \"records.h\"\n"
+          "void copy(SlotRef dst, ReadSlotRef src) { dst->alloc = src->spare; }\n";
+      set(warm, copy, layout);
+      const auto initial = object(warm);
+      for (const auto* shape : {&moved, &layout}) {
+        pl::Session cold;
+        set(cold, copy, *shape);
+        set(warm, copy, *shape);
+        const auto image = object(warm);
+        check(initial && image && image == object(cold) && (initial == image) == (shape == &layout),
+              "copying a callback tracks both field offsets through an edit and restoration");
+      }
       check(verify(original, layout, "default_alloc", 1) == first, "repair restores the original callback binding and object");
+    }
+  }
+}
+
+// #4831. N3096 §§6.3.2.3, 6.5.2.2, 6.5.16.1. An indirect call
+// observes the same pointed-to qualifier constraints as a direct call.
+void callback_integer_pointers() {
+  const std::string source = "#include \"cmp.h\"\n"
+      "int compare(Compare cmp, const int *p, int x) { return cmp(p, &x); }\n";
+  const std::string valid = "typedef int (*Compare)(const int *, const int *);\n";
+  const std::string changed = "typedef int (*Compare)(int *, const int *);\n";
+  const auto header = pp::path_id("/c23-cmp/cmp.h");
+  for (const auto* target : {&ycxx::ast::x86_64_linux, &ycxx::ast::aarch64_linux, &ycxx::ast::aarch64_darwin}) {
+    for (auto mode : {ycxx::ast::Compatibility::spec, ycxx::ast::Compatibility::gcc, ycxx::ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      warm.set_source(tu, "/c23-cmp/test.c", source, "cmp.o", {}, config);
+      warm.db().set<pp::FileContent>(header, valid);
+      const auto original = warm.get<pl::Tu>({tu}).object;
+      for (const auto* text : {&changed, &valid}) {
+        pl::Session cold;
+        cold.set_source(tu, "/c23-cmp/test.c", source, "cmp.o", {}, config);
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(header, *text);
+          const auto& front = s->get<pl::TuFront>(tu);
+          const auto& image = s->get<pl::Tu>({tu}).object;
+          if (text == &changed) {
+            check(!image && front.has_errors() && front.messages.size() == 1 &&
+                  front.messages.front().offset == source.find("p, &x"),
+                  "the changed comparator rejects the argument that discards const");
+          } else {
+            check(original && image == original && !front.has_errors(),
+                  "restoring the comparator restores the original indirect call");
+          }
+        }
+      }
     }
   }
 }
 
 constexpr std::string_view unsupported_callback =
     "C callback call currently requires an int, long long, void pointer or discarded void result and fixed int, "
-    "long long, unsigned long, void pointer, record pointer or supported integer structure parameters";
+    "long long, unsigned long, integer pointer, void pointer, record pointer or supported integer structure parameters";
 
 // #4044. N3096 §§6.5.2.2 and 6.5.3.4. Adapt 13146dd62 and 57adcf6cf
 // to the current expression diagnostics and direct call sequencing.
@@ -22985,6 +23048,7 @@ int main(int argc, char** argv) {
     chained_member_stores();
     guarded_member_stores();
     callback_member_stores();
+    callback_integer_pointers();
     wide_record_callbacks();
     callback_parameter_calls();
     callback_element_addresses();
