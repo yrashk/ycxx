@@ -294,6 +294,7 @@ public:
     // N3096 §§6.8.4.1, 6.8.5. An entire controlling expression can
     // be a pointer. A subexpression still needs its own operator.
     if (use == ExpressionUse::scalar_condition) {
+      condition_projection_ = calls_ != nullptr;
       if (calls_ && calls_->enum_call) enum_guard_start_ = pos_;
       if (const auto name = direct_name(NameUse::truth); name && name->after == end_)
         comparison_site_ = record_operand_site_ = name->token;
@@ -929,6 +930,7 @@ private:
           if (next == Tk::comma || next == Tk::r_paren) slot_address = SlotAddress::local;
           if (next == Tk::period || next == Tk::arrow) slot_address = SlotAddress::field;
         }
+        const auto outer_condition = std::exchange(condition_projection_, false);
         const auto outer_enumerator = std::exchange(allow_enumerator_, param == int_type);
         // N3096 §§6.3.2.1/4, 6.5.2.2/2. A bare function argument
         // undergoes the same decay and type check as a callback store.
@@ -940,6 +942,7 @@ private:
                        : slot_address != SlotAddress::none ? unary(arg_depth, slot_address)
                        : !indirect && kind() == Tk::l_paren && (fn.ret == int_type || enum_call)
                            ? record_cast_argument(arg_depth) : assignment(arg_depth);
+        condition_projection_ = outer_condition;
         allow_enumerator_ = outer_enumerator;
         record_operand_site_ = outer_argument;
         assigned_argument_ = outer_assigned;
@@ -1292,7 +1295,11 @@ private:
               const bool guard_read = calls_->returning_guard &&
                   (comparison_site_ == pos_ || negated_name_ == pos_) && !indexed &&
                   (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind != Tk::arrow);
-              const bool assigned_read = (guard_read || assigned_argument_ == pos_) && calls_->assigned_slot &&
+              // N3096 §§6.3.2.1, 6.5.2.1. The subscript reads the
+              // pointer, then follows the ordinary element designation path.
+              const bool indexed_statement = indexed && calls_->record_store.has_value();
+              const bool assigned_read = (guard_read || assigned_argument_ == pos_ || indexed_statement) &&
+                                         calls_->assigned_slot &&
                                          (*calls_->assigned_slot)(*slot);
               if (use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
                   (!readable_record_pointer(local) && !assigned_read)))
@@ -1756,11 +1763,11 @@ private:
     // parser builds the dereference and parentheses at their own sites.
     std::optional<u32> update_receiver;
     std::optional<FieldUse> indexed_member;
+    const auto updating = [&](u32 member_op) {
+      return prefix_update || (end_ - member_op > 2 && step(region_.tokens[member_op + 2].kind));
+    };
     if (!constant_ && end_ - begin >= 2) {
       const auto tokens = std::span{region_.tokens}.subspan(begin, end_ - begin);
-      const auto updating = [&](u32 op) {
-        return prefix_update || (tokens.size() > op + 2 && step(tokens[op + 2].kind));
-      };
       const auto compound = [&](u32 op) {
         if (prefix_update || tokens.size() <= op + 2) return false;
         const auto after = tokens[op + 2].kind;
@@ -1781,7 +1788,7 @@ private:
         if (tokens.size() >= 4 && tokens[3].kind == Tk::l_square && !prefix_update) {
           indexed_member = context == PostfixUse::copy_source || discarded_root_ == begin
               ? FieldUse::indexed_member : FieldUse::indexed_read;
-        } else if (updating(1)) {
+        } else if (updating(begin + 1)) {
           update_receiver = 0;
         } else {
           const auto use = comparison_site_ == begin ? FieldUse::comparison
@@ -1793,7 +1800,7 @@ private:
                  tokens[2].kind == Tk::identifier && tokens[3].kind == Tk::r_paren &&
                  tokens[4].kind == Tk::period) {
         if (compound(4)) return field_path(depth, FieldUse::store, 2);
-        if (!updating(4)) return field_path(depth, FieldUse::scalar, 2);
+        if (!updating(begin + 4)) return field_path(depth, FieldUse::scalar, 2);
         update_receiver = 2;
       }
     }
@@ -1817,7 +1824,11 @@ private:
       if (kind() == Tk::r_square) return failure(IntExpressionProblem::expected_expression);
       const auto right_at = pos_;
       u32 right_depth = 0;
+      // N3096 §§6.5.2.1, 6.7.2.2. The index has its own integer
+      // operands even when the enclosing store restricts bare names.
+      const auto outer_enumerator = std::exchange(allow_enumerator_, true);
       const auto right = comma_expression(right_depth);
+      allow_enumerator_ = outer_enumerator;
       if (!right) return right;
       if (kind() != Tk::r_square) return invalid_continuation();
       ++pos_;
@@ -1879,6 +1890,13 @@ private:
         // Keep the qualified lvalue for . and &. Never request a
         // whole-record value from the scalar expression reader.
         if (!indexed_member && kind() == Tk::period) {
+          // N3096 §§6.5.2.3–4, 6.5.3.1. Retain the field designator
+          // for the same prefix or postfix operation as a direct member.
+          // The receiver already contains the single index evaluation.
+          if (updating(pos_)) {
+            left = field_suffix(left, begin, depth, FieldUse::update);
+            continue;
+          }
           const auto after = end_ - pos_ > 2 ? region_.tokens[pos_ + 2].kind : Tk::eof;
           const bool store = discarded_root_ == begin && (after == Tk::equal || after == Tk::plusequal);
           return field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
@@ -2138,6 +2156,12 @@ private:
       if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
       if (kind() == Tk::kw_sizeof) return sizeof_type(depth, size_specs);
       if (addressing) return postfix(depth, PostfixUse::address);
+      // N3096 §§6.5.2.3, 6.5.9, 6.8.4.1. A grouped cast
+      // can supply either scalar operand of the comparison.
+      if (condition_projection_ && kind() == Tk::l_paren && end_ - pos_ > 1 &&
+          region_.tokens[pos_ + 1].kind == Tk::l_paren) {
+        if (auto field = record_cast_operand(depth, true)) return *field;
+      }
       return postfix(depth, at != begin && step(region_.tokens[at - 1].kind)
                                 ? PostfixUse::prefix_update : PostfixUse::ordinary);
     };
@@ -2418,15 +2442,24 @@ private:
   // from a parameter field. A cast supplies neither storage nor a
   // guarantee that the referenced object can be accessed as that type.
   Expression record_cast_argument(u32& depth) {
+    const bool project = end_ - pos_ > 1 && region_.tokens[pos_ + 1].kind == Tk::l_paren;
+    auto result = record_cast_operand(depth, project);
+    if (!result) return assignment(depth);
+    if (*result && kind() != Tk::comma && kind() != Tk::r_paren)
+      return failure(IntExpressionProblem::unsupported_identifier_operand);
+    return *result;
+  }
+
+  // A failed type probe leaves ordinary grouped expressions untouched.
+  std::optional<Expression> record_cast_operand(u32& depth, bool project) {
     using enum IntExpressionProblem;
     const auto start = pos_;
-    const bool project = end_ - start > 1 && region_.tokens[start + 1].kind == Tk::l_paren;
     const auto cast_at = start + project;
     auto operand = cast_at;
     const auto cast = record_cast_type(operand);
     if (!cast || end_ - operand < 3 || region_.tokens[operand].kind != Tk::identifier ||
         region_.tokens[operand + 1].kind != Tk::arrow)
-      return assignment(depth);
+      return std::nullopt;
     if (!calls_->find_slot) return failure_at(operand, unsupported_link_value_base);
     const auto name = in_.names.intern(region_.name(region_.tokens[operand]));
     const auto slot = (*calls_->find_slot)(name);
@@ -2455,7 +2488,6 @@ private:
       if (!admitted_integer_value(in_, field->type)) return failure_at(pos_ - 1, unsupported_scalar_member_type);
       result = *field;
     }
-    if (kind() != Tk::comma && kind() != Tk::r_paren) return failure(unsupported_identifier_operand);
     return result;
   }
 
@@ -2976,6 +3008,7 @@ private:
   u32 end_;
   std::optional<ResolveIntLocal> resolve_;
   const IntCallContext* calls_;
+  bool condition_projection_ = false;
   bool allow_enumerator_ = calls_ && !calls_->enumerator_arguments_only;
   bool has_constant_comma_ = false;
   bool constant_ = false;
