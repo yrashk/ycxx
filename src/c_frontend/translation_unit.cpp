@@ -759,12 +759,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // leaf ordinal belongs to that child's own completed definition.
     std::unordered_map<ast::NameId, MemberBinding> ordinals;
     std::vector<ast::u64> offsets;
+    // The index of an inline definition is relative to its owner.
+    // Indices survive growth of the translation unit's record vector.
+    std::optional<std::size_t> enclosing{};
+  };
+  const auto record_source = [&](const CompleteRecord& definition) -> const FileScopeRecord& {
+    if (definition.enclosing)
+      return result.records[*definition.enclosing].inline_records[definition.index];
+    return result.records[definition.index];
   };
   // N3096 §§6.7.2.1/20, 6.7.10. The declared record retains its
   // flexible member and padded extent. Only the fixed prefix supplies
   // initializer slots. A union containing such a record has no tail itself.
   const auto initializer_fields = [&](const CompleteRecord& definition) {
-    auto fields = std::span<const RecordMember>(result.records[definition.index].members);
+    auto fields = std::span<const RecordMember>(record_source(definition).members);
     if (definition.copy_limits.flexible && !definition.union_) fields = fields.first(fields.size() - 1);
     return sema::positional_fields(fields, definition.union_);
   };
@@ -1450,6 +1458,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     else if (binding->first == name_token) declaration = name_token;
     records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
                        std::move(children), std::move(padding)});
+    if (!parent) {
+      for (const auto& child : records.back().inline_records) {
+        auto& layout = completed.at(types.class_of(child.type));
+        if (!layout.enclosing) layout.enclosing = records.size() - 1;
+      }
+    }
     completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union,
                                               limits, std::move(names), std::move(layout.offsets)});
     return {};
@@ -1517,12 +1531,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §§6.2.3, 6.5.2.3. Resolve only a currently visible complete
   // record. Its member namespace already indexes the published
   // fields, including fields preceding the requested one in layout order.
-  const auto visible_record = [&](ast::QualType record, bool allow_union = false) -> const CompleteRecord* {
+  const auto visible_record = [&](ast::QualType record, bool allow_union = false, bool allow_inline = false)
+      -> const CompleteRecord* {
     if (!types.is_class(record)) return nullptr;
     const auto found = completed.find(types.class_of(record));
     if (found == completed.end() || (!allow_union && found->second.union_)) return nullptr;
-    // An inline definition indexes its parent's children, not the file
-    // list. Only a file-scope definition can supply this receiver.
+    // An inline definition is available only after its enclosing
+    // definition publishes the path to the stored declaration.
+    if (found->second.enclosing)
+      return allow_inline && record_source(found->second).type == in.canonical(record) ? &found->second : nullptr;
     const auto index = found->second.index;
     if (index >= result.records.size() || types.class_of(result.records[index].type) != found->first)
       return nullptr;
@@ -1550,9 +1567,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool allow_union)
       -> std::expected<StructMember, IntExpressionProblem> {
     using enum IntExpressionProblem;
-    const auto* visible = visible_record(record, allow_union);
+    const auto* visible = visible_record(record, allow_union, true);
     if (!visible) return std::unexpected(unsupported_member_assignment_base);
-    return member_in(result.records[visible->index], *visible, name);
+    return member_in(record_source(*visible), *visible, name);
   };
   // N3096 §§6.2.1, 6.5.3.4. The nominal type survives a forward
   // declaration but only a visible definition supplies its padded size.
@@ -2246,7 +2263,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                   definition.copy_limits.flexible, definition.union_};
       };
       const auto nested_record = [&](ast::QualType type) -> std::optional<LocalStructBinding> {
-        const auto* definition = visible_record(type, true);
+        const auto* definition = visible_record(type, true, true);
         if (!definition || definition->copy_limits.flexible || definition->copy_limits.volatile_member) return std::nullopt;
         return positional_record(type, *definition);
       };

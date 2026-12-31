@@ -1087,23 +1087,35 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         }
         if (kind(++pos) != identifier) return failure(unsupported_local_initializer, pos);
         const auto field = lookup_member->find(record.type, name_at(pos), record.union_);
-        if (!field || field->enclosing) return failure(unsupported_local_initializer, pos);
-        if (record.union_) {
-          if (partial || record.members.size() != 1)
+        if (!field) return failure(unsupported_local_initializer, pos);
+        if (field->enclosing) {
+          // N3096 §§6.7.2.1, 6.7.10. Enter the physical anonymous
+          // member, then let its own cursor consume the written name.
+          // The child records the leaf declaration and resumes at its
+          // successor. A union instead exhausts its single slot.
+          if (is_static || record.union_ || field->enclosing->ordinal >= record.members.size())
             return failure(unsupported_local_initializer, pos);
-          i = 0;
-          union_member = field->ordinal;
-          variant = field->field;
+          i = field->enclosing->ordinal;
+          --pos;
+          chained = true;
         } else {
-          if (field->ordinal >= record.members.size()) return failure(unsupported_local_initializer, pos);
-          i = field->ordinal;
-        }
-        local_types->note_designator(begin + pos, field->declaration_token);
-        chained = kind(++pos) == period;
-        indexed = kind(pos) == l_square;
-        if (!chained && !indexed) {
-          if (kind(pos) != equal) return failure(unsupported_local_initializer, pos);
-          if (kind(++pos) == r_brace) return failure(unsupported_local_initializer, pos);
+          if (record.union_) {
+            if (record.members.size() != 1)
+              return failure(unsupported_local_initializer, pos);
+            i = 0;
+            union_member = field->ordinal;
+            variant = field->field;
+          } else {
+            if (field->ordinal >= record.members.size()) return failure(unsupported_local_initializer, pos);
+            i = field->ordinal;
+          }
+          local_types->note_designator(begin + pos, field->declaration_token);
+          chained = kind(++pos) == period;
+          indexed = kind(pos) == l_square;
+          if (!chained && !indexed) {
+            if (kind(pos) != equal) return failure(unsupported_local_initializer, pos);
+            if (kind(++pos) == r_brace) return failure(unsupported_local_initializer, pos);
+          }
         }
       }
       const sema::FieldRec& member = variant ? *variant : static_cast<const sema::FieldRec&>(record.members[i]);
