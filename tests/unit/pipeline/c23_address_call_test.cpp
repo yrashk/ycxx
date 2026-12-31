@@ -8266,7 +8266,7 @@ void discarded_void_callbacks() {
       "void release(struct Hooks *s) { s->cb(s->ctx, s->record); }\n"
       "int invoke(Proc cb, void *ctx, struct Hidden *record) { cb(ctx, record); return 1; }\n";
   field_edits(root, first, moved,
-      {{proc + "struct Hooks { Proc cb; void *ctx; const struct Hidden *record; };\n", "record"},
+      {{proc + "struct Hooks { Proc cb; void *ctx; const struct Hidden *record; };\n", "s->record"},
        {proc + "struct Hooks { Proc cb; void *ctx; struct Hidden *other; };\n", "record"}},
       [&](pl::Session& s, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);

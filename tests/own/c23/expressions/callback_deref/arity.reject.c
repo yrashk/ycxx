@@ -3,6 +3,6 @@
 int bad(Test cb) {
     return (*cb)();
 }
-//! error[ycxx]@4:13
+//! error[ycxx]@4:18
 //! error[gcc]@4:13
 //! error[clang]@4:18
