@@ -9151,6 +9151,125 @@ void automatic_record_literals(const ast::Target& target, ast::Compatibility mod
         "int and record literals share one sequence of distinct typed slots after parameters");
 }
 
+// #4798. N3096 §§6.2.4, 6.5.2.5, 6.7.10. Moving score changes
+// which clause supplies its value. The list remains in declaration order.
+void positional_record_literals(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/positional/use.c";
+  constexpr auto header = "/positional/row.h";
+  const std::string root =
+      "#include \"row.h\"\n"
+      "int consume(struct Row *);\n"
+      "int read(int n) { return (struct Row){n, {}, 17U,}.score; }\n"
+      "int pass(void) { int n = 6; return consume(&(struct Row){n,}); }\n";
+  const std::string initial = "struct Row { int head; int gap; int score; };\n";
+  const std::string moved = "struct Row { int score; int gap; int head; int spare; };\n";
+  const std::string shorter = "struct Row { int head; int score; };\n";
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& shapes = session.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 2 || shapes.size() != 1) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto type = in.intern_type(ast::TClass{shapes.front().entity});
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto word = ast::builtin(in, ast::Builtin::unsigned_int);
+    const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(root.find("score"))});
+    if (!site || site->path != header || site->offset != text.find("score")) return false;
+    for (unsigned i = 0; i != 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || slots[0].type != integer || slots[1].type != type ||
+          !tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+      auto id = tree.get<ast::Return>(body.back().id).value.id;
+      if (i == 0) {
+        if (!tree.is<ast::ImplicitConversion>(id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(read.operand.id))
+          return false;
+        const auto member = tree.get<ast::Member>(read.operand.id);
+        if (member.field != (text == moved ? 0u : 2u)) return false;
+        id = member.object.id;
+      } else {
+        if (!tree.is<ast::Call>(id)) return false;
+        const auto args = tree.children(tree.get<ast::Call>(id).args);
+        if (args.size() != 1 || !tree.is<ast::Unary>(args.front().id)) return false;
+        const auto address = tree.get<ast::Unary>(args.front().id);
+        if (address.op != ast::UnaryOp::address_of) return false;
+        id = address.operand.id;
+      }
+      if (!tree.is<ast::Assign>(id)) return false;
+      const auto init = tree.get<ast::Assign>(id);
+      if (init.op != ast::AssignOp::trivial_class_copy || !tree.is<ast::LocalRef>(init.lhs.id) ||
+          tree.get<ast::LocalRef>(init.lhs.id).local != 1 || !tree.is<ast::InitList>(init.rhs.id)) return false;
+      const auto list = tree.get<ast::InitList>(init.rhs.id);
+      const auto fields = tree.children(list.elems);
+      if (list.info.type != type || fields.size() != (text == moved ? 4u : 3u) || fields[0].at != 1 ||
+          !tree.is<ast::ImplicitConversion>(fields[0].id)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(fields[0].id);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+          !tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != 0) return false;
+      for (unsigned j = 1; j < fields.size(); ++j) {
+        const auto field = fields[j];
+        if (!i && j == 2) {
+          if (field.at != 6 || !tree.is<ast::ImplicitConversion>(field.id)) return false;
+          const auto cast = tree.get<ast::ImplicitConversion>(field.id);
+          if (cast.conversion != ast::ConversionKind::integral || cast.info.type != integer ||
+              !tree.is<ast::Literal>(cast.operand.id) ||
+              tree.get<ast::Literal>(cast.operand.id).value != ast::int_value(in, target, word, 17)) return false;
+        } else {
+          if (!tree.is<ast::ValueInit>(field.id) || tree.get<ast::ValueInit>(field.id).info.type != integer)
+            return false;
+          if (!i && j == 1 && (field.at != 3 || tree.width(field.id) != 2)) return false;
+        }
+      }
+      const auto& lower = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lower.body || !ir::verify(*lower.body)) return false;
+    }
+    return true;
+  };
+  pp::Config config;
+  config.target = &target;
+  config.compatibility = mode;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "use.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "use.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == shorter)
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find("17U") &&
+              !session->get<pl::Tu>({tu}).object, "the excess clause is diagnosed at its first token");
+      else
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "record literal clauses preserve reads, conversions and typed zeros in field order");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident positional record literals match cold output");
+    return object;
+  };
+  const auto before = edit(initial);
+  const auto after = edit(moved);
+  check(before && after && before != after, "moving score changes its value from a converted literal to a parameter");
+  edit(shorter);
+  check(edit(initial) == before, "repair restores the field selection and original initializer");
+  const auto effect = initial + "int bad(int n) { return (struct Row){n++}.head; }";
+  warm.set_source(tu, file, effect, "use.o", {}, config);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset >= effect.find("n++") &&
+        bad.messages.front().offset <= effect.find("++") && !warm.get<pl::Tu>({tu}).object,
+        "a side-effecting clause stays outside the current initializer subset");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "row.cpp", initial + "int read(int n) { return Row{n, {}, 17U}.score; }", "row.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ retains its aggregate temporary member read");
+}
+
 // #4796. N3096 §§6.5.2.1, 6.6 and 7.21. The stride includes
 // trailing padding between records, even when the leaf is a char.
 void indexed_record_offsets(const ast::Target& target, ast::Compatibility mode) {
@@ -10082,6 +10201,7 @@ int main() {
       nested_record_offsets(*target, mode);
       indexed_record_offsets(*target, mode);
       automatic_record_literals(*target, mode);
+      positional_record_literals(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);

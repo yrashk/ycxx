@@ -1455,9 +1455,14 @@ private:
       case Tk::kw_struct: {
         if (brace != type_at + 3 || region_.tokens[type_at + 1].kind != Tk::identifier)
           return failure_at(type_at, unsupported_compound_literal_type);
+        // Bound the declaration initializer to this operand. Commas
+        // and empty scalar braces belong to the literal, not the call.
         pos_ = brace + 1;
-        if (kind() != Tk::r_brace) return failure(unsupported_compound_literal_initializer);
-        ++pos_;
+        for (u32 open = 1; open; ++pos_) {
+          if (kind() == Tk::eof || kind() == Tk::semi) return failure(expected_compound_literal_close_brace);
+          if (kind() == Tk::l_brace) ++open;
+          if (kind() == Tk::r_brace) --open;
+        }
         // Only pass the address or continue with a member. Never feed
         // a bare aggregate lvalue to the scalar conversion path.
         const bool address = begin && record_operand_site_ == begin - 1 &&

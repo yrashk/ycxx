@@ -1813,7 +1813,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     auto pos = brace - begin;
     if (!charge_records(*record, 2)) return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     const auto init = record_initializer(in.names.intern(""), *record, pos);
-    if (!init) return std::unexpected(IntExpressionError{brace, unsupported_compound_literal_initializer});
+    if (!init) {
+      const auto& error = init.error();
+      if (const auto* problem = std::get_if<IntExpressionProblem>(&error.problem))
+        return std::unexpected(IntExpressionError{error.token, *problem, std::nullopt, std::nullopt,
+                                                  error.prior_token, error.callee_token});
+      return std::unexpected(IntExpressionError{error.token, unsupported_compound_literal_initializer});
+    }
     return IntExpression{init->node, record->type};
   };
   const auto publish_literals = [&](const LiteralStorage& pending, u32 at, ParsedNode result) -> ParsedNode {
