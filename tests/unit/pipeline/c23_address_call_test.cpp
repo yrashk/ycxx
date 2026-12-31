@@ -4585,8 +4585,8 @@ void short_member_additions() {
   };
   check(indexed() && s.get<pl::Tu>({tu}).object, "indexed int += increments once and stores the int sum once");
   source(s, file, row + "p[i].key -= 1; return i; }");
-  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
-        "indexed int -= remains outside the supported subset");
+  check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
+        "indexed int -= shares the compound field store");
 }
 
 // #4549. N3096 §§6.5.2.1, 6.5.2.3, 6.5.3.2 and 6.5.6.
