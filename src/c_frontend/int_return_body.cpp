@@ -282,14 +282,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto component = [&](ast::QualType type, u32 first, u32 last, bool adjusted) {
       if (first > last || last > region.tokens.size()) return false;
       std::optional<u32> written;
-      bool tag = false, qualified = false;
+      std::string_view tag;
+      bool qualified = false;
       unsigned stars = 0;
       for (auto i = first; i < last; ++i) {
         const auto token = region.tokens[i].kind;
         if (token == identifier) {
           if (written) return false;
           written = i;
-        } else if (token == kw_struct) tag = true;
+        } else if (token == kw_struct) tag = "struct ";
+        else if (token == kw_enum) tag = "enum ";
         else if (token == kw_const && !stars) qualified = true;
         else if (token == star) ++stars;
         else if (token == l_paren || token == kw_volatile || token == kw_restrict ||
@@ -298,7 +300,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (written) {
         if (adjusted) ++stars;
         if (qualified && !append("const ")) return false;
-        if (tag && !append("struct ")) return false;
+        if (!append(tag)) return false;
         if (!append(region.name(region.tokens[*written]))) return false;
         if (stars && !append(" ")) return false;
         while (stars) {

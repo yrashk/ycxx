@@ -11632,6 +11632,103 @@ void opaque_field_first_assignment() {
   }
 }
 
+// #4754. N3096 §§6.2.7, 6.7.2.2–3, 6.7.6.3, 6.8.6.4 and 6.9.1.
+void named_enum_results() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string tag = "enum Result { Failed = -1, Ready = 3 };\n";
+  const std::string box = "struct Box { enum Result status; };\n";
+  const std::string decl = "enum Result set(struct Box *);\n";
+  const auto first = tag + box + decl;
+  const auto moved = "\nenum Result { Failed = 0, Ready = 17 };\n" + box + decl;
+  const auto root = std::string(field_include) +
+      "enum Result set(struct Box *p) { return (p->status = Ready); }\n";
+  field_edits(root, first, moved,
+      {{tag + box + "enum Other { Bad = -1, Good = 3 }; enum Other set(struct Box *);\n", "set"},
+       {tag + box + "int set(struct Box *);\n", "set"},
+       {"enum Result { Failed = -1, Other = 3 };\n" + box + decl, "Ready"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& shapes = s.get<pl::TuFront>(tu).shapes.enums;
+    if (unit.front_failed || unit.functions.size() != 1 || shapes.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    const auto entity = std::ranges::find(unit.entities, fn.entity, &pl::Entity::id);
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    if (entity == unit.entities.end() || !in.types.is<ast::TFunction>(in.canonical(entity->type)) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto nominal = in.canonical(in.types.get<ast::TFunction>(in.canonical(entity->type)).ret);
+    const auto integer = ast::builtin(in, layout == first ? ast::Builtin::int_ : ast::Builtin::unsigned_int);
+    if (!in.types.is<ast::TEnum>(nominal) || in.types.get<ast::TEnum>(nominal).entity != shapes.front().entity ||
+        shapes.front().underlying != integer) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.size() != 1 || !tree.is<ast::Return>(body.front().id)) return false;
+    auto at = tree.get<ast::Return>(body.front().id).value;
+    for (auto type : {nominal, integer}) {
+      if (tree.is<ast::Paren>(at.id)) at = tree.get<ast::Paren>(at.id).operand;
+      if (!tree.is<ast::ImplicitConversion>(at.id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(at.id);
+      if (cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != type) return false;
+      at = cast.operand;
+    }
+    if (tree.is<ast::Paren>(at.id)) at = tree.get<ast::Paren>(at.id).operand;
+    if (!tree.is<ast::ScalarAssign>(at.id)) return false;
+    const auto store = tree.get<ast::ScalarAssign>(at.id);
+    if (in.canonical(store.info.type) != nominal || !tree.is<ast::Member>(store.lhs.id) ||
+        in.canonical(tree.get<ast::Member>(store.lhs.id).info.type) != nominal) return false;
+    for (auto name : {"Result", "status", "Ready"}) {
+      const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(root.find(name))});
+      if (!site || site->path != field_header || site->offset != layout.find(name)) return false;
+    }
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& g = *generated.body;
+    unsigned writes = 0;
+    for (auto node : g.nodes_of(ir::BlockId{0}))
+      if (g.node(node).op == ir::Op::store && g.value(g.operands_of(node).back()).type == ir::Ty::of(nominal))
+        ++writes;
+    const auto ret = g.terminator(ir::BlockId{0});
+    return writes == 1 && std::ranges::count(g.nodes, ir::Op::load, &ir::Node::op) == 1 &&
+           g.node(ret).op == ir::Op::ret && g.value(g.operands_of(ret).back()).type == ir::Ty::of(nominal);
+  });
+  const auto pretty = tag + "void report(const char *);\n"
+      "enum Result f(void) { report(__PRETTY_FUNCTION__); return Ready; }\n";
+  pl::Session resident;
+  for (auto mode : {ast::Compatibility::gcc, ast::Compatibility::clang, ast::Compatibility::gcc}) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &ast::x86_64_linux;
+    config.compatibility = mode;
+    resident.set_source(tu, field_file, pretty, "result.o", {}, config);
+    const std::string_view expected = mode == ast::Compatibility::clang ? "enum Result f(void)" : "f";
+    const auto& unit = resident.get<pl::TuUnit>(tu);
+    auto& in = resident.interners();
+    const auto matches = [&] {
+      if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 1) return false;
+      const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+      if (slots.size() != 1 || !in.ast.is<ast::StaticVar>(slots.front().decl)) return false;
+      const auto init = in.ast.get<ast::StaticVar>(slots.front().decl).value;
+      if (init == ast::ConstId::none || !in.values.is<ast::VAggregate>(init)) return false;
+      const auto bytes = in.seqs.elements(in.values.get<ast::VAggregate>(init).elems);
+      if (bytes.size() != expected.size() + 1) return false;
+      for (unsigned i = 0; i < bytes.size(); ++i)
+        if (bytes[i] != ast::int_value(in, *config.target, ast::Builtin::char_, i < expected.size() ? expected[i] : 0))
+          return false;
+      return true;
+    };
+    check(matches() && resident.get<pl::Tu>({tu}).object, expected);
+  }
+  pl::Session s;
+  const auto separate = tag + "int Result; enum Result choose(void) { return Ready; }\n";
+  source(s, field_file, separate);
+  check(s.get<pl::Tu>({tu}).object.has_value(), separate);
+  const std::string missing = "enum Missing choose(void) { return 0; }\n";
+  source(s, field_file, missing);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+        front.messages.front().offset == missing.find("Missing"), missing);
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -20020,6 +20117,7 @@ int main(int argc, char** argv) {
     enum_parameter_definitions();
     forward_enum_parameters();
     opaque_field_first_assignment();
+    named_enum_results();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();

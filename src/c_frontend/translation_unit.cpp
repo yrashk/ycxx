@@ -919,7 +919,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           const auto tag = file_tags.find(name_at(tag_token));
           if (tag == file_tags.end()) return failure(tag_token, incomplete_record_member);
           member_type = in.qualified(types.enum_type(tag->second.entity), specs.qualifiers());
-          result.member_enum_tags.emplace_back(tag_token, tag->second.first);
+          result.enum_tag_uses.emplace_back(tag_token, tag->second.first);
           type_site = keyword_at;
         } else if (kind(pos) == star) {
           // Implicit tag links currently support structure pointers only.
@@ -2328,7 +2328,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         continue;
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
-      } else if ((token == kw_struct || (is_typedef && token == kw_union)) && kind(pos + 1) == identifier) {
+      } else if ((token == kw_struct || (is_typedef && token == kw_union) ||
+                  (!is_typedef && token == kw_enum)) && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_constexpr ||
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
@@ -2357,7 +2358,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
              (single_tagged && storage == ast::Storage::extern_ && kind(token + 1) == semi));
     };
     std::optional<PrototypeStructTagUse> return_struct_tag;
-    if (tag_specifier) {
+    const bool enum_tag = kind(pos) == kw_enum;
+    if (enum_tag) {
+      // N3096 §§6.2.3, 6.7.2.3, 6.7.6.3. A result tag uses the
+      // tag namespace. As for a field, retain the reference separately
+      // from the ordinary typedef namespace and the canonical type.
+      if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
+      const auto token = pos + 1;
+      const auto tag = file_tags.find(name_at(token));
+      if (tag == file_tags.end() || tag->second.key != kw_enum)
+        return failure(token, unsupported_enum_declarator);
+      const auto result_type = types.enum_type(tag->second.entity);
+      if (!enum_integer(result_type)) return failure(token, unsupported_enum_declarator);
+      pos += 2;
+      if (specifiers.qualifiers() != ast::Cv::none || kind(pos) == kw_const || kind(pos) == kw_volatile)
+        return failure(token, unsupported_qualified_enum_result, ast::Loc{source_item, tag->second.first});
+      *type = result_type;
+      result.enum_tag_uses.emplace_back(token, tag->second.first);
+    } else if (tag_specifier) {
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto keyword = pos++;
       const auto token = pos++;
@@ -2411,7 +2429,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (function_alias && specifiers.qualifiers() != ast::Cv::none)
       return failure(begin, unsupported_typedef_declarator);
     std::optional<PrototypeTypedefUse> return_enum_typedef;
-    if (enum_alias && !is_typedef) {
+    if (enum_alias && !is_typedef && !enum_tag) {
       if (!alias_specifier || !enum_integer(**type)) return failure(pos, unsupported_enum_declarator);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
       return_enum_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
@@ -2573,6 +2591,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A direct pointer result can use the same complete tagless
       // referent as a parameter (N3096 §§6.7.6.1, 6.7.8/3).
       const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
+      if (enum_tag && (!direct || !in.same_type(object_type, **type)))
+        return failure(pos, unsupported_enum_declarator);
       if (return_enum_typedef) {
         if (!direct) return failure(pos, unsupported_enum_declarator);
         // N3096 §6.7.6.3/4. Check even inherited qualifiers before
