@@ -1529,6 +1529,37 @@ controls and 96 mixed ABI runs. Use `--peers-only` in place of the YCXX
 path to check just the 36 controls at `-O0` and `-O2`. A passing peer
 control provides no evidence of YCXX support.
 
+### Reciprocal C record ABI checks
+
+Run the additional #4857 matrix on Linux x86-64 or AArch64 with the
+configured GCC 16.2.0 and Clang 23.1.6 or 23.1.8 drivers.
+
+```sh
+python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py --record-abi build/bin/ycxx
+```
+
+On Darwin arm64 use the provisioned toolchain environment with GCC 16.2.0
+and Clang 23.1.5 or 23.1.8. Run directly on the native host.
+
+```sh
+python3 -B tests/daemon/c23_structures_peers.py --record-abi build/bin/ycxx
+```
+
+Each host has 12 peer controls and 144 mixed runs. Each of three C
+providers pairs with its C++ observer at two peer optimization levels on
+both peer compilers. The mixed runs reverse compiler roles and check
+three YCXX profiles cold and resident. The consumer's driver links.
+The cases exercise structure bit-fields by value, union fields through
+pointers and callbacks returning small and large structures. By-value
+union transport remains outside this matrix.
+
+CI retains the JSON lines as `c23-record-abi-<host>`. Each row records
+the peer version, stage commands, statuses and diagnostics. Compare
+cold and resident hashes only within the same toolchain and target.
+A missing host report leaves that host unmeasured.
+Require a successful job as well as all 156 passing rows. The final compiler
+identity and daemon checks can fail after the last row is written.
+
 ## Atomic, initialization and advanced integer cases
 
 On x86-64 Linux with glibc 2.41, the #3434 runner at `037e59ce8` replayed

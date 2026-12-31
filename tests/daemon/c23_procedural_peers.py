@@ -44,7 +44,7 @@ def gcc_version(exe):
     return result.stdout.decode(errors='replace').strip()
 
 
-def peer_driver(peer, cpp, row):
+def peer_driver(peer, cpp, row, *, clang_versions=('23.1.6',)):
     variable, default = PEERS[peer][cpp]
     name = os.environ.get(variable) or default
     exe = shutil.which(name)
@@ -52,7 +52,8 @@ def peer_driver(peer, cpp, row):
         raise ValueError(f'{variable}={name} is not executable')
     banner = version(exe)
     row['versions']['c++' if cpp else 'c'] = banner
-    pattern = r'clang version 23\.1\.6\b' if peer == 'clang' else r'(gcc|g\+\+).*\b16\.2\.0\b'
+    pinned = '|'.join(map(re.escape, clang_versions))
+    pattern = rf'clang version (?:{pinned})\b' if peer == 'clang' else r'(gcc|g\+\+).*\b16\.2\.0\b'
     if not re.search(pattern, banner, re.IGNORECASE):
         raise ValueError(f'expected {default}, got {banner}')
     if peer == 'gcc' and (full := gcc_version(exe)) != '16.2.0':
@@ -63,6 +64,12 @@ def peer_driver(peer, cpp, row):
 def command(world, work, row, stage, args, *, ycxx=False):
     row['stage'] = stage
     row['command'] = args
+    if 'commands' in row:
+        if ycxx:
+            driver = world.ycxx if row['mode'] == 'cold' else world.driver
+            row['commands'][stage] = [driver, 'cxx', *args]
+        else:
+            row['commands'][stage] = args
     if ycxx:
         env = world.cold if row['mode'] == 'cold' else world.daemon
         rc, out, err = world.cxx(args, work, env, timeout=60)
@@ -124,10 +131,10 @@ def cases(peer):
                 yield 'abi', 'mixed', provider, consumer, profile, mode
 
 
-def warmup(world):
+def warmup(world, target=TARGET):
     source = world.scope / 'warmup.c'
     source.write_text('int main(void) { return 0; }\n')
-    args = [f'--target={TARGET}', '-nostdinc', '-fsyntax-only', source.name]
+    args = [f'--target={target}', '-nostdinc', '-fsyntax-only', source.name]
     rc, out, err = world.cxx(args, world.scope, world.daemon, timeout=60)
     if rc:
         raise ValueError(f'daemon warmup failed ({rc}): {out!r} {err!r}')
