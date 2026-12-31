@@ -15539,7 +15539,7 @@ void callback_member_calls() {
       install(warm, guarded_local("int saved;"));
       check(object(warm).has_value(), "a declaration without initialization does not block an unevaluated call");
       rejects(guarded_local("int saved[2];"), "saved,", unsupported);
-      rejects(guarded_local("volatile int saved = 1;"), "saved,", unsupported);
+      rejects(guarded_local("volatile int saved = 1;"), "volatile", "unsupported C statement");
       rejects(guarded_local("static int saved = 1;"), "saved,", unsupported);
       install(warm, guarded_local("int saved = 1;"));
       check(object(warm).has_value(), "the same guarded call accepts an initialized automatic slot");
