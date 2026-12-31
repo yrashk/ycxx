@@ -9929,6 +9929,110 @@ void nested_auto_fields(const ast::Target& target, ast::Compatibility mode) {
   check(before && edit(partial, first) == before, "repair restores the original nested initializer and bindings");
 }
 
+// #4812. N3096 §§6.2.4, 6.5.2.5, 6.7.10. The same flat clauses
+// cross both child boundaries in a named object, array and literal.
+void nested_elision(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/nested-flat/use.c";
+  constexpr auto header = "/nested-flat/types.h";
+  const std::string outer = "struct Outer { int head; struct Inner child; int tail; };\n";
+  const auto first = "struct Inner { int left; int right; };\n" + outer;
+  const auto moved = "\nstruct Inner { int right; int left; };\n" + outer;
+  const auto invalid = "struct Inner { int left; volatile int right; };\n" + outer;
+  const std::string prefix = "#include \"types.h\"\nint read(void) {\n";
+  const std::string named = "  struct Outer row = {1, 2, 3, 4, .child.left = 9};\n";
+  const std::string array = "  struct Outer rows[] = {1, 2, 3, 4, 5, 6, [0].child.left = 9};\n";
+  const std::string literal = "  return (struct Outer){1, 2, 3, 4, .child.left = 9}.tail;\n}\n";
+  const auto root = prefix + named + array + literal;
+  const auto inspect = [&](pl::Session& session, const std::string& text) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& shapes = session.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 1 || shapes.size() != 2) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto& fn = unit.functions.front();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto inner = in.intern_type(ast::TClass{shapes[0].entity});
+    const auto record = in.intern_type(ast::TClass{shapes[1].entity});
+    if (slots.size() != 3 || slots[0].type != record || slots[2].type != record ||
+        !in.types.is<ast::TArray>(slots[1].type) || !in.names.spelling(slots[2].name).empty()) return false;
+    for (unsigned i = 0; i < 3; ++i)
+      if (!tree.is<ast::LocalVar>(slots[i].decl) || tree.get<ast::LocalVar>(slots[i].decl).local != i) return false;
+    const auto type = in.types.get<ast::TArray>(slots[1].type);
+    if (type.elem != record || type.bound == ast::ConstId::none || ast::int_bits(in, type.bound) != ast::Bits128{2, 0})
+      return false;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto scalar = [&](ast::NodeId id, unsigned value) {
+      if (!value) return tree.is<ast::ValueInit>(id) && tree.get<ast::ValueInit>(id).info.type == integer;
+      return tree.is<ast::Literal>(id) && tree.get<ast::Literal>(id).value == ast::int_value(in, target, integer, value);
+    };
+    const auto row = [&](ast::NodeId id, bool partial) {
+      if (!tree.is<ast::InitList>(id)) return false;
+      const auto list = tree.get<ast::InitList>(id);
+      const auto fields = tree.children(list.elems);
+      if (list.info.type != record || fields.size() != 3 || !tree.is<ast::InitList>(fields[1].id)) return false;
+      const auto child = tree.get<ast::InitList>(fields[1].id);
+      const auto values = tree.children(child.elems);
+      return child.info.type == inner && values.size() == 2 && scalar(fields[0].id, partial ? 5 : 1) &&
+             scalar(values[0].id, partial ? 6 : text == moved ? 2 : 9) &&
+             scalar(values[1].id, partial ? 0 : text == moved ? 9 : 3) && scalar(fields[2].id, partial ? 0 : 4);
+    };
+    const auto rows = tree.get<ast::LocalVar>(slots[1].decl).init.id;
+    if (!row(tree.get<ast::LocalVar>(slots[0].decl).init.id, false) || !tree.is<ast::InitList>(rows)) return false;
+    const auto elements = tree.children(tree.get<ast::InitList>(rows).elems);
+    if (elements.size() != 2 || !row(elements[0].id, false) || !row(elements[1].id, true) ||
+        !tree.is<ast::Compound>(fn.body.tree)) return false;
+    const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+    if (body.empty() || !tree.is<ast::Return>(body.back().id)) return false;
+    const auto value = tree.get<ast::Return>(body.back().id).value.id;
+    if (!tree.is<ast::ImplicitConversion>(value)) return false;
+    const auto field = tree.get<ast::ImplicitConversion>(value).operand.id;
+    if (!tree.is<ast::Member>(field) || !tree.is<ast::Assign>(tree.get<ast::Member>(field).object.id)) return false;
+    const auto assignment = tree.get<ast::Assign>(tree.get<ast::Member>(field).object.id);
+    if (assignment.op != ast::AssignOp::trivial_class_copy || !tree.is<ast::LocalRef>(assignment.lhs.id) ||
+        tree.get<ast::LocalRef>(assignment.lhs.id).local != 2 || !row(assignment.rhs.id, false)) return false;
+    for (auto at = root.find("left"); at != std::string::npos; at = root.find("left", at + 1)) {
+      const auto site = session.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(at)});
+      if (!site || site->path != header || site->offset != text.find("left")) return false;
+    }
+    const auto& ir = session.get<pl::FunctionIr>({tu, fn.entity});
+    return ir.body && ycxx::ir::verify(*ir.body);
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  const auto edit = [&](const std::string& text, const std::string& source) {
+    pl::Session cold;
+    for (auto* session : {&warm, &cold}) {
+      session->set_source(tu, file, source, "use.o", {}, config);
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == invalid)
+        check(front.has_errors() && !session->get<pl::Tu>({tu}).object, "reject a nested volatile field");
+      else
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text),
+              "flat clauses preserve partial children, independent storage and the inferred second row");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "nested brace elision matches a cold translation");
+    return object;
+  };
+  const auto before = edit(first, root);
+  edit(moved, root);
+  edit(invalid, prefix + array + "return 0; }\n");
+  edit(invalid, prefix + literal);
+  for (const auto& input : {prefix + "struct Outer rows[] = {1, , 2}; return 0; }",
+                            prefix + "return (struct Outer){1, , 2}.tail; }"}) {
+    warm.set_source(tu, file, input, "use.o", {}, config);
+    warm.db().set<pp::FileContent>(pp::path_id(header), first);
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == input.find(", 2") &&
+          !warm.get<pl::Tu>({tu}).object, "a missing child initializer is diagnosed at the extra comma");
+  }
+  check(before && edit(first, root) == before, "restoration recovers all three nested initializers");
+}
+
 // #4800. N3096 §§6.2.1, 6.2.3, 6.5.2.5, 6.7.8 and 6.7.10.
 // The spelled typedef owns the source reference. The object and
 // pointer argument share the canonical type of the underlying record.
@@ -11609,6 +11713,7 @@ int main() {
       indexed_record_initializers(*target, mode);
       elided_record_initializers(*target, mode);
       nested_auto_fields(*target, mode);
+      nested_elision(*target, mode);
       record_literal_typedefs(*target, mode);
       mixed_integer_record_literals(*target, mode);
       record_literal_copies(*target, mode);

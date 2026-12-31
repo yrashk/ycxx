@@ -1197,9 +1197,14 @@ void nested_record_initializers() {
            tree.get<ast::LocalRef>(read.operand.id).local == 0;
   };
   check(s.get<pl::Tu>({tu}).object && reads_parameter(), "convert the hiding int parameter to the enum field type");
-  // Valid C forms beyond the explicit, effect-free subset.
-  for (auto body : {"int f(void) { struct Expr x = {literal, 5}; return 0; }",
-                    "int f(void) { struct Expr x = {literal, {.other = 5}}; return 0; }",
+  // #4812. N3096 §6.7.10. The next scalar initializes the first
+  // union arm, exactly as with an explicit nested pair of braces.
+  source(s, file, first + "int f(void) { struct Expr x = {literal, {5}}; return x.value.number; }");
+  const auto braced = s.get<pl::Tu>({tu}).object;
+  source(s, file, first + "int f(void) { struct Expr x = {literal, 5}; return x.value.number; }");
+  check(braced && s.get<pl::Tu>({tu}).object == braced, "elision preserves the active union member and object");
+  // Valid C forms beyond the current effect-free subset.
+  for (auto body : {"int f(void) { struct Expr x = {literal, {.other = 5}}; return 0; }",
                     "int get(void); int f(void) { struct Expr x = {literal, {get()}}; return 0; }"}) {
     source(s, file, first + body);
     check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object, body);

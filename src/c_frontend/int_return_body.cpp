@@ -1070,10 +1070,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // any earlier slot. Validate every written clause and fill
       // omissions only after visiting the entire list.
       if (kind(pos) == r_brace) continue;
-      if (chained) {
-        // N3096 §6.7.10. A path continues in the existing child.
+      if (chained || (child && kind(pos) != l_brace)) {
+        // N3096 §6.7.10. Elision and a path both continue in the child.
         // A new brace pair below instead replaces the entire child.
         if (!child || is_static) return failure(unsupported_local_initializer, pos + 1);
+        if (!chained && (kind(pos) == period || child->members.empty() || !simple_integer_record(*child)))
+          return failure(unsupported_local_initializer, pos);
         const Initializer prior{type, elements[i].id, init + elements[i].at};
         const auto field = parse(name, *child, pos, false, &prior);
         if (!field) return std::unexpected(field.error());
@@ -1235,7 +1237,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     while (kind(pos) != r_brace) {
       bool chained = false;
       if (kind(pos) == l_square) {
-        if (!designated && !simple_integer_record(record)) return failure(unsupported_local_initializer, pos);
+        if (!designated && !simple_integer_record(record, !is_static)) return failure(unsupported_local_initializer, pos);
         designated = true;
         auto absolute = begin + pos;
         const auto item = statics ? statics->source_item : ast::ItemId{};
@@ -1260,7 +1262,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       Initializer prior{element};
       const bool elided = kind(pos) != l_brace;
       if (elided) {
-        if ((!designated && !simple_integer_record(record)) || record.members.empty() ||
+        if ((!designated && !simple_integer_record(record, !is_static)) || record.members.empty() ||
             kind(pos) == r_brace || (kind(pos) == period && !chained))
           return failure(unsupported_local_initializer, pos);
         designated = true;
@@ -1331,7 +1333,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // Reuse the by-value layout check for fixed int arrays too. The
     // declaration initializer already emits their typed ValueInit.
     const auto* layout = lookup_member ? lookup_member->complete(record->type) : nullptr;
-    if (!(layout && layout->integer_parameter_shape) && !simple_integer_record(*record))
+    if (!(layout && layout->integer_parameter_shape) && !simple_integer_record(*record, true))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     // Charge both the automatic slot and aggregate copy scratch. Reuse
     // the local declaration initializer's expansion and storage checks.
