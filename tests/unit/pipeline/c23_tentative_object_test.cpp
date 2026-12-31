@@ -9102,7 +9102,9 @@ void automatic_record_literals(const ast::Target& target, ast::Compatibility mod
   };
   unsupported("struct Pair { int first; volatile int second; };", "(struct Pair){}.first");
   unsupported("struct Pair { int first; char data[]; };", "(struct Pair){}.first");
-  unsupported(first + "int take(struct Pair p);", "take((struct Pair){})");
+  warm.set_source(tu, file, first + "int take(struct Pair p); int f(void) { return take((struct Pair){}); }",
+                  "read.o", {}, config);
+  check(warm.get<pl::Tu>({tu}).object.has_value(), "a complete empty-initialized literal can be passed by value");
 
   // The named parameter precedes all four expanded occurrences. Neither
   // kind of literal can allocate slots in a separate numbering scheme.
@@ -9622,6 +9624,141 @@ void mixed_integer_record_literals(const ast::Target& target, ast::Compatibility
   cpp.set_source(tu, "data.cpp", narrow + "int read() { return Data{true, 7, {}, 5, {}}.code + 1; }",
                  "data.o", {}, config);
   check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts representable aggregate clauses and promotes the byte");
+}
+
+// #4802. N3096 §§6.3.2.1, 6.5.2.2, 6.5.2.5, 6.5.16.1.
+// The literal designates a block object. Its value initializes a
+// separate argument object or replaces the named destination.
+void record_literal_copies(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/literal-copy/use.c";
+  constexpr auto header = "/literal-copy/types.h";
+  const std::string call =
+      "int take(int, struct Pair);\n"
+      "int send(int n) { return take(n++, (Payload){.x = 11, .y = 7}); }\n";
+  const std::string store =
+      "int store(void) { struct Pair p = {}; p = (Payload){.x = 11, .y = 7}; return p.y; }\n";
+  const auto root = "#include \"types.h\"\n" + call + store;
+  const std::string pair = "struct Pair { int x; int y; };\n";
+  const std::string alias = "typedef struct Pair Payload;\n";
+  const auto first = pair + alias;
+  const auto moved = "struct Pair { int pad; int x; int y; };\n" + alias;
+  const auto wrong = pair + "typedef struct Other { int x; int y; } Payload;\n";
+  const auto inspect = [&](pl::Session& session, unsigned count) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& shapes = session.get<pl::UnitShapes>(tu).classes;
+    if (unit.front_failed || unit.functions.size() != 2 || shapes.size() != 1) return false;
+    auto& in = session.interners();
+    const auto& tree = in.ast;
+    const auto type = in.intern_type(ast::TClass{shapes.front().entity});
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      const auto slots = in.seqs.elements(fn.body.locals);
+      if (slots.size() != 2 || in.canonical(slots[1].type) != type || !tree.is<ast::Compound>(fn.body.tree))
+        return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.size() < 2 || !tree.is<ast::Return>(body.back().id)) return false;
+      auto value = tree.get<ast::Return>(body.back().id).value.id;
+      if (!i) {
+        if (!tree.is<ast::UnsequencedCall>(value)) return false;
+        const auto args = tree.children(tree.get<ast::UnsequencedCall>(value).args);
+        if (args.size() != 2 || !tree.is<ast::Materialize>(args[1].id)) return false;
+        const auto object = tree.get<ast::Materialize>(args[1].id);
+        if (object.extended != 2 || object.info.category != ast::ValueCategory::xvalue ||
+            in.canonical(object.info.type) != type) return false;
+        value = object.operand.id;
+      } else {
+        const auto stmt = body[body.size() - 2].id;
+        if (!tree.is<ast::ExprStmt>(stmt)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmt).expr;
+        if (!tree.is<ast::ImplicitConversion>(expr.id)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
+        if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id))
+          return false;
+        const auto assign = tree.get<ast::ScalarAssign>(discard.operand.id);
+        if (assign.op != ast::AssignOp::trivial_class_copy || assign.info.category != ast::ValueCategory::prvalue ||
+            in.canonical(assign.info.type) != type || !tree.is<ast::LocalRef>(assign.lhs.id) ||
+            tree.get<ast::LocalRef>(assign.lhs.id).local != 0) return false;
+        value = assign.rhs.id;
+      }
+      if (!tree.is<ast::ImplicitConversion>(value)) return false;
+      const auto read = tree.get<ast::ImplicitConversion>(value);
+      if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || in.canonical(read.info.type) != type ||
+          !tree.is<ast::Assign>(read.operand.id)) return false;
+      const auto init = tree.get<ast::Assign>(read.operand.id);
+      if (init.op != ast::AssignOp::trivial_class_copy || init.info.category != ast::ValueCategory::lvalue ||
+          !tree.is<ast::LocalRef>(init.lhs.id) || tree.get<ast::LocalRef>(init.lhs.id).local != 1 ||
+          !tree.is<ast::InitList>(init.rhs.id)) return false;
+      const auto fields = tree.children(tree.get<ast::InitList>(init.rhs.id).elems);
+      if (fields.size() != count || (count == 3 && !tree.is<ast::ValueInit>(fields.front().id))) return false;
+      for (unsigned j = 0; j < 2; ++j) {
+        const auto field = fields[count - 2 + j].id;
+        if (!tree.is<ast::Literal>(field) ||
+            tree.get<ast::Literal>(field).value != ast::int_value(in, target, integer, j ? 7 : 11)) return false;
+      }
+      const auto& lowered = session.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lowered.body || !ir::verify(*lowered.body)) return false;
+      const auto& graph = *lowered.body;
+      const auto& nodes = graph.nodes;
+      const auto find = [&](ir::Op op) { return std::ranges::find(nodes, op, &ir::Node::op); };
+      const auto invoked = find(ir::Op::call);
+      const auto copied = std::ranges::find_last(nodes, ir::Op::copy, &ir::Node::op).begin();
+      if (copied == nodes.end()) return false;
+      const auto operands = graph.operands_of(ir::NodeId(copied - nodes.begin()));
+      if (operands.size() < 3 || operands[1] == operands[2]) return false;
+      if (i) {
+        if (invoked != nodes.end() ||
+            std::ranges::find(copied, nodes.end(), ir::Op::load, &ir::Node::op) == nodes.end()) return false;
+      } else {
+        if (invoked == nodes.end() || copied >= invoked || std::ranges::count(nodes, ir::Op::add, &ir::Node::op) != 1)
+          return false;
+        const auto id = ir::NodeId(invoked - nodes.begin());
+        const auto imms = graph.imms_of(id);
+        const auto args = graph.operands_of(id);
+        if (imms.size() < 3 || imms[2] != 2 || args.size() != 3 || args[2] != operands[1]) return false;
+      }
+    }
+    return true;
+  };
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  warm.set_source(tu, file, root, "use.o", {}, config);
+  const auto edit = [&](const std::string& text) {
+    pl::Session cold;
+    cold.set_source(tu, file, root, "use.o", {}, config);
+    for (auto* session : {&warm, &cold}) {
+      session->db().set<pp::FileContent>(pp::path_id(header), text);
+      const auto& front = session->get<pl::TuFront>(tu);
+      if (text == wrong)
+        check(front.has_errors() && !front.messages.empty() && front.messages.front().offset == root.find("(Payload)") &&
+              !session->get<pl::Tu>({tu}).object, "a different record cannot initialize the by-value argument");
+      else
+        check(!front.has_errors() && session->get<pl::Tu>({tu}).object && inspect(*session, text == moved ? 3 : 2),
+              "the literal is read before assignment or argument materialization");
+    }
+    const auto object = warm.get<pl::Tu>({tu}).object;
+    check(object == cold.get<pl::Tu>({tu}).object, "resident literal copies match cold output");
+    return object;
+  };
+  const auto before = edit(first);
+  const auto after = edit(moved);
+  check(before && after && before != after, "a wider record changes both aggregate copies");
+  edit(wrong);
+  check(edit(first) == before, "restoring the alias restores the original by-value call and assignment");
+  const auto mismatch = wrong + store;
+  warm.set_source(tu, file, mismatch, "use.o", {}, config);
+  const auto& bad = warm.get<pl::TuFront>(tu);
+  check(bad.has_errors() && !bad.messages.empty() && bad.messages.front().offset == mismatch.find("(Payload)") &&
+        !warm.get<pl::Tu>({tu}).object, "assignment rejects a distinct source tag even with identical layout");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "copy.cpp", first + "int take(int, Pair); int send(int n) { return take(n++, Payload{11, 7}); }"
+                 "int store() { Pair p{}; p = Payload{11, 7}; return p.y; }", "copy.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ retains its own aggregate argument and assignment conversions");
 }
 
 // #4796. N3096 §§6.5.2.1, 6.6 and 7.21. The stride includes
@@ -10559,6 +10696,7 @@ int main() {
       automatic_record_designators(*target, mode);
       record_literal_typedefs(*target, mode);
       mixed_integer_record_literals(*target, mode);
+      record_literal_copies(*target, mode);
       record_array_extents(*target, mode);
       by_value_record_typedef_members(*target, mode);
       record_pointer_forwarding(*target, mode);

@@ -1440,7 +1440,7 @@ private:
   // N3096 §§6.2.4, 6.5.2.5, 6.7.10. A compound literal is a
   // postfix expression, not a cast. Keep the initialization on this
   // evaluation path even when the object lives in the outer block.
-  Expression compound_literal(u32& depth, u32 brace) {
+  Expression compound_literal(u32& depth, u32 brace, bool copy_source = false) {
     using enum IntExpressionProblem;
     const auto begin = pos_;
     if (!pending_literals_ || constant_ || unevaluated_) return failure(unsupported_compound_literal_context);
@@ -1465,11 +1465,11 @@ private:
           if (kind() == Tk::l_brace) ++open;
           if (kind() == Tk::r_brace) --open;
         }
-        // Only pass the address or continue with a member. Never feed
-        // a bare aggregate lvalue to the scalar conversion path.
+        // A whole-object read must go through structure_value. Never
+        // feed a bare aggregate lvalue to the scalar conversion path.
         const bool address = begin && record_operand_site_ == begin - 1 &&
                              region_.tokens[begin - 1].kind == Tk::amp;
-        if (!address && kind() != Tk::period) return failure_at(begin, unsupported_compound_literal_context);
+        if (!copy_source && !address && kind() != Tk::period) return failure_at(begin, unsupported_compound_literal_context);
         const auto value = pending_literals_->record(name, brace);
         if (!value) return value;
         depth += 2;
@@ -2918,6 +2918,11 @@ private:
     const auto mismatch = result ? unsupported_structure_return_operand
                          : assignment ? incompatible_structure_source : incompatible_structure_initializer;
     const auto designator = [&]() -> Expression {
+      // N3096 §§6.3.2.1, 6.5.2.2, 6.5.16.1. Check literal
+      // identity and load the lvalue just like a named source.
+      if ((argument || assignment) && kind() == Tk::l_paren)
+        if (const auto brace = compound_literal_brace(region_, pos_, end_))
+          return compound_literal(depth, *brace, true);
       if (kind() == Tk::identifier && calls_->find_slot &&
           (pos_ + 1 == end_ || region_.tokens[pos_ + 1].kind == Tk::comma ||
            (argument && region_.tokens[pos_ + 1].kind == Tk::r_paren))) {
