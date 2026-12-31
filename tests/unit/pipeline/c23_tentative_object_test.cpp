@@ -6397,17 +6397,20 @@ void static_array_field_edits(const ast::Target& target, ast::Compatibility mode
     if (count != 3) continue;
     // At 2^23 cells the image and one slot per element fit within
     // 256 MiB. Counting the two fields per element exceeds the budget.
-    for (const unsigned extent : {count, 1u << 23, (1u << 24) + 1}) {
-      const bool oversized = extent != count;
-      const auto text = oversized ? root : prefix + ".slots = { 1 }, .marker = 23 };\n";
-      install(warm, extent, text);
+    const auto filled = prefix + ".slots = { 1 }, .marker = 23 };\n";
+    install(warm, count, filled);
+    pl::Session fresh;
+    install(fresh, count, filled);
+    const auto& result = warm.get<pl::Tu>({tu}).object;
+    check(result && result == fresh.get<pl::Tu>({tu}).object && result != cold.get<pl::Tu>({tu}).object,
+          "a nonempty scalar array member changes the image and matches a fresh build");
+    for (const unsigned extent : {1u << 23, (1u << 24) + 1}) {
+      install(warm, extent, root);
       const auto& front = warm.get<pl::TuFront>(tu);
       check(front.has_errors() && !front.messages.empty() &&
-            front.messages.front().offset == (oversized ? text.find('{') : text.rfind('{')) &&
-            front.messages.front().text == (oversized
-                ? "C struct initializer exceeds the remaining translation-unit storage budget"
-                : "unsupported C file-scope initializer") &&
-            !warm.get<pl::Tu>({tu}).object, "refuse an excessive image or deferred nonempty field at its brace");
+            front.messages.front().offset == root.find('{') &&
+            front.messages.front().text == "C struct initializer exceeds the remaining translation-unit storage budget" &&
+            !warm.get<pl::Tu>({tu}).object, "refuse an excessive image at its brace");
     }
   }
 }

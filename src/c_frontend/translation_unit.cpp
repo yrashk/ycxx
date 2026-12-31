@@ -2358,6 +2358,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // complete target image. Bound the dense slots before allocating
   // them, including the fields visited for every record element.
   struct RecordRows {
+    // A scalar element has no record fields. Each write then names a
+    // single array index rather than a flattened row and field.
     const CompleteRecord* record;
     ast::u64 count;
     std::vector<ast::ConstId> zero;
@@ -2370,9 +2372,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto element = in.canonical(array.inner);
     if (!charge_static_array(in, target, remaining_table_bytes, type, 0))
       return failure(at, static_record_budget_exceeded);
-    std::vector<ast::ConstId> elements;
-    if (admitted_scalar_object(in, element))
-      return complete_static_array(in, target, type, elements);
+    if (admitted_scalar_object(in, element)) {
+      arrays.emplace(index, RecordRows{nullptr, array.bound, {}, {}});
+      return ast::ConstId::none;
+    }
     if (named_record_kind(element) != kw_struct)
       return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
     const auto found = completed.find(types.class_of(element));
@@ -2439,7 +2442,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto range = scalar_initializer_range(tokens, next);
       if (!range) return failure(range.error(), unsupported_object_initializer);
       if (range->next == next) return failure(next, unsupported_object_initializer);
-      // The existing scalar array member subset accepts only {}.
+      // Scalar arrays nested inside record rows still accept only {}.
       if (types.is_array(field) && !range->empty_braces()) return failure(next, unsupported_object_initializer);
       next = range->next;
       if (types.is_array(field)) return array_zero;
@@ -2496,6 +2499,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             needs_equal = selected->chained;
           }
           if (cursor.level == Level::field) {
+            if (!rows->record) return failure(next, unsupported_object_initializer);
             if (kind(next) != period) return failure(next, expected_initializer_member);
             const auto named = select_member(*rows->record, cursor.field);
             if (!named) return named;
@@ -2515,7 +2519,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (cursor.element >= rows->count) return failure(next, excess_array_initializer_elements);
           const auto width = rows->zero.size();
           const auto first = cursor.element * width;
-          if (cursor.level == Level::element && kind(next) == l_brace) {
+          if (!rows->record) {
+            const auto element = in.canonical(types.rec(field).inner);
+            const auto value = leaf_value(element, ast::ConstId::none);
+            if (!value) return std::unexpected(value.error());
+            rows->writes[cursor.element++] = *value;
+          } else if (cursor.level == Level::element && kind(next) == l_brace) {
             // Whole-row replacement drops omitted values and their
             // relocations. A single-field override keeps its siblings.
             rows->writes.erase(rows->writes.lower_bound(first), rows->writes.lower_bound(first + width));
@@ -2558,6 +2567,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     for (const auto& [index, rows] : arrays) {
       const auto field = in.canonical(members[index].type);
       const auto element = ast::without_cv(in.canonical(types.rec(field).inner));
+      if (!rows.record) {
+        std::vector<ast::ConstId> elements(rows.count, static_scalar_zero(in, target, element));
+        for (const auto& [at, value] : rows.writes) elements[at] = value;
+        values[index] = complete_static_array(in, target, field, elements);
+        continue;
+      }
       const auto zero = sema::Values(in, types).aggregate(element, rows.zero);
       std::vector<ast::ConstId> elements(rows.count, zero);
       const auto width = rows.zero.size();
