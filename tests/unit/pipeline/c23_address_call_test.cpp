@@ -12649,6 +12649,123 @@ void long_member_chains() {
         front.messages.front().offset == text.find("p->m128"), "the 129th receiver exceeds the chain limit");
 }
 
+// #4774. N3096 §§6.2.4, 6.4.5, 6.6 and 6.7.10. The second row
+// omits the integer, and the last row omits both the string and integer.
+void block_static_record_tables() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string first = "struct Row { const char *name; int code; };\n";
+  const std::string moved = "struct Row { const char *name; int code; unsigned long flags; };\n";
+  const std::string bad = "struct Row { int name; int code; };\n";
+  const auto root = std::string(field_include) +
+      "int size_rows(void) { static struct Row rows[3] = {{\"one\", 7}, {\"two\"}}; return sizeof rows; }\n";
+  const auto inspect = [&](pl::Session& s, const ast::Target& target, bool expanded) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& object = s.get<pl::Tu>({tu}).object;
+    if (unit.front_failed || unit.functions.size() != 1 || unit.variables.size() != 1 || !object) return false;
+    const auto& fn = unit.functions.front();
+    const auto& var = unit.variables.front();
+    auto& in = s.interners();
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto entity = std::ranges::find(unit.entities, var.entity, &pl::Entity::id);
+    if (slots.size() != 1 || slots.front().entity != var.entity || slots.front().type != var.type ||
+        !in.ast.is<ast::StaticVar>(slots.front().decl) || in.ast.get<ast::StaticVar>(slots.front().decl).value != var.init ||
+        entity == unit.entities.end() || entity->local_function != fn.entity || entity->guard ||
+        var.dynamic || var.guarded || !in.types.is<ast::TArray>(var.type)) return false;
+    const auto array = in.types.get<ast::TArray>(var.type);
+    if (!in.types.is<ast::TClass>(array.elem) || array.bound == ast::ConstId::none ||
+        ast::int_bits(in, array.bound) != ast::Bits128{3, 0}) return false;
+    const auto aggregate = [&](ast::QualType type, const std::vector<ast::ConstId>& elements) {
+      return in.intern_value(ast::VAggregate{type, in.intern_seq(std::span<const ast::ConstId>(elements))});
+    };
+    const auto chars = ast::array_of(in, target, ast::builtin(in, ast::Builtin::char_),
+                                     ast::int_value(in, target, target.size_type, 4));
+    const std::array<std::array<ast::u32, 4>, 2> names{{{'o', 'n', 'e', 0}, {'t', 'w', 'o', 0}}};
+    std::vector<ast::ConstId> rows;
+    for (unsigned i = 0; i < 3; ++i) {
+      auto pointer = in.intern_value(ast::VNullptr{});
+      if (i < 2) {
+        const auto text = in.intern_value(ast::VString{chars, in.intern_seq(std::span<const ast::u32>(names[i]))});
+        pointer = in.intern_value(ast::VLvalue{text, in.intern_seq(std::span<const ast::u32>{}), 0});
+      }
+      std::vector<ast::ConstId> fields{pointer, ast::int_value(in, target, ast::Builtin::int_, i ? 0 : 7)};
+      if (expanded) fields.push_back(ast::int_value(in, target, ast::Builtin::unsigned_long, 0));
+      rows.push_back(aggregate(array.elem, fields));
+    }
+    if (var.init != aggregate(var.type, rows)) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    for (const auto& node : generated.body->nodes)
+      if (node.op == ir::Op::call || node.op == ir::Op::store || node.op == ir::Op::copy || node.op == ir::Op::alloc)
+        return false;
+    const auto stride = expanded ? 24u : 16u;
+    const auto& g = *generated.body;
+    const auto found = std::ranges::find(g.nodes, ir::Op::ret, &ir::Node::op);
+    if (found == g.nodes.end()) return false;
+    const auto ret = ir::NodeId(found - g.nodes.begin());
+    auto size = ir::NodeId(g.value(g.operands_of(ret).back()).def);
+    if (g.node(size).op == ir::Op::iconv) size = ir::NodeId(g.value(g.operands_of(size).front()).def);
+    const auto extent = ast::int_value(in, target, target.size_type, 3 * stride);
+    if (g.node(size).op != ir::Op::const_ || g.imms_of(size).size() != 1 ||
+        g.imms_of(size).front() != std::to_underlying(extent)) return false;
+    const bool elf = target.object_format == ast::ObjectFormat::elf;
+    const auto table = std::ranges::find_if(object->symbols, [&](const auto& sym) {
+      return sym.name_view() == (elf ? "size_rows.rows" : "_size_rows.rows");
+    });
+    if (table == object->symbols.end() || table->bind != obj::binding::local || !table->section ||
+        *table->section >= object->sections.size() || (elf && table->object_size != 3 * stride)) return false;
+    const auto& data = object->sections[*table->section];
+    std::vector<std::uint8_t> expected(3 * stride);
+    expected[8] = 7;
+    if (table->offset != 0 || data.bytes != expected || data.relocs.size() != 2) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto reloc = std::ranges::find_if(data.relocs, [&](const auto& r) { return r.offset == i * stride; });
+      if (reloc == data.relocs.end() || reloc->kind != obj::reloc_kind::abs64 || reloc->addend ||
+          reloc->symbol >= object->symbols.size()) return false;
+      const auto& symbol = object->symbols[reloc->symbol];
+      if (!symbol.section || *symbol.section >= object->sections.size()) return false;
+      const auto& bytes = object->sections[*symbol.section].bytes;
+      if (symbol.offset > bytes.size() || bytes.size() - symbol.offset < names[i].size() ||
+          !std::equal(names[i].begin(), names[i].end(), bytes.begin() + static_cast<std::ptrdiff_t>(symbol.offset)))
+        return false;
+    }
+    return true;
+  };
+  for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = ycxx::lex::SourceStandard::c23;
+      config.target = target;
+      config.compatibility = mode;
+      pl::Session warm;
+      const auto verify = [&](const std::string& layout) {
+        pl::Session cold;
+        for (auto* s : {&warm, &cold}) {
+          s->db().set<pp::FileContent>(pp::path_id(field_header), layout);
+          s->set_source(tu, field_file, root, "rows.o", {}, config);
+          const auto& front = s->get<pl::TuFront>(tu);
+          if (layout == bad)
+            check(front.has_errors() && !s->get<pl::Tu>({tu}).object && !front.messages.empty() &&
+                  front.messages.front().offset == root.find("\"one\""), layout);
+          else check(inspect(*s, *target, layout == moved), layout);
+        }
+        check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object, layout);
+        return warm.get<pl::Tu>({tu}).object;
+      };
+      const auto before = verify(first);
+      const auto after = verify(moved);
+      check(before && after && before != after, "padded stride changes both sizeof and the second string relocation");
+      verify(bad);
+      check(before && verify(first) == before, "repair restores both strings and all omitted fields");
+      config.standard = ycxx::lex::SourceStandard::cxx26;
+      pl::Session cpp;
+      cpp.db().set<pp::FileContent>(pp::path_id(field_header), first);
+      cpp.set_source(tu, "/field-edits/use.cpp", root, "rows.o", {}, config);
+      check(cpp.get<pl::Tu>({tu}).object.has_value(), root);
+    }
+  }
+}
+
 // #4533. N3096 §§6.2.4, 6.3.2.1, 6.7.6.2, 6.7.10 and 6.8.6.4.
 // The bound edit can change a local type without changing the returned value.
 void record_result_locals() {
@@ -21058,6 +21175,7 @@ int main(int argc, char** argv) {
     automatic_named_enums();
     enum_provider_callback_parameters();
     long_member_chains();
+    block_static_record_tables();
     record_result_locals();
     null_pointer_member_stores();
     integer_member_store_sequences();
