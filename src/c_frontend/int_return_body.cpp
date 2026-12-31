@@ -1429,7 +1429,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
       // the same saved bindings and slot lifetimes as scalar locals.
       // Keep switch entry out until bypassed pointer initialization is modeled.
-      if (*resolved || (storage != eof && !is_static) || scope.switch_entry || returns_record)
+      if (*resolved || (storage != eof && !is_static) || scope.switch_entry || (returns_record && is_static))
         return failure(unsupported_local_declarator, pos);
       if (!alias && is_static && kind(pos + 1) == l_brace && local_types) {
         auto cursor = begin + pos;

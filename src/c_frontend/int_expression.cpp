@@ -3039,8 +3039,7 @@ private:
         const auto slot = (*calls_->find_slot)(name);
         if (!slot || *slot >= calls_->locals.size()) return failure(mismatch);
         const auto& local = calls_->locals[*slot];
-        if (!bound_record_object(in_, local) || (result && !(local.flags & sema::local_flag::parameter)))
-          return failure(mismatch);
+        if (!bound_record_object(in_, local)) return failure(mismatch);
         ++pos_;
         depth = 1;
         return int_local_designator(builder_, local.type, *slot);
