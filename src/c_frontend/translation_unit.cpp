@@ -3035,7 +3035,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*call) {
       case unresolved_function: return "call to an undeclared C function";
       case unsupported_callback_prototype:
-        return "C callback call currently requires an int, long long or void pointer result and fixed int, "
+        return "C callback call currently requires an int, long long, void pointer or discarded void result and fixed int, "
                "long long, unsigned long, void pointer, record pointer or supported integer structure parameters";
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return address_error;

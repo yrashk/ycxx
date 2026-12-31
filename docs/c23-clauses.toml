@@ -1696,6 +1696,9 @@ title = "void"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/callback_void/calls.run.c",
+  "expressions/callback_void/condition.reject.c",
+  "expressions/callback_void/result.reject.c",
   "expressions/discard-enum-call/discard-enum-call.run.c",
   "expressions/discard-parameter/argument.reject.c",
   "expressions/discard-parameter/arithmetic.reject.c",
@@ -1750,6 +1753,8 @@ tests = [
   "expressions/call-pointer-fields/calls.run.c",
   "expressions/call-pointer-fields/discard.reject.c",
   "expressions/callback-parameters/invoke.run.c",
+  "expressions/callback_void/calls.run.c",
+  "expressions/callback_void/const.reject.c",
   "expressions/cast-call-results/calls.run.c",
   "expressions/grouped-null-call/grouped-null.run.c",
   "expressions/incoming-link-load/load.run.c",
@@ -2431,6 +2436,10 @@ tests = [
   "expressions/callback-pointer-return/count.reject.c",
   "expressions/callback-pointer-return/discard.reject.c",
   "expressions/callback-pointer-return/extra.reject.c",
+  "expressions/callback_void/calls.run.c",
+  "expressions/callback_void/condition.reject.c",
+  "expressions/callback_void/const.reject.c",
+  "expressions/callback_void/result.reject.c",
   "expressions/cast-call-results/calls.run.c",
   "expressions/cast-call-results/discard.reject.c",
   "expressions/cast-call-results/distinct.reject.c",
@@ -2653,6 +2662,7 @@ tests = [
   "expressions/call-pointer-fields/member.reject.c",
   "expressions/callback-dispatch/replay.run.c",
   "expressions/callback-pointer-return/callback-result.run.c",
+  "expressions/callback_void/calls.run.c",
   "expressions/chained-member-assignment/locals.run.c",
   "expressions/chained-member-assignment/reset.run.c",
   "expressions/compare-pointer-fields/member.reject.c",
@@ -3874,6 +3884,7 @@ tests = [
   "expressions/callback-pointer-return/callback-result.run.c",
   "expressions/callback-pointer-return/count.reject.c",
   "expressions/callback-pointer-return/discard.reject.c",
+  "expressions/callback_void/const.reject.c",
   "expressions/cast-call-results/discard.reject.c",
   "expressions/cast-call-results/distinct.reject.c",
   "expressions/chained-member-assignment/locals.run.c",
@@ -7470,6 +7481,7 @@ tests = [
   "discard-scalar/arms.reject.c",
   "discard-scalar/logical.run.c",
   "discard-scalar/sequence.run.c",
+  "expressions/callback_void/calls.run.c",
   "expressions/discard-enum-call/discard-enum-call.run.c",
   "expressions/discard-enumerator/checks.run.c",
   "expressions/discard-parameter/calls.run.c",
@@ -7508,6 +7520,7 @@ scope = "leaf"
 owner = 3419
 tests = [
   "expressions/assigned-record-index/count.run.c",
+  "expressions/callback_void/condition.reject.c",
   "expressions/condition-enumerators/conditions.run.c",
   "expressions/enum-call-guard/enum-guard.run.c",
   "expressions/enum-call-local-guard/guard.run.c",

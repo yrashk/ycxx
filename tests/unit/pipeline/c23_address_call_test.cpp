@@ -8254,6 +8254,87 @@ void ordinary_integer_member_addresses() {
   }
 }
 
+// #4733. N3096 §§6.3.2.2–3, 6.5.2.2 and 6.8.3. Discarding a
+// callback result must not create a value for a void invocation.
+void discarded_void_callbacks() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const std::string proc = "struct Hidden; typedef void (*Proc)(void *, void *);\n";
+  const auto first = proc + "struct Hooks { Proc cb; void *ctx; struct Hidden *record; };\n";
+  const auto moved = proc + "struct Hooks { struct Hidden *record; Proc cb; void *ctx; };\n";
+  const auto root = std::string(field_include) +
+      "void release(struct Hooks *s) { s->cb(s->ctx, s->record); }\n"
+      "int invoke(Proc cb, void *ctx, struct Hidden *record) { cb(ctx, record); return 1; }\n";
+  field_edits(root, first, moved,
+      {{proc + "struct Hooks { Proc cb; void *ctx; const struct Hidden *record; };\n", "record"},
+       {proc + "struct Hooks { Proc cb; void *ctx; struct Hidden *other; };\n", "record"}},
+      [&](pl::Session& s, const std::string& layout) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 2) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto empty = ast::builtin(in, ast::Builtin::void_);
+    const auto context = ast::pointer_to(in, empty);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto body = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (body.empty() || !tree.is<ast::ExprStmt>(body.front().id)) return false;
+      const auto expr = tree.get<ast::ExprStmt>(body.front().id).expr;
+      if (!tree.is<ast::Call>(expr.id)) return false;
+      const auto call = tree.get<ast::Call>(expr.id);
+      const auto args = tree.children(call.args);
+      if (call.function != ast::EntityId::none || call.info.type != empty || args.size() != 2 ||
+          !tree.is<ast::ImplicitConversion>(args[1].id)) return false;
+      const auto cast = tree.get<ast::ImplicitConversion>(args[1].id);
+      if (cast.conversion != ast::ConversionKind::pointer || cast.info.type != context) return false;
+      const std::array values{call.callee.id, args[0].id, cast.operand.id};
+      constexpr std::array names{"cb", "ctx", "record"};
+      for (unsigned j = 0; j < values.size(); ++j) {
+        if (!tree.is<ast::ImplicitConversion>(values[j])) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(values[j]);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue) return false;
+        const auto type = in.canonical(read.info.type);
+        if (!ast::is_pointer(in, type) || (j == 0 && !in.types.is<ast::TFunction>(ast::pointee_of(in, type))) ||
+            (j == 1 && type != context) || (j == 2 && !in.types.is<ast::TClass>(ast::pointee_of(in, type)))) return false;
+        if (i) {
+          if (!tree.is<ast::LocalRef>(read.operand.id) || tree.get<ast::LocalRef>(read.operand.id).local != j)
+            return false;
+        } else {
+          if (!tree.is<ast::Member>(read.operand.id)) return false;
+          const auto member = tree.get<ast::Member>(read.operand.id);
+          const auto use = root.find(names[j]);
+          const auto site = s.get<pl::DefinitionAt>({tu, pp::path_id(field_file), static_cast<ast::u32>(use)});
+          const auto at = fn.body_offset + body.front().at + expr.at + (j ? args[j - 1].at : call.callee.at);
+          if (!member.arrow || member.field != (layout == first ? j : (j + 1) % 3) ||
+              !site || site->path != field_header || site->offset != layout.find(names[j]) ||
+              s.byte_offset(tu, {fn.item, at + 2}) != use) return false;
+        }
+      }
+      const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!generated.body || !ir::verify(*generated.body)) return false;
+      const auto& g = *generated.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::call_ind) != 1 || count(ir::Op::call) || count(ir::Op::ptr_member) != (i ? 0 : 3))
+        return false;
+      const auto node = ir::NodeId(std::ranges::find(g.nodes, ir::Op::call_ind, &ir::Node::op) - g.nodes.begin());
+      const auto inputs = g.operands_of(node);
+      if (g.results_of(node).size() != 1 || inputs.size() != 4 || inputs[2] == inputs[3] ||
+          g.value(inputs[2]).type != ir::Ty::of(context) || g.value(inputs[3]).type != ir::Ty::of(context) ||
+          g.node(ir::NodeId(g.value(inputs[3]).def)).op != ir::Op::ptr_cast) return false;
+    }
+    return true;
+  });
+  pl::Session s;
+  for (const auto& text : {first + "int bad(Proc cb, void *p) { return cb(p, p); }",
+                           first + "int bad(struct Hooks *s) { if (s->cb(s->ctx, s->record)) return 1; return 0; }"}) {
+    source(s, field_file, text);
+    const auto& front = s.get<pl::TuFront>(tu);
+    check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
+          front.messages.front().offset >= text.rfind('{') && front.messages.front().offset <= text.rfind(')'), text);
+  }
+}
+
 // #4547. N3096 §§6.3.1.8, 6.5.2.3 and 6.5.16.2.
 void integer_member_compound_assignments() {
   namespace ast = ycxx::ast;
@@ -10400,7 +10481,7 @@ void callback_member_stores() {
 }
 
 constexpr std::string_view unsupported_callback =
-    "C callback call currently requires an int, long long or void pointer result and fixed int, "
+    "C callback call currently requires an int, long long, void pointer or discarded void result and fixed int, "
     "long long, unsigned long, void pointer, record pointer or supported integer structure parameters";
 
 // #4044. N3096 §§6.5.2.2 and 6.5.3.4. Adapt 13146dd62 and 57adcf6cf
@@ -12671,8 +12752,8 @@ void pointer_member_arguments() {
         put_layout(warm, layout);
         if (!named) {
           rejects(program("table->visit(table->missing, code, table->alternate)"), "missing", "no such C record member");
-          rejects(program("table->visit(nullptr, code, table->alternate)"), "nullptr",
-                  "invalid or unsupported C function call");
+          install(warm, program("table->visit(nullptr, code, table->alternate)"));
+          check(warm.get<pl::Tu>({tu}).object.has_value(), "indirect calls accept a null pointer constant");
         } else {
           install(warm, program("deliver(nullptr, code, table->alternate)"));
           check(warm.get<pl::Tu>({tu}).object.has_value(), "direct calls still accept a null pointer constant");
@@ -17366,6 +17447,7 @@ int main(int argc, char** argv) {
     discarded_enumerator_expressions();
     enumerators_in_scalar_returns();
     ordinary_integer_member_addresses();
+    discarded_void_callbacks();
     integer_member_compound_assignments();
     fixed_array_member_lvalues();
     incoming_record_link();

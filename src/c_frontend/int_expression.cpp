@@ -843,7 +843,7 @@ private:
     const bool record_result = !indirect && record_result_site_ == begin && begin == designator.token &&
                                record_pointer(in_, fn.ret);
     const bool forwards_records = record_result || enum_call || admits_record_forwarding(in_, fn.ret);
-    const bool callback_result = admitted_callback_integer(in_, fn.ret) || plain_void_pointer(in_, fn.ret);
+    const bool callback_result = discarded_void || admitted_callback_integer(in_, fn.ret) || plain_void_pointer(in_, fn.ret);
     const auto supported_record = [&](ast::QualType parameter) {
       return calls_->lookup_member &&
              admitted_record_parameter(in_, fn, parameter, calls_->lookup_member->complete(parameter));
@@ -894,7 +894,9 @@ private:
         // N3096 §§6.5.2.2, 6.5.3.4. A size or product is a full
         // assignment-expression. Use the direct call parser and its
         // argument boundaries, effect tracking and parameter conversion.
-        if (indirect && !pointer_field && !record && param != ulong_type) {
+        // N3096 §§6.3.2.3, 6.5.2.2. Callback context pointers use
+        // the same expression and assignment conversion as direct calls.
+        if (indirect && !pointer_field && !record && param != ulong_type && !context_pointer(param)) {
           const auto after = callback_argument(param);
           if (!after) return fail(at, unsupported_argument);
           if (*after < end_ && region_.tokens[*after].kind != Tk::comma && region_.tokens[*after].kind != Tk::r_paren)
@@ -1057,7 +1059,8 @@ private:
           if (!ast::is_pointer(in_, argument.type)) return fail(at, pointer_argument_requires_address);
           const auto from = ast::pointee_of(in_, argument.type);
           const auto to = ast::pointee_of(in_, param);
-          if (!matching_pointees(from, to)) return fail(at, incompatible_address_argument);
+          if (callback_pointer(argument.type) || !matching_pointees(from, to))
+            return fail(at, incompatible_address_argument);
           if (!preserves_cv(from, to)) {
             if (pointer_field && context_pointer(argument.type))
               return Expression(std::unexpect, at + 2, IntExpressionProblem::context_discards_qualifiers,
@@ -1066,8 +1069,9 @@ private:
           }
           // N3096 §6.5.16.1. A compatible record pointer can add
           // pointee qualifiers without requiring the record layout.
-          // Conversion through void * is still outside this path.
-          if (forwarding && !record_pointer(in_, param)) return fail(at, unsupported_argument);
+          // An incomplete object pointer can also supply a void context.
+          if (forwarding && !record_pointer(in_, param) && !context_pointer(param))
+            return fail(at, unsupported_argument);
           value = convert_pointer(argument, param);
         } else {
           if (!boolean_destination(param)) {
@@ -1692,7 +1696,9 @@ private:
       if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
         return reject(unsupported_scalar_member_type);
     } else if (use == FieldUse::pointer_argument) {
-      if (member->field.bit_width || !admitted_call_pointer(in_, type)) return reject(unsupported_context_member_type);
+      if (member->field.bit_width || sema::Types::is_volatile(type) ||
+          (!admitted_call_pointer(in_, type) && !record_pointer(in_, type)))
+        return reject(unsupported_context_member_type);
     } else if (scalar) {
       if ((!integer && !integer_pointer_field(type)) || member->field.bit_width || sema::Types::is_volatile(type))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
