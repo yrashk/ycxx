@@ -2005,9 +2005,6 @@ private:
         // even with no update. _Generic restores the selected arm's count.
         if (!unevaluated_ && sema::Types::is_volatile(type)) ++effects_;
         const auto local = int_local_designator(builder_, type, *index);
-        if (enum_result_site_ && enum_result_site_->first == pos_ - 1 && pos_ == end_ &&
-            in_.same_type(enum_result_site_->second, ast::without_cv(type)))
-          return integer_object_value(local, enum_result_site_->second);
         return in_.types.is<ast::TEnum>(ast::without_cv(type)) ? enum_designator(local) : Expression{local};
       }
       case Tk::int_lit: {
