@@ -6653,6 +6653,9 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "enum-redefinitions-fixed/base.reject.c",
+  "enum-redefinitions-fixed/equivalent.accept.c",
+  "enum-redefinitions-fixed/forwarded.run.c",
   "assert-enumerators/equal.accept.c",
   "assert-enumerators/false-message.reject.c",
   "assert-enumerators/signed.accept.c",
@@ -6806,6 +6809,17 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "enum-redefinitions-references/previous.run.c",
+  "enum-redefinitions-references/scope.run.c",
+  "enum-redefinitions-references/other.reject.c",
+  "enum-redefinitions-references/duplicate.reject.c",
+  "enum-redefinitions-references/object.reject.c",
+  "enum-redefinitions-ordinary/identity.run.c",
+  "enum-redefinitions-ordinary/reordered.run.c",
+  "enum-redefinitions-ordinary/implicit.accept.c",
+  "enum-redefinitions-ordinary/changed.reject.c",
+  "enum-redefinitions-ordinary/extra.reject.c",
+  "enum-redefinitions-ordinary/missing.reject.c",
   "opaque-pointer-objects/first-extern.run.c",
   "opaque-pointer-objects/first-kind.reject.c",
   "opaque-pointer-objects/first-static.run.c",

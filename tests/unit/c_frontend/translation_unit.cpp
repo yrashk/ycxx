@@ -12365,10 +12365,13 @@ void file_scope_fixed_enums(const ast::Target& target) {
            Problem::fixed_enumerator_successor_overflow, "next", "full");
     reject("enum Band : int { low, low };", Problem::enumerator_name_conflict, "low", "low");
     reject("typedef int low; enum Band : int { low };", Problem::enumerator_name_conflict, "low", "low");
-    reject("enum Band : int; enum Band : int { low }; enum Band : int { low };",
-           Problem::duplicate_fixed_enum_definition, "Band", "Band : int {");
+    reject("enum Band : int; enum Band : int { low }; enum Band : int { high };",
+           Problem::incompatible_enum_definition, "Band", "Band : int {");
+    reject("enum Band : int { low }; enum Band : unsigned { low };",
+           Problem::incompatible_fixed_enum_base, "Band", "Band");
     reject("enum Band : int; enum Band : unsigned int { low };", Problem::incompatible_fixed_enum_base, "Band", "Band");
-    for (const auto code : {"enum Band : int { low, high = low };", "enum Band : int { low }; enum { high = low };"}) {
+    for (const auto code : {"enum Band : int { low, high = low };", "enum Band : int { low }; enum { high = low };",
+                            "enum Band : int; enum Band : int { low }; enum Band : int { low };"}) {
       const auto input = pp::preprocess(session, code, definitions);
       check(input.diags.empty() && analyze(input.region), code);
     }
@@ -12418,7 +12421,51 @@ void file_scope_fixed_enums(const ast::Target& target) {
     reject("struct Clash; enum Clash { x };", Problem::conflicting_tag_kind, "Clash", "Clash");
     reject("enum Clash { x }; union Clash;", Problem::conflicting_tag_kind, "Clash", "Clash");
     reject("enum E { x }; enum E : unsigned int;", Problem::incompatible_fixed_enum_base, "E", "E");
-    reject("enum E { x }; enum E { x };", Problem::unsupported_repeated_enum_definition, "E", "E");
+    // #4982–4984. N3096 §§6.7.2.2–3. Later lists compare by name and value.
+    // Their order and initializer spelling must not replace the first definition.
+    const auto repeated = [&](std::string_view first, std::string_view more, bool fixed) {
+      const auto original = pp::preprocess(session, first, definitions);
+      const auto before = analyze(original.region);
+      const auto code = std::string(first) + std::string(more) +
+          "static_assert(A == -1 && B == 0); int use(void) { return C; }";
+      const auto input = pp::preprocess(session, code, definitions);
+      const auto after = analyze(input.region);
+      if (!original.diags.empty() || !input.diags.empty() || !before || !after ||
+          before->enums.size() != 1 || after->enums.size() != 1 ||
+          after->assertion_enumerators.size() != 2 || after->body_enumerators.size() != 1) return false;
+      const auto& prior = before->enums.front();
+      const auto& e = after->enums.front();
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      if (e.type != prior.type || !e.tag_token || e.tag_token != prior.tag_token || !e.definition_token ||
+          e.definition_token != prior.definition_token || e.record.fixed != fixed || !e.record.defined ||
+          e.record.underlying != integer || e.sources.size() != 3 || prior.sources.size() != 3 ||
+          e.record.enumerators.size() != 3) return false;
+      constexpr std::array names{"A", "B", "C"};
+      for (unsigned j = 0; j < names.size(); ++j) {
+        const auto& src = e.sources[j];
+        const auto& stored = e.record.enumerators[j];
+        const auto use = j == 2 ? after->body_enumerators.front() : after->assertion_enumerators[j];
+        if (src.token != prior.sources[j].token || src.initializer != prior.sources[j].initializer ||
+            src.type != (fixed ? e.type : integer) || src.value != prior.sources[j].value ||
+            stored.value != ast::int_value(in, target, integer, j == 0 ? -1 : 0) ||
+            in.names.spelling(stored.name) != names[j] || use.second != src.token ||
+            input.region.site(use.first).offset != code.rfind(names[j])) return false;
+      }
+      return true;
+    };
+    check(repeated("enum R { A = -1, B, C = 0 }; ",
+                   "enum R { A = -1, B, C = 0 }; enum R { C = 0, A = -1, B }; "
+                   "enum R { C = C, B = C, A = B - 1 }; ", false),
+          "reordered and self-referencing lists preserve the first ordinary definitions and later uses");
+    check(repeated("enum Q : int; enum Q : signed int { A = -1, B, C = 0 }; ",
+                   "enum Q : int; enum Q : int { C = C, A = -1, B }; ", true),
+          "fixed forwards and equivalent bases preserve nominal enumerators across repeated definitions");
+    for (const auto code : {"enum E { x, y }; enum E { x };", "enum E { x }; enum E { x, y };",
+                            "enum E { x, y }; enum E { x, y }; enum E { y, x };"})
+      reject(code, Problem::incompatible_enum_definition, "E", "E");
+    reject("enum E { x }; enum E { x = 0, x };", Problem::enumerator_name_conflict, "x", "x =");
+    reject("enum E { x }; enum F { y }; enum E { x, y };", Problem::enumerator_name_conflict, "y", "y");
+    reject("enum E { x }; typedef int taken; enum E { taken };", Problem::enumerator_name_conflict, "taken", "taken");
     reject("enum E { x }; enum F { x };", Problem::enumerator_name_conflict, "x", "x");
     reject("typedef int taken; enum E { taken };", Problem::enumerator_name_conflict, "taken", "taken");
     reject("enum E { x = later, later };", Problem::invalid_enumerator_value, "later,");

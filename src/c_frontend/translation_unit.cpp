@@ -3132,9 +3132,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ++pos;
         continue;
       }
-      if (fixed->definition_token)
-        return failure(tag_token, duplicate_fixed_enum_definition, ast::Loc{source_item, *fixed->definition_token});
-      fixed->definition_token = tag_token;
+      if (fixed->definition_token) repeated = fixed;
+      else fixed->definition_token = tag_token;
       ++pos;
     }
     if (fixed || ordinary_definition || (key == kw_enum && kind(type_keyword + 1) == l_brace)) {
@@ -4057,7 +4056,6 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_fixed_enum_base: return "C fixed enum underlying type must be an integer type other than an enum or _BitInt";
       case incompatible_fixed_enum_base: return "incompatible underlying type in a C fixed enum redeclaration";
       case incompatible_enum_definition: return "incompatible definition of C enum tag";
-      case duplicate_fixed_enum_definition: return "redefinition of C fixed enum tag";
       case fixed_enumerator_out_of_range: return "C enumerator value is not representable in the fixed underlying type";
       case fixed_enumerator_successor_overflow: return "implicit C enumerator exceeds the fixed underlying type";
       case unsupported_fixed_enum_declarator: return "only standalone C fixed enum declarations are supported";

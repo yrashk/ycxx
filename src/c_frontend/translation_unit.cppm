@@ -120,7 +120,6 @@ enum class TranslationUnitProblem {
   unsupported_fixed_enum_base,
   invalid_fixed_enum_base,
   incompatible_fixed_enum_base,
-  duplicate_fixed_enum_definition,
   incompatible_enum_definition,
   fixed_enumerator_out_of_range,
   fixed_enumerator_successor_overflow,
