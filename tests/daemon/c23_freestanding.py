@@ -22,8 +22,8 @@ TESTS = Path(__file__).resolve().parents[1]
 if __name__ == '__main__':
     sys.path.insert(0, str(TESTS.parent))
 from tests.driver.discover import C23_ROOTS, directives_of, kind_of
-from tests.driver.kinds import (ANGLED_INCLUDE, CXX_ONLY_DIRECTIVES, QUOTED_INCLUDE, Unresolved, draft_units,
-                                expected_errors, has_pp_expectations, verdict_problems, with_headers)
+from tests.driver.kinds import (ANGLED_INCLUDE, QUOTED_INCLUDE, c23_ordered_inputs, expected_errors,
+                                verdict_problems, with_headers)
 
 TARGETS = ('x86_64-pc-linux-gnu', 'aarch64-unknown-linux-gnu', 'arm64-apple-darwin')
 MODES = ('spec', 'gcc', 'clang')
@@ -51,22 +51,6 @@ def read_input(root, name):
     return path.read_bytes()
 
 
-def ordered_inputs(path, directives):
-    """Use the native driver's direct sibling checks for C23 manifests."""
-    if 'DRAFT-UNIT' not in directives:
-        return []
-    incompatible = CXX_ONLY_DIRECTIVES | {'PEER', 'PEER-WITH'}
-    if kind_of(path) != 'run' or incompatible & directives.keys() or has_pp_expectations(directives):
-        raise ValueError(f'invalid ordered C23 run: {path}')
-    try:
-        units = draft_units(SimpleNamespace(path=path, standard='c23', directives=directives))
-    except Unresolved as error:
-        raise ValueError(f'{path}: {error}') from error
-    if not any(role is None for _, role in units):
-        raise ValueError(f'no C translation units: {path}')
-    return units
-
-
 def manifest(root):
     """Hash roots and literal quoted includes, including transitive companions."""
     pending = []
@@ -88,7 +72,7 @@ def manifest(root):
         hashes[rel.as_posix()] = sha256(data).hexdigest()
         text = data.decode('utf-8')
         if rel.suffix == '.c' and kind_of(rel) in STAGES:
-            for companion, _ in ordered_inputs(root / rel, directives_of(text)):
+            for companion, _ in c23_ordered_inputs(root / rel, directives_of(text)):
                 pending.append(rel.with_name(companion.name))
         for header in QUOTED_INCLUDE.findall(text):
             pending.append(rel.parent / header)
@@ -130,7 +114,7 @@ def fixtures(root, hashes):
             raise ValueError(f'unhandled flags for {name}: {flags}')
         # N3096 §5.1.1.1. Each separately translated source contributes
         # a syntax check and an object. The manifest supplies the flags.
-        units = ordered_inputs(path, directives)
+        units = c23_ordered_inputs(path, directives)
         sources = [path.with_name(unit.name) for unit, role in units if role is None] if units else [path]
         for source in sources:
             source_name = source.relative_to(root).as_posix()

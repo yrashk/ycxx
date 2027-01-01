@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import incremental, pp_tokens, toolchain
-from .discover import c23_peers, directives_of, kind_of, markers_in
+from .discover import Test, c23_peers, directives_of, kind_of, markers_in
 from .transcript import Transcript
 
 
@@ -273,6 +273,22 @@ def draft_units(test):
                 raise Unresolved(f'invalid or duplicate DRAFT-UNIT module name: {module!r}')
             modules.add(module)
         units.append((path, module))
+    return units
+
+
+def c23_ordered_inputs(path, directives):
+    """Use the native driver's direct sibling checks for C23 manifests."""
+    if 'DRAFT-UNIT' not in directives:
+        return []
+    incompatible = CXX_ONLY_DIRECTIVES | {'PEER', 'PEER-WITH'}
+    if kind_of(path) != 'run' or incompatible & directives.keys() or has_pp_expectations(directives):
+        raise ValueError(f'invalid ordered C23 run: {path}')
+    try:
+        units = draft_units(Test(path.name, path, 'own', 'run', directives))
+    except Unresolved as error:
+        raise ValueError(f'{path}: {error}') from error
+    if not any(role is None for _, role in units):
+        raise ValueError(f'no C translation units: {path}')
     return units
 
 

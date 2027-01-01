@@ -46,6 +46,15 @@ def check_callbacks(world):
                         'used internal C function needs a definition in this translation unit', syntax_only=True)
             header.write_text(declarations + 'int alternate(int);\n')
             assert placed(changed) == after and placed(original) == before, options
+            # N3096 §6.3.2.3. The same spelling stops being a null
+            # pointer constant when just the header value changes.
+            zero = original.replace('Action zero = 0;', 'Action zero = Zero;')
+            header.write_text(declarations + 'enum { Zero = 0 };\n')
+            nulls = placed(zero)
+            header.write_text(declarations + 'enum { Zero = 1 };\n')
+            check_error(world, source, zero, options, 'zero = Zero;', 'Zero', syntax_only=True)
+            header.write_text(declarations + 'enum { Zero = 0 };\n')
+            assert placed(zero) == nulls, options
             world.same_daemon(f'C23 callback storage in {profile}/{target}', pid)
 
 

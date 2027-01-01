@@ -1551,7 +1551,9 @@ control provides no evidence of YCXX support.
 ### Reciprocal C record ABI checks
 
 Run the additional #4857 matrix on Linux x86-64 or AArch64 with the
-configured GCC 16.2.0 and Clang 23.1.6 or 23.1.8 drivers.
+configured GCC 16.2.0 and Clang 23.1.6, 23.1.8 or 23.1.9 drivers.
+The Linux runner records the full version in each row. These patch
+versions apply to the native record ABI checks only.
 
 ```sh
 python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py --record-abi build/bin/ycxx
@@ -1587,7 +1589,10 @@ identity and daemon checks can fail after the last row is written.
 ### Reciprocal C callback ABI checks
 
 On each of the same three hosts, run the command above for that host
-with `--callback-abi` in place of `--record-abi` (#4901). Each provider
+with `--callback-abi` in place of `--record-abi` (#4901). The callback
+matrix extends the native record runner's per-host version checks to
+the callback fixtures. The ordinary workload pins stay unchanged.
+Each provider
 uses its own `mixed.run.c`, `observer.cpp`, `provider.h`, `api.h` and
 `checks.h` from `tests/own/c23/expressions/`.
 
