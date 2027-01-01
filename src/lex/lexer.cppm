@@ -62,6 +62,10 @@ struct Literal {
   std::array<u64, 2> x87{};
   std::array<u64, 2> binary128{};
   bool nonzero_float_spelling = false;
+  // Test the selected target representation, including extended formats.
+  constexpr bool rounded_to_zero(u64 low, u64 high) const {
+    return nonzero_float_spelling && !low && !high;
+  }
   // [lex.string]: on the first string literal of a run that phase 5 concatenates, the code units
   // of the whole run without the terminating null, and the run's common encoding and ud-suffix;
   // the run's other tokens are flagged `tok_flag::continued`.

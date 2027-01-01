@@ -1953,9 +1953,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return failure(unsupported_local_declarator, pos);
       if (tagged && tagged->union_ && type == base && !record_typedef) {
         if (!tagged->align) return failure(incomplete_local_union, pos);
-        if (!record_list) return failure(unsupported_local_declarator, pos);
-        if (tagged->members.size() != 1 ||
-            (kind(pos + 3) != period && (tagged->members.front().bit_width || !simple_integer_record(*tagged))))
+        // N3096 §6.7.10. A compatible union expression initializes
+        // the whole object. Only a list selects a member here.
+        if (!record_list && !record_copy) return failure(unsupported_local_declarator, pos);
+        if (record_list && (tagged->members.size() != 1 ||
+            (kind(pos + 3) != period && (tagged->members.front().bit_width || !simple_integer_record(*tagged)))))
           return failure(unsupported_local_initializer, pos + 2);
       }
       if (tagged && is_static && !record_array && (!record_list || tagless))

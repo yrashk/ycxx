@@ -16,6 +16,9 @@ add_test(NAME daemon.constant_diagnostics
 add_test(NAME daemon.c23_row_fields
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_row_fields.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_row_fields PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_returned_members
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_returned_members.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_returned_members PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_record_pointer_groups
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_record_pointer_groups.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_record_pointer_groups PROPERTIES LABELS "daemon;compat")
@@ -38,6 +41,9 @@ set_tests_properties(daemon.c23_enum_definitions PROPERTIES LABELS "daemon;compa
 add_test(NAME daemon.c23_enum_objects
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_enum_objects.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_enum_objects PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_controller_types
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_controller_types.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_controller_types PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_pointer_fields
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_pointer_fields.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_pointer_fields PROPERTIES LABELS "daemon;compat")
@@ -68,6 +74,9 @@ set_tests_properties(daemon.c23_block_enumerators PROPERTIES LABELS "daemon;comp
 add_test(NAME daemon.c23_double_addresses
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_double_addresses.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_double_addresses PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_member_boundaries
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_member_boundaries.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_member_boundaries PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_double_elements
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_double_elements.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_double_elements PROPERTIES LABELS "daemon;compat")

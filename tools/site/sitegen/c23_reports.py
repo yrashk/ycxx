@@ -199,9 +199,16 @@ ABI_SOURCES = {
         'union_transport': ('transport.run.c', 'provider.h'),
         'union_bit_fields': ('union.run.c', 'access.h'),
         'record_factory_callback': ('factory.run.c', 'factory.h'),
+        'record_call_init': ('read.run.c', 'read.h'),
+        'record_call_assign': ('assign.run.c', 'assign.h'),
+        'record_call_arg': ('dispatch.run.c', 'dispatch.h'),
+        'record_call_return': ('forward.run.c', 'forward.h'),
+        'bool_bit_fields': ('bool.run.c', 'access.h'),
     },
     'callback': {name: ('mixed.run.c', 'provider.h', 'checks.h')
-                 for name in ('callback-storage', 'linked-callbacks', 'callback-parameter-bounds')},
+                 for name in ('callback-storage', 'linked-callbacks', 'callback-parameter-bounds')} | {
+        'wide-record-callbacks': ('dispatch.run.c', 'dispatch.h', 'caller.h', 'handlers.h'),
+    },
 }
 ABI_ARTIFACTS = {f'c23-{suite}-abi-{host}': (suite, host) for suite in ABI_SOURCES for host in ABI_TARGETS}
 

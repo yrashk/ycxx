@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the six native C23 ABI reports offline (#4943)."""
+"""Exercise the six native C23 ABI reports offline (#4943, #4997)."""
 
 from hashlib import sha256
 from io import BytesIO
@@ -20,7 +20,7 @@ revision = 'a' * 40
 targets = {'linux-x86_64': 'x86_64-pc-linux-gnu', 'linux-arm64': 'aarch64-unknown-linux-gnu',
            'darwin-arm64': 'arm64-apple-darwin'}
 # Keep this inventory independent of the publisher. A missing case on either side must fail.
-cases = {
+legacy = {
     'record': {
         'value_bit_fields': ('values.run.c', 'values.h'),
         'array_transport': ('transport.run.c', 'provider.h'),
@@ -33,6 +33,19 @@ cases = {
     'callback': {name: ('mixed.run.c', 'provider.h', 'checks.h')
                  for name in ('callback-storage', 'linked-callbacks', 'callback-parameter-bounds')},
 }
+additions = {
+    'record': {
+        'record_call_init': ('read.run.c', 'read.h'),
+        'record_call_assign': ('assign.run.c', 'assign.h'),
+        'record_call_arg': ('dispatch.run.c', 'dispatch.h'),
+        'record_call_return': ('forward.run.c', 'forward.h'),
+        'bool_bit_fields': ('bool.run.c', 'access.h'),
+    },
+    'callback': {
+        'wide-record-callbacks': ('dispatch.run.c', 'dispatch.h', 'caller.h', 'handlers.h'),
+    },
+}
+cases = {suite: legacy[suite] | additions[suite] for suite in legacy}
 
 
 def digest(text):
@@ -87,7 +100,7 @@ def matrix(suite, host):
 
 reports = {f'c23-{suite}-abi-{host}': list(matrix(suite, host)) for suite, host in product(cases, targets)}
 expected = {suite: {host: dict(passed=n, total=n) for host in targets}
-            for suite, n in (('record', 364), ('callback', 156))}
+            for suite, n in (('record', 624), ('callback', 208))}
 assert collect_abi(revision, reports) == expected
 
 
@@ -97,6 +110,23 @@ def invalid(data):
     except ValueError:
         return
     raise AssertionError('accepted inconsistent native ABI evidence')
+
+
+# A complete former inventory is stale even when all six reports agree.
+invalid({key: [row for row in rows if row['name'] in legacy[key.split('-')[1]]]
+         for key, rows in reports.items()})
+for suite, added in additions.items():
+    key = f'c23-{suite}-abi-linux-x86_64'
+    rows = reports[key]
+    for name, (_, *headers) in added.items():
+        invalid(reports | {key: [row for row in rows if row['name'] != name]})
+        index = next(i for i, row in enumerate(rows) if row['name'] == name)
+        for header in headers:
+            inputs = rows[index]['inputs'].copy()
+            del inputs[header]
+            broken = rows.copy()
+            broken[index] = rows[index] | dict(inputs=inputs)
+            invalid(reports | {key: broken})
 
 
 key = 'c23-callback-abi-darwin-arm64'
@@ -128,7 +158,7 @@ failure = last | dict(passed=False, status=last['status'] | {'run': 1}, error='r
 del failure['pid']
 partial = reports | {key: rows[:-1] + [failure]}
 attempted = expected | {
-    'callback': expected['callback'] | {'darwin-arm64': dict(passed=155, total=156)}}
+    'callback': expected['callback'] | {'darwin-arm64': dict(passed=207, total=208)}}
 assert collect_abi(revision, partial) == attempted
 
 
@@ -195,8 +225,14 @@ def check_archives(repo):
         rejected([artifact(1, first['name'], broken), *rest])
     blobs['artifacts/1/zip'] = original
 
-    (root / 'value_bit_fields' / 'values.h').write_bytes(b'changed checkout contents')
-    rejected(artifacts)
+    # All rows agree on their inputs. Only the checkout exposes these stale digests.
+    for name, header in (('value_bit_fields', 'values.h'), ('record_call_return', 'forward.h'),
+                         ('bool_bit_fields', 'access.h'), ('wide-record-callbacks', 'handlers.h')):
+        path = root / name / header
+        saved = path.read_bytes()
+        path.write_bytes(b'changed checkout contents')
+        rejected(artifacts)
+        path.write_bytes(saved)
     return measured
 
 
@@ -209,5 +245,5 @@ current = dict(revision=revision, run=1, date=run['updated_at'],
 page, data = c23.page(revision, current)
 assert data['current']['native_abi'] == attempted
 for text in (page.body, page.markdown):
-    assert 'records 364/364' in text and 'callbacks 155/156' in text
-    assert 'callbacks 156/156' in text and 'C++26 controls' in text
+    assert 'records 624/624' in text and 'callbacks 207/208' in text
+    assert 'callbacks 208/208' in text and 'C++26 controls' in text
