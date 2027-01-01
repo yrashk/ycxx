@@ -5,6 +5,7 @@ import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
 import ycxx.c23.function_declarations;
 import ycxx.lex;
+import ycxx.sema.arithmetic;
 import ycxx.pp;
 import ycxx.sema;
 import ycxx.sema.binary_operator;
@@ -186,6 +187,14 @@ bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
          (!fixed_row && ast::is_void(in, type) && sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_));
 }
 
+bool admitted_local_pointer(const ast::Interners& in, ast::QualType type) {
+  if (admitted_call_pointer(in, type)) return true;
+  if (!ast::is_pointer(in, type) || !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_)) return false;
+  const auto element = in.canonical(ast::pointee_of(in, type));
+  return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
+         ast::builtin_of(in, ast::without_cv(element)) == ast::Builtin::double_;
+}
+
 bool admitted_integer_value(const ast::Interners& in, ast::QualType type) {
   const auto b = ast::builtin_of(in, type);
   return ast::cv_of(type) == ast::Cv::none && b &&
@@ -213,7 +222,7 @@ bool admitted_array_element(const ast::Interners& in, ast::QualType type) {
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object) {
   return object.category == ast::ValueCategory::lvalue &&
          ((!sema::Types::is_const(object.type) && admitted_integer_value(in, ast::without_cv(object.type))) ||
-          (ast::cv_of(object.type) == ast::Cv::none && admitted_call_pointer(in, object.type)));
+          (ast::cv_of(object.type) == ast::Cv::none && admitted_local_pointer(in, object.type)));
 }
 
 namespace {
@@ -249,7 +258,8 @@ ast::NodeId scalar_conversion(ast::Builder& builder, IntExpression from, ast::Qu
     value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type,
                                                 ast::ValueCategory::prvalue, from.bit_width), width);
   }
-  if (!prefix && from.type == to && conversion == ast::ConversionKind::integral) return value;
+  if (!prefix && from.type == to && (conversion == ast::ConversionKind::integral ||
+                                      conversion == ast::ConversionKind::floating)) return value;
   auto node = ast::builtin_conversion(value, conversion, to);
   node.operand.at = prefix;
   return builder.add(node, prefix + width);
@@ -517,6 +527,21 @@ private:
   IntExpression integer_literal(ast::Builtin builtin, ast::u64 value, u32 width) {
     const auto literal = sema::integer_literal_node(in_, target_, builtin, value);
     return {builder_.add(literal, width), literal.info.type};
+  }
+
+  // N3096 §6.4.4.2. Limit this path to finite, unsuffixed binary64
+  // constants. Preserve unsupported suffix and range diagnostics.
+  Expression double_literal() {
+    const auto& lit = region_.literal(region_.tokens[pos_]);
+    const auto format = target_[ast::Builtin::double_].format;
+    if (lit.float_suffix != lex::FloatSuffix::none || lit.overflow ||
+        (lit.nonzero_float_spelling && !lit.value) || format != ast::FloatFormat::binary64)
+      return failure(IntExpressionProblem::unsupported_literal_type);
+    const auto type = ast::builtin(in_, ast::Builtin::double_);
+    const auto value = ast::float_value(in_, target_, type, sema::floating_literal_bits(lit, format));
+    ++pos_;
+    const ast::Literal node{{type, ast::ValueCategory::prvalue, 0}, value};
+    return IntExpression{builder_.add(node, 1), type};
   }
 
   IntExpression integer_value(ast::Builtin builtin, ast::u64 value) {
@@ -1800,7 +1825,7 @@ private:
             if (record_pointer(in_, type)) {
               // N3096 §§6.5.2.4, 6.5.3.4. Check the slot without
               // reading its value. The postfix operator checks modifiability.
-              if (unevaluated_ && measured_update_ == pos_) {
+              if (unevaluated_ && (measured_update_ == pos_ || measured_pointee_ == pos_)) {
                 ++pos_;
                 return int_local_designator(builder_, type, *slot);
               }
@@ -1897,15 +1922,19 @@ private:
           // as lvalues. Arrow and pointer initialization both read
           // the pointer once, without loading the whole structure.
           const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
-          const bool receiver = use == PrimaryUse::field_receiver && next == Tk::period &&
+          // N3096 §§6.5.3.2, 6.5.3.4. A named global can supply
+          // its address or size without loading its representation.
+          const bool receiver = ((use == PrimaryUse::field_receiver && next == Tk::period) ||
+                                 measured_name_ == pos_ || address_name_ == pos_) &&
                                 in_.types.is<ast::TClass>(in_.canonical(object->info.type));
           // N3096 §§6.3.2.1, 6.5.9. The same comparison path as
           // for a local can test the stored pointer without a layout.
           const bool pointer_read = record_pointer(in_, object->info.type) &&
-              (comparison_site_ == pos_ || negated_name_ == pos_ ||
-               (use == PrimaryUse::field_receiver && next == Tk::arrow) ||
-               (record_operand_site_ == pos_ && pos_ + 1 == end_ &&
-                calls_->destination && record_pointer(in_, *calls_->destination)));
+              (store || comparison_site_ == pos_ || negated_name_ == pos_ || assigned_argument_ == pos_ ||
+               (record_operand_site_ == pos_ && pos_ && region_.tokens[pos_ - 1].kind == Tk::star &&
+                next == Tk::equal) ||
+               (record_operand_site_ == pos_ && pos_ + 1 == end_) ||
+               (use == PrimaryUse::field_receiver && next == Tk::arrow));
           // N3096 §6.5.6. Even when the pointer itself is complete,
           // stepping it needs a stride at this point of declaration.
           if ((next == Tk::plus || next == Tk::minus) && record_pointer(in_, object->info.type) &&
@@ -2082,6 +2111,20 @@ private:
 
   static bool step(Tk token) { return token == Tk::plusplus || token == Tk::minusminus; }
 
+  bool double_element(ast::QualType type) const {
+    return sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
+           ast::without_cv(type) == ast::builtin(in_, ast::Builtin::double_);
+  }
+
+  ast::NodeId double_value(IntExpression source) {
+    const auto conversion = sema::arithmetic_conversion_kind(double_element(source.type), true, false);
+    return scalar_conversion(builder_, source, ast::builtin(in_, ast::Builtin::double_), conversion);
+  }
+
+  bool indexed_scalar(ast::QualType type) const {
+    return admitted_integer_object(in_, type) || double_element(type);
+  }
+
   bool integer_pointer_field(ast::QualType type) const {
     return ast::is_pointer(in_, type) && !sema::Types::is_volatile(type) &&
            admitted_integer_object(in_, ast::pointee_of(in_, type));
@@ -2186,11 +2229,11 @@ private:
     sema::Types types(in_, target_);
     // As in Sema::anonymous_member_object, only the first hop can
     // dereference a pointer. Keep the written name on the leaf alone.
-    if (const auto& hop = member->enclosing) {
+    for (const auto& hop : member->enclosing) {
       if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
-      record = in_.canonical(sema::field_access_type(types, hop->field, record));
+      record = in_.canonical(sema::field_access_type(types, hop.field, record));
       const ast::ExprInfo info{record, ast::ValueCategory::lvalue, 0};
-      const auto node = sema::field_access_node(info, hop->field, hop->ordinal, arrow, false,
+      const auto node = sema::field_access_node(info, hop.field, hop.ordinal, arrow, false,
                                                 {arrow ? pointer_value(receiver).node : receiver.node, 0});
       receiver = IntExpression{builder_.add(node, member_at - 1 - begin), record, info.category};
       arrow = false;
@@ -2201,7 +2244,7 @@ private:
     // element, never a fabricated array bound or the padded record size.
     const bool flexible = types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none;
     if (flexible && (!(indexed_read || use == FieldUse::indexed_member) ||
-                     !admitted_integer_object(in_, types.rec(type).inner)))
+                     !indexed_scalar(types.rec(type).inner)))
       return reject(unsupported_indexed_member);
     const auto storage_type = flexible ? types.rec(type).inner : type;
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
@@ -2234,7 +2277,8 @@ private:
       // N3096 §§6.5.2.1, 6.5.16. Check modifiability on the pointed-to
       // element, independently of top-level const on the pointer field.
       if (member->field.bit_width) return reject(unsupported_indexed_member);
-    } else if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
+    } else if (use == FieldUse::indexed_member ||
+               (indexed_read && array && (types.is_class(types.rec(type).inner) || double_element(types.rec(type).inner)))) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
       if (!array || member->field.bit_width)
@@ -2243,10 +2287,10 @@ private:
       if (types.is_class(element) && types.is_array(types.rec(type).inner))
         return reject(unsupported_indexed_member);
       if (!types.is_class(element)) {
-        // N3096 §§6.5.2.1, 6.5.16. The same integer family as a
+        // N3096 §§6.5.2.1, 6.5.16. Require a supported
         // scalar subscript. Preserve const for the lvalue check below.
         if (sema::Types::is_volatile(element)) return reject(unsupported_assignment_member_type);
-        if (!admitted_integer_object(in_, element) || !types.fixed_scalar_placement(storage_type))
+        if (!indexed_scalar(element) || !types.fixed_scalar_placement(storage_type))
           return reject(unsupported_indexed_member);
       }
     } else if (use == FieldUse::update) {
@@ -2364,11 +2408,11 @@ private:
     const auto begin = pos_;
     const auto saved = std::exchange(record_operand_site_, begin + receiver_offset);
     const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar || use == FieldUse::comparison;
-    // N3096 §§6.5.2.3, 6.5.16.1. Even on the left of a
-    // store, arrow reads the pointer. The member is the destination.
-    const bool arrow_store = use == FieldUse::store && pos_ + 1 < end_ &&
-                             region_.tokens[pos_ + 1].kind == Tk::arrow;
-    auto value = primary(depth, read || arrow_store ? PrimaryUse::field_receiver : PrimaryUse::ordinary);
+    // N3096 §§6.5.2.3, 6.5.16.1. Use the record receiver for both
+    // store forms. Only arrow reads a pointer value.
+    const bool member_store = (use == FieldUse::store || use == FieldUse::indexed_member) && pos_ + 1 < end_ &&
+                             (region_.tokens[pos_ + 1].kind == Tk::arrow || region_.tokens[pos_ + 1].kind == Tk::period);
+    auto value = primary(depth, read || member_store ? PrimaryUse::field_receiver : PrimaryUse::ordinary);
     record_operand_site_ = saved;
     if (!value && (use == FieldUse::link_value ||
                    (receiver_offset == 1 && region_.tokens[begin + 1].kind == Tk::amp))) return value;
@@ -2501,7 +2545,7 @@ private:
     if (member_read && left && !integer_pointer_field(left->type)) {
       sema::Types types(in_, target_);
       if (!left->array_type || (!record_pointer(in_, left->type) &&
-                                !admitted_integer_object(in_, types.innermost_array_element(*left->array_type))))
+                                !indexed_scalar(types.innermost_array_element(*left->array_type))))
         return failure(IntExpressionProblem::unsupported_identifier_operand);
     }
     while (left && (kind() == Tk::l_square || step(kind()))) {
@@ -2549,6 +2593,17 @@ private:
         return call(depth, {begin, pos_}, {.indirect = &*left, .designator_effect = effects_ != before_designator});
       // N3096 §§6.5.2.4, 6.5.3.1. Both updates consume the same
       // element lvalue. Never reparse the index or update a decayed row.
+      if (indexed_member && double_element(left->type)) {
+        // N3096 §§6.5.2.1, 6.5.16.1. Keep the indexed lvalue and
+        // its single index evaluation. Never route it to integer update.
+        if (discarded_root_ == begin && kind() == Tk::equal) {
+          if (sema::Types::is_const(left->type))
+            return failure(IntExpressionProblem::unmodifiable_assignment_member);
+          return left;
+        }
+        if (member_read) return left;
+        return failure(IntExpressionProblem::unsupported_identifier_operand);
+      }
       if (indexed_member && !record && !left->array_type) {
         if (step(kind())) continue;
         if (prefix_update) return left;
@@ -2831,7 +2886,7 @@ private:
     while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);
     if (ast::is_array(in_, element)) return measure_value(operand, begin, type_at, bounds);
     const auto base = ast::builtin_of(in_, element);
-    if (!base || (*base != ast::Builtin::void_ && !ast::is_integral(*base)))
+    if (!base || (*base != ast::Builtin::void_ && !ast::is_arithmetic(*base)))
       return failure_at(type_at, unsupported);
     return measure_value(operand, begin, type_at, bounds);
   }
@@ -2977,6 +3032,11 @@ private:
         record_operand_site_ = name->token;
     }
     const bool addressing = at != begin && region_.tokens[at - 1].kind == Tk::amp;
+    // N3096 §§6.5.1, 6.5.3.2. In &(p->d[i]) grouping preserves the
+    // element lvalue. A nested index or arithmetic subexpression does
+    // not inherit that address context.
+    const auto saved_group = addressed_group_;
+    if (addressing && kind() == Tk::l_paren) addressed_group_ = at;
     if (addressing && generic_controller_ && kind() == Tk::l_paren) address_name_ = at;
     if (addressing && resolve_ && !constant_) {
       // N3096 §§6.3.2.1, 6.5.3.2. &((p->n)) designates the field,
@@ -3027,11 +3087,17 @@ private:
     const auto saved_measurement = measured_name_;
     const auto saved_row = measured_row_;
     const auto saved_update = measured_update_;
+    const auto saved_pointee = measured_pointee_;
     if (measured) {
       auto row = at;
       while (row < end_ && region_.tokens[row].kind == Tk::l_paren && row - at < max_depth) ++row;
       if (row + 1 < end_ && region_.tokens[row].kind == Tk::identifier && region_.tokens[row + 1].kind == Tk::l_square)
         measured_row_ = row;
+      // N3096 §§6.2.1, 6.5.3.4. The declaration is visible in its
+      // initializer. A fixed sizeof(*p) needs the pointee type alone.
+      if (row + 2 < end_ && region_.tokens[row].kind == Tk::star &&
+          region_.tokens[row + 1].kind == Tk::identifier && region_.tokens[row + 2].kind == Tk::r_paren)
+        measured_pointee_ = row + 1;
       // Only grouping can separate the postfix update from the arrow.
       if (row + 1 < end_ && region_.tokens[row].kind == Tk::identifier && step(region_.tokens[row + 1].kind)) {
         auto after = row + 2;
@@ -3050,7 +3116,9 @@ private:
     measured_name_ = saved_measurement;
     measured_row_ = saved_row;
     measured_update_ = saved_update;
+    measured_pointee_ = saved_pointee;
     address_name_ = saved_name;
+    addressed_group_ = saved_group;
     negated_name_ = saved_negation;
     record_operand_site_ = saved_site;
     if (!operand && operand.error().token == at && addressing &&
@@ -3068,6 +3136,8 @@ private:
       const bool unevaluated = saved || at > first_sizeof;
       if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
       // Match the C++ parser's transparent grouping of the GNU marker.
+      if (double_element(operand->type) && (cast || region_.tokens[at].kind != Tk::amp))
+        return failure_at(at, IntExpressionProblem::unsupported_unary_operator);
       if (!cast && region_.tokens[at].kind == Tk::kw___extension__) {
         operand = grouped(*operand, at, 1, ast::GroupingForm::parenthesized);
         continue;
@@ -3090,9 +3160,10 @@ private:
         *operand = before_decay(*operand);
         const auto object = sema::Types(in_, target_).rec(operand->type);
         const bool fixed = object.kind == sema::TypeKind::array && object.bound_value != ast::ConstId::none;
-        const bool record = saved_site == at && in_.types.is<ast::TClass>(in_.canonical(operand->type));
+        const bool record = (saved_site == at || ast::kind_of(operand->node) == ast::Nodes::index_of<ast::DeclRef>()) &&
+                            in_.types.is<ast::TClass>(in_.canonical(operand->type));
         const bool allowed = slot_address != SlotAddress::none ? record_pointer(in_, operand->type)
-            : fixed || record || (generic_controller_ && in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
+            : fixed || record || double_element(operand->type) || (generic_controller_ && in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
                                     generic_identity(ast::without_cv(operand->type))) ||
               (admitted_scalar_object(in_, operand->type) &&
                                   pointer_depth(in_, operand->type) < max_pointer_depth);
@@ -3175,6 +3246,7 @@ private:
         // Only (*p).field and whole-object copy operands consume
         // a record lvalue here. Keep it out of scalar conversions.
         if (record_pointer(in_, operand->type) && !record_designator &&
+            !(saved_pointee == operand_at && at + 1 == operand_at) &&
             !(saved_site == operand_at && at == begin && kind() == Tk::r_paren &&
               pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period))
           return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
@@ -3589,6 +3661,7 @@ private:
       const bool bit_field = member && value->bit_width != 0;
       const bool simple = (discarded_root_ == start || enum_field || bit_field || buffer_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
+      const bool double_store = simple && double_element(type);
       const bool field_store = member && (simple || chained_fields);
       // Both lookups checked the compatible integer type. Keep the
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
@@ -3596,8 +3669,9 @@ private:
       const bool enum_store = simple && (member || local) && in_.types.is<ast::TEnum>(type);
       const bool callback_store = callback_pointer(type) &&
                                   (field_store || (simple && (local || dereferenced_slot(*value))));
+      const bool global = ast::kind_of(value->node) == ast::Nodes::index_of<ast::DeclRef>();
       const bool link_store = simple && record_pointer(in_, type) &&
-                              (member || local || dereferenced_slot(*value));
+                              (member || local || global || dereferenced_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
       // Its usual arithmetic conversions and store also apply to members.
       const bool field_compound = op != A::assign &&
@@ -3605,13 +3679,21 @@ private:
            (member && ast::cv_of(type) == ast::Cv::none &&
             (admitted_integer_value(in_, type) || pointer_field_step(type, start, kind()))));
       if ((value->member_declaration && !field_store && !field_compound) ||
-          (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
+          (!callback_store && !link_store && !enum_store && !double_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
       if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);
       if (stores.size() == max_depth) return failure_at(stores.front().operator_at, nested_too_deeply);
       stores.push_back({*value, op, start, pos_, depth});
       start = ++pos_;
+      if (double_store) {
+        depth = 1;
+        value = kind() == Tk::float_lit ? double_literal() : expression(depth);
+        if (!value) return value;
+        if ((!admitted_integer_object(in_, value->type) && !double_element(value->type)) || pos_ != end_)
+          return failure_at(start, unsupported_identifier_operand);
+        break;
+      }
       if (callback_store) {
         // N3096 §§6.3.2.3, 6.5.16.1. Check the whole operand before
         // converting it to the precise destination function pointer.
@@ -3648,12 +3730,16 @@ private:
           (region_.tokens[pos_ + 1].kind == Tk::kw_struct ||
            region_.tokens[pos_ + 1].kind == Tk::kw_const || region_.tokens[pos_ + 1].kind == Tk::kw_volatile ||
            (region_.tokens[pos_ + 1].kind == Tk::identifier && region_.tokens[pos_ + 2].kind == Tk::star));
-      if (link_store && (first_store_slot_ || member_cast) && discarded_root_ == stores.back().start) {
+      // N3096 §§6.3.2.3, 6.5.16.1. A global uses the same call
+      // conversion. Only the first store to an automatic updates the
+      // definite-assignment facts for local slots.
+      const bool global_call = global && named_call_start(pos_);
+      if (link_store && (first_store_slot_ || member_cast || global_call) && discarded_root_ == stores.back().start) {
         depth = 0;
         value = converted_record_store(type, depth, member_cast);
         if (!value) return value;
         converted_record = true;
-        if (!member_cast) {
+        if (first_store_slot_ && !member_cast && !global_call) {
           auto& written = *calls_->record_store->written;
           written.resize(calls_->locals.size());
           const auto& store = *calls_->record_store;
@@ -3759,7 +3845,11 @@ private:
       if (simple && local && discarded_root_ == stores.back().start && ast::is_pointer(in_, type) &&
           admitted_integer_object(in_, ast::pointee_of(in_, type)))
         row_assignment_site_ = start;
+      const auto outer_operand = record_operand_site_;
+      if (link_store && pos_ + 1 == end_ && kind() == Tk::identifier)
+        record_operand_site_ = pos_;
       value = expression(depth);
+      record_operand_site_ = outer_operand;
       row_assignment_site_ = outer_row;
       if (value && member && !direct_struct_field(stores.back().object.node)) {
         auto rhs = value->node;
@@ -3812,7 +3902,7 @@ private:
           if (ast::is_pointer(in_, value->type)) return failure_at(rhs, unsupported_identifier_operand);
         }
         if (target.op == A::assign) {
-          converted = integer_store_value(in_, builder_, *value, type);
+          converted = double_element(type) ? double_value(*value) : integer_store_value(in_, builder_, *value, type);
         } else if (pointer) {
           // The shared pointer operation scales the promoted offset.
           converted = convert_int_expression(builder_, *value, promote(*value));
@@ -4010,6 +4100,19 @@ private:
     comparison_site_ = saved_comparison;
     record_operand_site_ = saved_site;
     if (!left) return left;
+    // N3096 §§6.3.1.8, 6.5.9. A real array element can supply
+    // one equality operand. Reject other consumers before promotion.
+    if (double_element(left->type) && !(discarded_root_ == begin && kind() == Tk::equal)) {
+      if (addressed_group_ && *addressed_group_ < begin && kind() == Tk::r_paren) {
+        auto first = *addressed_group_;
+        while (first < begin && region_.tokens[first].kind == Tk::l_paren) ++first;
+        if (first == begin) return left;
+      }
+      const auto op = sema::common_binary_operator(kind());
+      if (!op || op->precedence != BinaryPrecedence::equality ||
+          minimum_precedence > std::to_underlying(op->precedence))
+        return failure(IntExpressionProblem::unsupported_infix_operator);
+    }
     while (const auto op = sema::common_binary_operator(kind())) {
       const auto precedence = std::to_underlying(op->precedence);
       if (precedence < minimum_precedence) break;
@@ -4018,6 +4121,16 @@ private:
       // N3096 §§6.3.2.1/4, 6.5.9. A visible function name on
       // the right decays before the usual callback compatibility check.
       auto right = [&]() -> Expression {
+        if (double_element(left->type)) {
+          right_depth = 1;
+          auto operand = kind() == Tk::float_lit ? double_literal() : unary(right_depth);
+          if (!operand) return operand;
+          if (!double_element(operand->type) && !admitted_integer_object(in_, operand->type))
+            return failure_at(right_at, IntExpressionProblem::unsupported_identifier_operand);
+          if (auto next = sema::common_binary_operator(kind()); next && std::to_underlying(next->precedence) > precedence)
+            return failure(IntExpressionProblem::unsupported_infix_operator);
+          return operand;
+        }
         if (op->precedence == BinaryPrecedence::equality && callback_pointer(left->type) &&
             left->member_declaration && kind() == Tk::identifier && predicate_name(precedence + 1) == pos_) {
           const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
@@ -4125,9 +4238,12 @@ private:
       }
       const bool comparison = op->precedence == BinaryPrecedence::equality ||
                               op->precedence == BinaryPrecedence::relational;
-      const auto [type, operand] = arithmetic_types(*left, *right, op->precedence == BinaryPrecedence::shift);
-      const auto lhs = convert_int_expression(builder_, *left, type);
-      const auto rhs = convert_int_expression(builder_, *right, operand);
+      const bool real = double_element(left->type);
+      const auto unqualified = ast::without_cv(left->type);
+      const auto [type, operand] = real ? std::pair{unqualified, unqualified}
+          : arithmetic_types(*left, *right, op->precedence == BinaryPrecedence::shift);
+      const auto lhs = real ? double_value(*left) : convert_int_expression(builder_, *left, type);
+      const auto rhs = real ? double_value(*right) : convert_int_expression(builder_, *right, operand);
       const auto result_type = comparison ? ast::builtin(in_, ast::Builtin::bool_) : type;
       const ast::ExprInfo info{result_type, ast::ValueCategory::prvalue, 0};
       // The operands are unsequenced, and the shared signed lowering carries their overflow
@@ -4158,8 +4274,8 @@ private:
   u32 frames_ = 0;
   u32 root_ = 0;
   std::optional<u32> assignment_site_;
-  std::optional<u32> measured_name_, measured_row_, measured_update_;
-  std::optional<u32> address_name_;
+  std::optional<u32> measured_name_, measured_row_, measured_update_, measured_pointee_;
+  std::optional<u32> address_name_, addressed_group_;
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;

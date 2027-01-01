@@ -15464,7 +15464,7 @@ void integer_member_store_sequences() {
       check(object(warm).has_value(), "a signed long field accepts an ordinary integer store");
       install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->packed = 3U; return 29; }");
       check(object(warm).has_value(), "a nonvolatile bit-field accepts a simple store");
-      check(reject("PacketRef", "box->rank = 3; box->missing = 1;", "missing", "no such C struct member in assignment"),
+      check(reject("PacketRef", "box->rank = 3; box->missing = 1;", "missing", "C record has no member with this name in assignment"),
             "an invalid later field prevents emission at the written source token");
       install(warm, std::string(include) + "int revise(PacketRef box, int mode) { box->flags += 2; return 29; }");
       check(object(warm).has_value(), "unsigned compound through a pointer typedef");
@@ -15956,7 +15956,7 @@ void guarded_member_stores() {
       reject("if (mode) { box->rank = 1; box->memo = 2; }", "2;",
              "C pointer member assignment requires a compatible pointer or null pointer constant");
       reject("if (missing) box->serial = 7UL;", "missing", "invalid or unsupported C expression");
-      reject("if (mode) box->missing = 7UL;", "missing", "no such C struct member in assignment");
+      reject("if (mode) box->missing = 7UL;", "missing", "C record has no member with this name in assignment");
       install(warm, program);
       pl::Session repaired;
       definitions(repaired, layout);

@@ -2294,8 +2294,14 @@ void sizeof_typedef_names() {
               ast::int_value(in, target, size, 4),
           "sizeof(Qualified) converts the four-byte size_t constant to int");
   }
-  reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
-  reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
+  {
+    const auto input = pp::preprocess(session,
+        "typedef float Real; typedef float *FP; static_assert(sizeof(Real) == 4); "
+        "static_assert(sizeof(FP) == sizeof(void *)); int probe(void) { return sizeof(Real) + sizeof(FP); }", file);
+    const auto result = analyze(input.region);
+    check(input.diags.empty() && result && result->size() == 1 && result->front().definition,
+          "sizeof on real and pointer typedefs uses the common target layout");
+  }
   reject("int probe(void) { return sizeof(Row); } typedef int Row[3];", "Row", unresolved_identifier);
   reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "n", unresolved_identifier);
   reject("int f(void) { return sizeof(int[]); }", "]", unsupported_sizeof_operand);
@@ -10939,7 +10945,6 @@ void record_definitions() {
   reject("union Tag; struct Box { struct Tag *member; };", "Tag", conflicting_tag_kind, true);
   reject("typedef int Alias; typedef union Tag { int value; } Alias;", "Alias", conflicting_typedef_type, true);
   reject("typedef union Tag { int code; long code; } Alias;", "code", duplicate_member, true);
-  reject("union Tag { struct { int n; } child; };", "struct", unsupported_record_member);
   reject("union Tag *lookup(void);", "union", unsupported_declaration_specifier);
   reject("typedef union Tag *Pointer;", "*", unsupported_typedef_declarator);
   reject("typedef union Tag Alias; typedef Alias *Pointer;", "*", unsupported_typedef_declarator);
@@ -10997,7 +11002,9 @@ void record_definitions() {
            FlexibleCase{"struct R { int n; void *tail[]; };", Tail::pointer},
            FlexibleCase{"typedef struct Event Frozen; struct Slots { int n; Frozen *tail[]; };", Tail::link},
            FlexibleCase{"struct Item { int x; }; struct Box { int n; struct Item tail[]; };", Tail::record},
-           FlexibleCase{"struct Bits { unsigned int used : 3; char tail[]; };", Tail::character}}) {
+           FlexibleCase{"struct Bits { unsigned int used : 3; char tail[]; };", Tail::character},
+           FlexibleCase{"struct S { struct { int i; }; char tail[]; }; "
+                        "static_assert(__builtin_offsetof(struct S, tail) == 4);", Tail::character}}) {
     pp::Session session(host, config);
     ast::Interners in;
     std::pmr::monotonic_buffer_resource arena;
@@ -11038,9 +11045,11 @@ void record_definitions() {
           unit->records[1].members.size() == 2 && unit->records[1].members[0].type == unit->records[0].type &&
           unit->records[2].members.size() == 2, text);
   }
-  reject("struct Packet { char bytes[]; };", "[", unsupported_flexible_member);
-  reject("struct Packet { unsigned int : 3; char bytes[]; };", "[", unsupported_flexible_member);
+  // #4971. N3096 §6.7.2.1/3,29. An unnamed bit-field contributes no name.
+  reject("struct Packet { char bytes[]; };", "[", flexible_member_without_prefix);
+  reject("struct Packet { unsigned int : 3; char bytes[]; };", "[", flexible_member_without_prefix);
   reject("struct Packet { int n; char bytes[]; int x; };", "[", unsupported_flexible_member);
+  reject("typedef union { int value; char tail[]; } Value;", "[", flexible_member_in_union);
   reject("struct Packet { int n; char bytes[]; }; struct Packet { int n; char bytes[1]; };",
          "Packet", incompatible_struct_definition, true);
   reject("struct Packet { int n; char bytes[]; }; struct Owner { struct Packet value; };",
@@ -11049,7 +11058,6 @@ void record_definitions() {
          "Packet values", flexible_record_element);
   reject("struct Packet { int n; char bytes[]; }; union Envelope { struct Packet value; int id; }; "
          "struct Owner { union Envelope nested; };", "union Envelope nested", flexible_record_element);
-  reject("typedef union { int value; char tail[]; } Value;", "[", unsupported_flexible_member);
   reject("struct Opaque; typedef union { struct Opaque entry; int id; } Value;",
          "struct Opaque entry", incomplete_record_member, true, "Opaque;");
   // #3756. N3096 §6.7.2.1 and N3220 §6.7.3.2. Port the independent
@@ -11312,10 +11320,8 @@ void record_definitions() {
   }
   reject("typedef struct { union { int code; int code; } child; } Box;", "code", duplicate_member, true);
   reject("typedef union { struct { int x; } item; int item; } Box;", "item", duplicate_member, true);
-  reject("typedef struct { union { int x; }; } Box;", "; } Box", unsupported_member_declarator);
   reject("typedef struct { union { int x; } *child; } Box;", "*child", unsupported_member_declarator);
   reject("typedef struct { union { int x; } child[3]; } Box;", "[", unsupported_member_declarator);
-  reject("union Box { struct { int x; } child; };", "struct", unsupported_record_member);
   // #4794. A repeated definition has fresh leaf bindings even before
   // compatibility with the first definition has been checked.
   reject("struct S { struct { int x; }; }; struct S { struct { int y; }; int y; };",
@@ -11339,8 +11345,46 @@ void record_definitions() {
             !unit && input.region.site(unit.error().at.offset).offset == text.rfind("A")), text);
     }
   }
-  reject("typedef struct { union { struct { int x; } inner; } child; } Box;",
-         "struct { int", unsupported_record_member);
+  // #4968–#4970. Only unnamed children contribute names to the enclosing scope.
+  reject("struct S { int x; union { struct { int x; }; }; };", "x", duplicate_member, true);
+  reject("struct S { union { struct { int x; }; struct { int x; }; }; };", "x", duplicate_member, true);
+  reject("struct S { union { struct { int n; } w; }; int w; };", "w", duplicate_member, true);
+  reject("struct S { union { struct { int x; } *child; }; };", "*child", unsupported_member_declarator);
+  {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
+    };
+    for (const auto text : {
+             "union Tag { struct { int n; } child; }; static_assert(sizeof(union Tag) == 4);",
+             "typedef struct { union { int x; }; } Box; static_assert(__builtin_offsetof(Box, x) == 0);",
+             "typedef struct { union { struct { int x; } inner; } child; } Box; static_assert(sizeof(Box) == 4);",
+             "struct S { union { struct { int x; }; struct { int x; } w; }; }; "
+             "static_assert(__builtin_offsetof(struct S, x) == 0 && __builtin_offsetof(struct S, w.x) == 0);"}) {
+      const auto input = pp::preprocess(session, text, file);
+      check(input.diags.empty() && analyze(input.region).has_value(), text);
+    }
+    const std::string example = "struct v { union { struct { int i, j; }; struct { long k, l; } w; }; int m; } v1; ";
+    for (const auto body : {"int f(void) { v1.i = 2; return v1.i; }", "long g(void) { v1.w.k = 5; return v1.w.k; }"}) {
+      const auto input = pp::preprocess(session, example + body, file);
+      check(input.diags.empty() && analyze(input.region).has_value(), body);
+    }
+    const auto bad = example + "void f(void) { v1.k = 3; }";
+    const auto input = pp::preprocess(session, bad, file);
+    const auto result = analyze(input.region);
+    check(input.diags.empty() && !result && input.region.site(result.error().at.offset).offset == bad.rfind("k"),
+          "a named child's private field is unavailable at the outer member use");
+    for (unsigned depth : {16u, 17u}) {
+      std::string text = "int leaf;";
+      for (unsigned n = 1; n < depth; ++n) text = "struct { " + text + " };";
+      text = "struct Root { " + text + " };";
+      const auto tokens = pp::preprocess(session, text, file);
+      const auto parsed = analyze(tokens.region);
+      check(tokens.diags.empty() && parsed.has_value() == (depth == 16), text);
+    }
+  }
   // #3654. N3096 §§6.2.3, 6.7.2.1, 6.7.2.3 and 6.7.8.
   // A prior ordinary alias supplies the source of an incomplete type.
   reject("typedef struct Item Element; struct Item { const Element self; };",

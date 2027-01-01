@@ -294,6 +294,7 @@ title = "Scopes of identifiers, type names, and compound literals"
 scope = "leaf"
 owner = 3420
 tests = [
+  "allocation-initializer/hidden.run.c",
   "returned-callback-definitions/inner.reject.c",
   "returned-callback-definitions/shadow.reject.c",
   "alias-objects/for-scope.run.c",
@@ -2482,6 +2483,10 @@ scope = "leaf"
 owner = 3418
 related = [3423]
 tags = ["implementation-defined"]
+tests = [
+  "double-elements-literals/finite.run.c",
+  "double-elements-literals/suffix.reject.c",
+]
 
 [[clauses]]
 id = "6.4.4.4"
@@ -2763,6 +2768,8 @@ title = "Array subscripting"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-elements-stores/index.reject.c",
+  "double-elements-stores/flexible.run.c",
   "address-offsets/block.run.c",
   "address-offsets/parameter.reject.c",
   "address-offsets/strings.run.c",
@@ -2993,6 +3000,10 @@ scope = "leaf"
 owner = 3419
 related = [3421, 3424]
 tests = [
+  "allocation-arguments/guards.run.c",
+  "allocation-arguments/incompatible.reject.c",
+  "allocation-arguments/release.run.c",
+  "allocation-initializer/evaluated.reject.c",
   "returned-callback-abi/arity.reject.c",
   "returned-callback-abi/direct-caller/apply.run.c",
   "returned-callback-abi/direct-provider/apply.run.c",
@@ -3343,6 +3354,9 @@ title = "Structure and union members"
 scope = "leaf"
 owner = 3420
 tests = [
+  "nested-anonymous-fields/addresses.accept.c",
+  "nested-anonymous-fields/constant.reject.c",
+  "nested-anonymous-fields/hidden.reject.c",
   "callback-guards/comparisons.run.c",
   "callback-member-call/dispatch.run.c",
   "callback-member-call/invoke.run.c",
@@ -3878,6 +3892,9 @@ title = "Address and indirection operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-addresses-formation/constant.reject.c",
+  "double-addresses-formation/fixed.run.c",
+  "double-addresses-formation/qualified.accept.c",
   "address-offsets/block.run.c",
   "address-offsets/parameter.reject.c",
   "address-offsets/scalar.run.c",
@@ -4088,6 +4105,10 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "allocation-initializer/incomplete.reject.c",
+  "allocation-initializer/local.run.c",
+  "allocation-sizes/invalid.reject.c",
+  "allocation-sizes/measure.run.c",
   "array-address/effects.run.c",
   "array-address/generic.run.c",
   "array-address/grouped.run.c",
@@ -4419,6 +4440,7 @@ title = "Multiplicative operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-elements-comparisons/remainder.reject.c",
   "expressions/callback-pointer-return/callback-result.run.c",
   "expressions/integer-enum-args/calls.run.c",
   "expressions/integer-enum-args/hidden.reject.c",
@@ -4599,6 +4621,8 @@ title = "Equality operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-elements-comparisons/allocated.run.c",
+  "double-elements-comparisons/fixed.run.c",
   "opaque-pointer-objects/distinct.reject.c",
   "opaque-pointer-objects/equal.run.c",
   "opaque-pointer-objects/nonzero.reject.c",
@@ -5077,6 +5101,20 @@ title = "Simple assignment"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-addresses-locals/local.run.c",
+  "double-addresses-locals/discard.reject.c",
+  "double-addresses-locals/incompatible.reject.c",
+  "double-addresses-stores/capacities.run.c",
+  "double-addresses-stores/readonly.reject.c",
+  "double-elements-stores/constant.reject.c",
+  "double-elements-stores/global.run.c",
+  "allocation-stores/calls.run.c",
+  "allocation-stores/discard.reject.c",
+  "allocation-stores/hiding.run.c",
+  "nested-anonymous-stores/active.run.c",
+  "nested-anonymous-stores/global-prefix.run.c",
+  "nested-anonymous-stores/hidden.reject.c",
+  "nested-anonymous-stores/prefix.run.c",
   "address-offsets/loss.reject.c",
   "array-expressions/pointer.reject.c",
   "atomic/core-operations.run.c",
@@ -6278,6 +6316,13 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "flexible-member-errors/middle.reject.c",
+  "flexible-member-errors/named.accept.c",
+  "flexible-member-errors/owner.reject.c",
+  "flexible-member-errors/promoted.accept.c",
+  "flexible-member-errors/sole.reject.c",
+  "nested-anonymous-layout/duplicate.reject.c",
+  "nested-anonymous-layout/layout.accept.c",
   "inline-union-tagless/distinct.reject.c",
   "inline-union-tagless/excess.reject.c",
   "inline-union-tagless/tagless-union.run.c",

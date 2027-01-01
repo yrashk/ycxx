@@ -188,7 +188,7 @@ void resident(const std::optional<std::filesystem::path>& output) {
   source(warm, file, invalid);
   const auto& diagnosed = warm.get<pl::TuFront>(tu);
   check(diagnosed.has_errors() && diagnosed.messages.size() == 1 &&
-        diagnosed.messages.front().text == "C assignment requires a supported modifiable integer or pointer lvalue" &&
+        diagnosed.messages.front().text == "C assignment requires a supported modifiable scalar lvalue" &&
         diagnosed.messages.front().offset == invalid.rfind("= 1") && !image(warm),
         "the result of a C compound assignment cannot designate another store");
   // [expr.assign] gives the same expression an lvalue result. Change only

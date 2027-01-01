@@ -238,12 +238,12 @@ struct StructMember {
   struct Enclosing {
     sema::FieldRec field;
     ast::u32 ordinal;
-    ast::u64 leaf_offset;
   };
   sema::FieldRec field;
   ast::u32 ordinal, declaration_token;
   std::optional<ast::QualType> enum_integer = std::nullopt;
-  std::optional<Enclosing> enclosing{};
+  std::vector<Enclosing> enclosing{};
+  ast::u64 offset = 0;  // Includes physical anonymous fields.
 };
 struct StructureCopyLimits {
   std::optional<ast::u32> const_member;
@@ -373,6 +373,9 @@ bool record_double_pointer(const ast::Interners& in, ast::QualType type);
 // Result types supported for direct functions forwarding opaque record pointers.
 bool admits_record_forwarding(const ast::Interners& in, ast::QualType result);
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
+// Automatic pointer slots also hold addresses of double elements.
+// This does not extend prototype or file-scope object admission.
+bool admitted_local_pointer(const ast::Interners& in, ast::QualType type);
 // One past the full phase-5 run, including continued source tokens.
 std::optional<ast::u32> ordinary_string_end(const pp::Region& region, ast::u32 at);
 // Unqualified integer values shared by parameters, results and scalar locals.

@@ -561,13 +561,13 @@ int main() {
   expect_failure("sizeof(unsigned float)", IntExpressionProblem::invalid_sizeof_type, 3);
   expect_failure("sizeof(const)", IntExpressionProblem::invalid_sizeof_type, 3);
   expect_failure("sizeof(int", IntExpressionProblem::expected_close_paren, 3);
-  expect_failure("sizeof(float)", IntExpressionProblem::unsupported_sizeof_operand, 2);
+  literal(normalize("sizeof(float)"), 4, target.size_type);
   expect_failure("sizeof(1 + )", IntExpressionProblem::expected_expression, 4);
   expect_failure("sizeof value", IntExpressionProblem::unresolved_identifier, 1);
   expect_failure("sizeof(2 + value)", IntExpressionProblem::unresolved_identifier, 4);
   expect_failure("sizeof(void *", IntExpressionProblem::expected_close_paren, 4);
   expect_failure("sizeof(int *name)", IntExpressionProblem::unsupported_sizeof_operand, 4);
-  expect_failure("sizeof(float *)", IntExpressionProblem::unsupported_sizeof_operand, 2);
+  literal(normalize("sizeof(float *)"), 8, target.size_type);
   expect_failure("(int)", IntExpressionProblem::expected_expression, 3);
   expect_failure("(unsigned short 7", IntExpressionProblem::expected_close_paren, 3);
   expect_failure("(int *) 7", IntExpressionProblem::nonzero_null_pointer_cast, 4);

@@ -6026,6 +6026,224 @@ void extern_record_edits(const ast::Target& target, ast::Compatibility mode) {
         "removing completion and definition restores the declaration-only image");
 }
 
+// #4976–#4978. N3096 §§6.4.4.2, 6.5.2.1, 6.5.9, 6.5.16.1 and 6.7.2.1/20.
+void double_member_elements(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  const std::string fixed = "struct Sample { int n; double d[2]; };\n";
+  const std::string flexible = "struct Sample { int n; double d[]; };\n";
+  const std::string body =
+      "int put(struct Sample *p, int i) { p->d[i++] = 4.2; return i; }\n"
+      "int convert(struct Sample *p, int i) { p->d[i] = 42; return i; }\n"
+      "int differs(const struct Sample *p, int i) { return p->d[i] != 8.; }\n"
+      "int address(const struct Sample *p, int i) { const double *view = &(p->d[i++]); return i; }\n"
+      "int indirect(struct Sample *p, int i) { double *dp = &p->d[i++]; *dp = 42; return i; }\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto inspect = [&](pl::Session& s, bool tail) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 5 ||
+        s.get<Probe>(tu) != Probe::Value{{tail ? 8u : 24u, 8, 0, 8}}) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto real = ast::builtin(in, ast::Builtin::double_);
+    const auto literal = [&](ast::NodeId id, std::uint64_t bits) {
+      if (!tree.is<ast::Literal>(id)) return false;
+      const auto value = tree.get<ast::Literal>(id);
+      return value.info.type == real && value.value == ast::float_value(in, target, real, ast::Bits128{bits, 0});
+    };
+    for (unsigned i = 0; i < unit.functions.size(); ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.empty()) return false;
+      const bool takes_address = i >= 3, indirect = i == 4;
+      if (takes_address) {
+        const auto slots = in.seqs.elements(fn.body.locals);
+        const auto element = indirect ? real : ast::with_cv(real, ast::Cv::const_);
+        if (slots.size() != 3 || slots.back().type != ast::pointer_to(in, element) ||
+            !tree.is<ast::LocalVar>(slots.back().decl) ||
+            tree.get<ast::LocalVar>(slots.back().decl).init.id == ast::NodeId::none) return false;
+      }
+      if (i == 2) {
+        if (!tree.is<ast::Return>(stmts.front().id)) return false;
+        const auto result = tree.get<ast::Return>(stmts.front().id).value.id;
+        if (!tree.is<ast::ImplicitConversion>(result)) return false;
+        const auto truth = tree.get<ast::ImplicitConversion>(result);
+        if (truth.conversion != ast::ConversionKind::integral || !tree.is<ast::Binary>(truth.operand.id)) return false;
+        const auto cmp = tree.get<ast::Binary>(truth.operand.id);
+        if (cmp.op != ast::BinaryOp::ne || !literal(cmp.rhs.id, 0x4020000000000000ULL) ||
+            !tree.is<ast::ImplicitConversion>(cmp.lhs.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cmp.lhs.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != real) return false;
+      } else if (!takes_address || indirect) {
+        const unsigned index = indirect ? 1 : 0;
+        if (stmts.size() <= index || !tree.is<ast::ExprStmt>(stmts[index].id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts[index].id).expr.id;
+        if (!tree.is<ast::ImplicitConversion>(expr)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr);
+        if (!tree.is<ast::ScalarAssign>(discard.operand.id)) return false;
+        const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+        if (store.op != ast::AssignOp::assign || store.info.type != real) return false;
+        if (i == 0) {
+          if (!literal(store.rhs.id, 0x4010cccccccccccdULL)) return false;
+        } else {
+          if (!tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+          const auto cast = tree.get<ast::ImplicitConversion>(store.rhs.id);
+          if (cast.conversion != ast::ConversionKind::floating_integral || cast.info.type != real ||
+              !tree.is<ast::Literal>(cast.operand.id) || tree.get<ast::Literal>(cast.operand.id).value !=
+                  ast::int_value(in, target, ast::Builtin::int_, 42)) return false;
+        }
+      }
+      const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lowered.body || !ir::verify(*lowered.body)) return false;
+      const auto& g = *lowered.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      const bool increments = i == 0 || takes_address;
+      if (count(ir::Op::add) != increments || count(ir::Op::ptr_add) != 1 || count(ir::Op::fcmp) != (i == 2))
+        return false;
+      unsigned accesses = 0, updates = 0, indirect_stores = 0;
+      std::optional<ir::ValueId> saved, reloaded;
+      for (auto node : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(node).op;
+        if (op != ir::Op::store && op != ir::Op::load) continue;
+        const auto args = g.operands_of(node);
+        if (op == ir::Op::store) {
+          const auto value = g.value(args.back());
+          if (!value.param && g.node(ir::NodeId(value.def)).op == ir::Op::add) ++updates;
+          if (!value.param && g.node(ir::NodeId(value.def)).op == ir::Op::ptr_add) saved = args[1];
+          if (takes_address && value.type == ir::Ty::of(real)) {
+            if (args[1] != reloaded) return false;
+            ++indirect_stores;
+          }
+        } else if (takes_address) {
+          const auto result = g.results_of(node).back();
+          if (g.value(result).type == ir::Ty::of(real)) return false;
+          if (args[1] == saved) reloaded = result;
+        }
+        const auto address = g.value(args[1]);
+        if (address.param || g.node(ir::NodeId(address.def)).op != ir::Op::ptr_add) continue;
+        if (op != (i == 2 ? ir::Op::load : ir::Op::store) ||
+            g.imms_of(ir::NodeId(address.def)).front() != std::to_underlying(real) ||
+            g.value(i == 2 ? g.results_of(node).back() : args.back()).type != ir::Ty::of(real)) return false;
+        ++accesses;
+      }
+      if (accesses != !takes_address || saved.has_value() != takes_address ||
+          updates != increments || indirect_stores != indirect) return false;
+    }
+    return true;
+  };
+  pl::Session warm;
+  for (const auto* declaration : {&fixed, &flexible, &fixed}) {
+    pl::Session cold;
+    for (auto* s : {&warm, &cold}) {
+      s->set_source(tu, "sample.c", *declaration + body, "sample.o", {}, config);
+      check(s->get<pl::Tu>({tu}).object && inspect(*s, declaration == &flexible), *declaration);
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "changing the array bound preserves double element operations across sessions");
+  }
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "sample.cpp", fixed + body, "sample.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts fixed-array addresses, stores and comparison");
+}
+
+// #4972–#4975. N3096 §§6.2.1, 6.5.3.4, 6.5.16.1 and 6.7.2.1/23.
+void record_pointer_allocation(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const std::string declarations =
+      "extern int *p; void *reserve(unsigned long); void release(void *);\n";
+  const std::string record = "struct Packet { long key; int count; };\n";
+  const std::string local =
+      "int measure(void) { struct Packet *p = reserve(sizeof(*p) + sizeof(double)); return 0; }\n";
+  const std::string globals =
+      "struct Packet *active; extern struct Packet *other;\n"
+      "void acquire(void) { active = reserve(sizeof(struct Packet) + 64); }\n"
+      "void transfer(void) { *active = *other; }\n"
+      "void drop(void) { release(active); }\n";
+  const auto text = declarations + record + local + globals;
+  pl::Session s;
+  const auto install = [&](const std::string& code) {
+    s.set_source(tu, "allocate.c", code, "allocate.o", {}, config);
+  };
+  install(text);
+  const auto inspect = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 4 || unit.variables.size() != 1) return false;
+    const auto active = std::ranges::find(unit.entities, std::string_view("active"), &pl::Entity::name);
+    const auto other = std::ranges::find(unit.entities, std::string_view("other"), &pl::Entity::name);
+    if (active == unit.entities.end() || other == unit.entities.end() || active->id != unit.variables.front().entity ||
+        active->id == other->id || active->type != other->type) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 1 || slots.front().type != active->type || !tree.is<ast::LocalVar>(slots.front().decl))
+      return false;
+    auto init = tree.get<ast::LocalVar>(slots.front().decl).init.id;
+    if (tree.is<ast::ImplicitConversion>(init)) init = tree.get<ast::ImplicitConversion>(init).operand.id;
+    if (!tree.is<ast::Call>(init)) return false;
+    const auto args = tree.children(tree.get<ast::Call>(init).args);
+    if (args.size() != 1 || !tree.is<ast::Binary>(args.front().id)) return false;
+    const auto sum = tree.get<ast::Binary>(args.front().id);
+    const auto size = ast::builtin(in, target.size_type);
+    const auto literal = [&](ast::NodeId id, unsigned bytes) {
+      return tree.is<ast::Literal>(id) && tree.get<ast::Literal>(id).info.type == size &&
+             tree.get<ast::Literal>(id).value == ast::int_value(in, target, size, bytes);
+    };
+    if (sum.op != ast::BinaryOp::add || sum.info.type != size || !literal(sum.lhs.id, 16) ||
+        !literal(sum.rhs.id, 8)) return false;
+    for (unsigned i = 0; i < unit.functions.size(); ++i) {
+      const auto& lowered = s.get<pl::FunctionIr>({tu, unit.functions[i].entity});
+      if (!lowered.body || !ir::verify(*lowered.body)) return false;
+      const auto& g = *lowered.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      const auto node = [&](ir::Op op) {
+        return ir::NodeId(std::ranges::find(g.nodes, op, &ir::Node::op) - g.nodes.begin());
+      };
+      if (count(ir::Op::call) != (i != 2) || count(ir::Op::load) != (i == 2 ? 2 : i == 3 ? 1 : 0)) return false;
+      const auto global = [&](ir::ValueId address, ast::EntityId expected) {
+        if (g.value(address).param) return false;
+        const auto base = ir::NodeId(g.value(address).def);
+        return g.node(base).op == ir::Op::global && g.imms_of(base).front() == std::to_underlying(expected);
+      };
+      if (i == 0 && count(ir::Op::global)) return false;
+      if (i == 1 && (count(ir::Op::store) != 1 || !global(g.operands_of(node(ir::Op::store))[1], active->id)))
+        return false;
+      if (i == 3 && !global(g.operands_of(node(ir::Op::load))[1], active->id)) return false;
+      if (i == 2) {
+        if (count(ir::Op::copy) != 1) return false;
+        const auto inputs = g.operands_of(node(ir::Op::copy));
+        for (unsigned j : {1u, 2u}) {
+          if (g.value(inputs[j]).param) return false;
+          const auto load = ir::NodeId(g.value(inputs[j]).def);
+          if (g.node(load).op != ir::Op::load ||
+              !global(g.operands_of(load)[1], j == 1 ? active->id : other->id)) return false;
+        }
+      }
+    }
+    return true;
+  };
+  const auto object = s.get<pl::Tu>({tu}).object;
+  check(object && inspect(), "measure the new pointee without a load and copy from other into active");
+  install(declarations + "struct Packet;\n" + local);
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
+        "the shadowed int pointer cannot supply a size for an incomplete Packet");
+  install(text);
+  check(object && s.get<pl::Tu>({tu}).object == object, "restoring the record restores the allocation and copy");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "allocate.cpp", record + "extern int *p; Packet *reserve(unsigned long); void release(void *);\n" +
+                 local + globals, "allocate.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "a typed C++ allocator supports the same sizeof, copy and release");
+}
+
 // #4690. N3096 §§6.2.1, 6.3.2.1, 6.5.2.3 and 6.5.9.
 // A file-scope dot receiver supplies the address of the selected field.
 void published_record_reads(const ast::Target& target, ast::Compatibility mode) {
@@ -6141,7 +6359,37 @@ void published_record_reads(const ast::Target& target, ast::Compatibility mode) 
   };
   reject(prefix + "int f(int published) { return published.marker; }", "published.");
   reject(include + "int f(void) { return published.marker; } struct Table published = {};", "published.");
-  reject(prefix + "int f(void) { published.marker = 3; return 0; }", "published.");
+  // #4970. N3096 §§6.5.2.3 and 6.5.16.1. The store must follow
+  // marker when a header edit moves it away from the start of Table.
+  const auto write = "int f(void) { published.marker = 3; return 0; }";
+  const auto stores_marker = [&](const std::string& layout, unsigned ordinal) {
+    install(warm, prefix + write, layout);
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    const auto global = std::ranges::find(unit.entities, std::string_view("published"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || global == unit.entities.end() ||
+        !warm.get<pl::Tu>({tu}).object) return false;
+    const auto& lowered = warm.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& g = *lowered.body;
+    for (auto op : {ir::Op::global, ir::Op::ptr_member, ir::Op::store})
+      if (std::ranges::count(g.nodes, op, &ir::Node::op) != 1) return false;
+    const auto node = [&](ir::Op op) {
+      return ir::NodeId(std::ranges::find(g.nodes, op, &ir::Node::op) - g.nodes.begin());
+    };
+    const auto base = node(ir::Op::global);
+    const auto address = node(ir::Op::ptr_member);
+    const auto store = g.operands_of(node(ir::Op::store));
+    const auto value = g.value(store.back());
+    const auto three = ast::int_value(warm.interners(), target, ast::Builtin::int_, 3);
+    return g.imms_of(base).front() == std::to_underlying(global->id) &&
+           g.operands_of(address).front() == g.results_of(base).front() &&
+           g.imms_of(address).back() == ir::encode({ir::Step::field, ordinal}) &&
+           store[1] == g.results_of(address).front() && !value.param &&
+           g.node(ir::NodeId(value.def)).op == ir::Op::const_ &&
+           g.imms_of(ir::NodeId(value.def)).front() == std::to_underlying(three);
+  };
+  check(stores_marker(initial, 0) && stores_marker(moved, 3), "store 3 through the current published.marker address");
+  reject(include + "static const struct Table published = {}; " + write, "marker");
   const auto unstable = std::string(initial).insert(initial.find("fallback"), "volatile ");
   const auto pointer_read = include + "extern struct Table published; int f(void) { return published.fallback == 0; }";
   install(warm, pointer_read, unstable);
@@ -11523,8 +11771,58 @@ void tagged_inline_record_members(const ast::Target& target, ast::Compatibility 
   check(!warm.get<pl::TuFront>(unit).has_errors() &&
         warm.get<Probe>(unit) == Probe::Value{{4, 4, 0}, {4, 4, 0}},
         "an anonymous member still has a physical child type and enclosing field");
-  rejects("struct Bundle { struct { struct { int code; } deep; } first; };\n");
-  rejects("union Bundle { struct { int code; } first; };\n");
+  enum_source(warm, unit, "struct Bundle { struct { struct { int code; } deep; } first; };\n", target, mode);
+  check(warm.get<Probe>(unit) == Probe::Value{{4, 4, 0}, {4, 4, 0}, {4, 4, 0}},
+        "each named child has its own layout");
+  enum_source(warm, unit, "union Bundle { struct { int code; } first; };\n", target, mode);
+  check(warm.get<Probe>(unit) == Probe::Value{{4, 4, 0}, {4, 4, 0}},
+        "a union can contain a named tagless structure");
+
+  // #4968–#4969. The two anonymous hops remain physical. The named
+  // alternative requires an explicit projection even with a const receiver.
+  const std::string nested =
+      "struct Bundle { char lead; union { struct { int i, j; }; struct { long k, l; } w; }; int m; };\n"
+      "int left(const struct Bundle *p) { return p->j; }\n"
+      "long right(const struct Bundle *p) { return p->w.l; }\n";
+  enum_source(warm, unit, nested, target, mode);
+  const auto paths = [&] {
+    const auto& result = warm.get<pl::TuUnit>(unit);
+    const auto& shapes = warm.get<pl::UnitShapes>(unit).classes;
+    const Probe::Value layout{{8, 4, 0, 4}, {16, 8, 0, 8}, {16, 8, 0, 0}, {32, 8, 0, 8, 24}};
+    if (result.front_failed || result.functions.size() != 2 || warm.get<Probe>(unit) != layout ||
+        shapes.size() != 4 || !shapes[2].union_ || shapes[0].entity == shapes[1].entity) return false;
+    for (const auto& [use, first] : std::array{
+             std::pair{nested.rfind("j;"), nested.find("j;")}, std::pair{nested.rfind("w.l"), nested.find("w;")},
+             std::pair{nested.rfind("l;"), nested.find("l;")}}) {
+      const auto site = warm.get<pl::DefinitionAt>({unit, pp::path_id("tags.c"), ast::u32(use)});
+      if (!site || site->path != "tags.c" || site->offset != first) return false;
+    }
+    auto& in = warm.interners();
+    const auto& tree = in.ast;
+    for (unsigned n : {0u, 1u}) {
+      const auto& fn = result.functions[n];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+      const auto value = tree.get<ast::Return>(stmts.front().id).value.id;
+      if (!tree.is<ast::ImplicitConversion>(value)) return false;
+      auto id = tree.get<ast::ImplicitConversion>(value).operand.id;
+      const auto leaf = ast::builtin(in, n ? ast::Builtin::long_ : ast::Builtin::int_);
+      const auto child = in.intern_type(ast::TClass{shapes[n].entity});
+      const auto overlay = in.intern_type(ast::TClass{shapes[2].entity});
+      const std::array<ast::QualType, 3> types{leaf, child, overlay};
+      const std::array ordinals{1u, n, 1u};
+      for (unsigned i = 0; i < types.size(); ++i) {
+        if (!tree.is<ast::Member>(id)) return false;
+        const auto member = tree.get<ast::Member>(id);
+        if (member.field != ordinals[i] || member.arrow != (i == 2) ||
+            member.info.type != in.qualified(types[i], ast::Cv::const_)) return false;
+        id = member.object.id;
+      }
+    }
+    return true;
+  };
+  check(paths(), "qualified member paths traverse the padded parent, overlapping alternatives and distinct leaves");
 
   const std::string definition = "struct Bundle { struct { int code; } first; };\n";
   if (mode == ast::Compatibility::clang) {
@@ -12055,6 +12353,8 @@ int main() {
       bool_bit_field_edits(*target, mode);
       for (bool nested : {false, true}) record_value_edits(*target, mode, nested);
       published_record_reads(*target, mode);
+      record_pointer_allocation(*target, mode);
+      double_member_elements(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);
       static_pointer_initializers(*target, mode);

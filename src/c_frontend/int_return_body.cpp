@@ -407,7 +407,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
-      if (admitted_integer_value(in, ast::without_cv(type)) || admitted_call_pointer(in, type) ||
+      if (admitted_integer_value(in, ast::without_cv(type)) || admitted_local_pointer(in, type) ||
           in.types.is<ast::TEnum>(type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
@@ -584,7 +584,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return kind(at) == kw_struct || kind(at) == kw_union || kind(at) == kw_enum || kind(at) == kw_typedef ||
            kind(at) == kw_extern || (statics && kind(at) == kw_static) ||
-           kind(at) == kw_int || kind(at) == kw_long ||
+           kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_double ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
            kind(at) == kw_bool || kind(at) == kw_const || kind(at) == kw_void ||
            (kind(at) == identifier && (object_alias(at) || record_alias(at)));
@@ -1300,14 +1300,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (kind(++pos) != identifier) return failure(unsupported_local_initializer, pos);
         const auto field = lookup_member->find(record.type, name_at(pos), record.union_);
         if (!field) return failure(unsupported_local_initializer, pos);
-        if (field->enclosing) {
+        if (!field->enclosing.empty()) {
           // N3096 §§6.7.2.1, 6.7.10. Enter the physical anonymous
           // member, then let its own cursor consume the written name.
           // The child records the leaf declaration and resumes at its
           // successor. A union instead exhausts its single slot.
-          if (is_static || record.union_ || field->enclosing->ordinal >= record.members.size())
+          if (is_static || record.union_ || field->enclosing.front().ordinal >= record.members.size())
             return failure(unsupported_local_initializer, pos);
-          i = field->enclosing->ordinal;
+          i = field->enclosing.front().ordinal;
           --pos;
           chained = true;
         } else {
@@ -1985,7 +1985,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         pos = suffix - 1;
         type = bind_row_pointer(in, type, *row);
       }
-      const bool pointer = tagged ? ast::is_pointer(in, type) : admitted_call_pointer(in, type);
+      const bool pointer = tagged ? ast::is_pointer(in, type)
+                           : storage == eof ? admitted_local_pointer(in, type) : admitted_call_pointer(in, type);
       if (type != base && !pointer) return failure(unsupported_local_declarator, declarator);
       const auto name_token = *site;
       const auto name = name_at(name_token);
@@ -2123,7 +2124,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // access, including initialization. Only the value loses cv.
       const bool volatile_integer = !array && !is_static && kind(pos) == equal &&
           sema::Types::is_volatile(type) && admitted_integer_value(in, ast::without_cv(type));
-      if (!tagged && !enumeration && !callback && !volatile_integer &&
+      if (!tagged && !enumeration && !callback && !volatile_integer && !(pointer && !array) &&
           !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). An automatic
@@ -2227,7 +2228,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                          (kind(expression_at) == int_lit || kind(expression_at) == kw_nullptr);
     // N3096 §§6.5.4, 6.8.6.4. A cast call supplies a complete return
     // expression. Leave its type-name and operand to expression analysis.
-    if (returns_record_pointer && !literal && kind(expression_at) != l_paren) {
+    // A file-scope record has static storage duration. Its address
+    // undergoes the same return conversion as any other pointer.
+    const bool global_address = kind(expression_at) == amp && expression_at + 2 == semicolon_at &&
+        kind(expression_at + 1) == identifier && !slots.contains(name_at(expression_at + 1)) &&
+        file_object(name_at(expression_at + 1));
+    if (returns_record_pointer && !literal && !global_address && kind(expression_at) != l_paren) {
       // N3096 §§6.3.2.1/2, 6.8.6.4/3. A named parameter or
       // initialized local loses only its outer qualifiers on read.
       if (kind(expression_at) != identifier) return failure(unsupported_record_pointer_return_operand, expression_at);
