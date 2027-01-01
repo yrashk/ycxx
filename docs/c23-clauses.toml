@@ -2704,6 +2704,12 @@ title = "Generic selection"
 scope = "leaf"
 owner = 3421
 tests = [
+  "tag-controllers-fields/incomplete.reject.c",
+  "tag-controllers-fields/missing.reject.c",
+  "tag-controllers-fields/pair.accept.c",
+  "tag-controllers-types/distinct.reject.c",
+  "tag-controllers-types/duplicate.reject.c",
+  "tag-controllers-types/prior.accept.c",
   "enum-result-definitions/selection-spec.run.c",
   "enum-result-definitions/selection-gcc.run.c",
   "enum-result-definitions/selection-clang.run.c",
@@ -6813,6 +6819,9 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "tag-controllers-shadow/forward.run.c",
+  "tag-controllers-shadow/outer.reject.c",
+  "tag-controllers-shadow/visible.run.c",
   "tag-groups-head/inline.run.c",
   "tag-groups-head/incomplete.run.c",
   "tag-groups-head/conflict.reject.c",
@@ -9829,6 +9838,9 @@ title = "Static assertions"
 scope = "leaf"
 owner = 3421
 tests = [
+  "tag-controllers-block/assertions.run.c",
+  "tag-controllers-block/false.reject.c",
+  "tag-controllers-block/runtime.reject.c",
   "assert-enumerators/equal.accept.c",
   "assert-enumerators/false-message.reject.c",
   "assert-enumerators/header.accept.c",

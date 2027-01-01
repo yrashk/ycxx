@@ -596,6 +596,57 @@ void file_scope_assertions() {
       }
     }
 
+    // #4990–4993. N3096 §§6.5.1.1, 6.7.2.3 example 4 and 6.7.11.
+    // A const base qualifies the pointer member, not the pointed-to tag.
+    const std::string pointers =
+        "typedef struct s2 Outer; struct other; "
+        "struct s1 { struct s2 *s2p; const struct s2 *view; }; ";
+    const auto selectors = pointers +
+        "static_assert(_Generic(((struct s1 *)0)->s2p, struct s2 *: 1, default: 0)); "
+        "static_assert(_Generic(((const struct s1 *)0)->s2p, struct other *: 0, Outer *: 1)); "
+        "static_assert(_Generic(((struct s1 *)0)->view, Outer *: 0, const struct s2 *: 1));";
+    const auto selected = pp::preprocess(session, selectors, file);
+    const auto matches = analyze(selected.region);
+    check(selected.diags.empty() && matches && matches->static_assertions.size() == 3 &&
+          matches->objects.empty() && matches->functions.empty(), selectors);
+    // Without the forward, s2p refers to the outer tag even after the
+    // definition of a different s2 in the function.
+    for (const bool forward : {false, true}) {
+      const auto text = std::format(
+          "typedef struct s2 Outer; int probe(void) {{ {} "
+          "struct s1 {{ struct s2 *s2p; }}; struct s2 {{ struct s1 *s1p; }}; "
+          "_Static_assert(2 + 3 == 5, \"sum\"); "
+          "static_assert(_Generic(((struct s1 *)0)->s2p, Outer *: {}, struct s2 *: {})); "
+          "static_assert(_Generic(((struct s2 *)0)->s1p, struct s1 *: 1, default: 0)); "
+          "return 17; }}", forward ? "struct s2;" : "", forward ? 0 : 1, forward ? 1 : 0);
+      const auto words = pp::preprocess(session, text, file);
+      const auto parsed = analyze(words.region);
+      const auto only_return = [&] {
+        if (!words.diags.empty() || !parsed || parsed->functions.size() != 1 ||
+            !parsed->functions.front().definition) return false;
+        const auto& fn = *parsed->functions.front().definition;
+        if (!in.seqs.elements(fn.body.locals).empty() || !in.ast.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 1 || !in.ast.is<ast::Return>(stmts.front().id) ||
+            words.region.site(fn.begin + stmts.front().at).offset != text.find("return")) return false;
+        const auto value = returned_expression(in, fn);
+        return in.ast.is<ast::Literal>(value) && in.ast.get<ast::Literal>(value).value ==
+               ast::int_value(in, target, ast::Builtin::int_, 17);
+      };
+      check(only_return(), text);
+    }
+    const auto reject_at = [&](std::string_view text, std::string_view anchor, std::string_view detail = {}) {
+      const auto words = pp::preprocess(session, text, file);
+      const auto parsed = analyze(words.region);
+      check(words.diags.empty() && !parsed && parsed.error().at.item == item &&
+            words.region.site(parsed.error().at.offset).offset == text.rfind(anchor) &&
+            c23::describe(parsed.error().failure).contains(detail), text);
+    };
+    reject_at(pointers + "static_assert(_Generic(((struct s1 *)0)->s2p, struct s2 *: 1, Outer *: 1));", "Outer");
+    reject_at(pointers + "static_assert(_Generic(((struct s1 *)0)->absent, Outer *: 1));", "absent");
+    reject_at("struct s1; struct s2; static_assert(_Generic(((struct s1 *)0)->s2p, struct s2 *: 1));", "((struct");
+    reject_at("int f(int n) { static_assert(n); return 0; }", "n)");
+    reject_at("int f(void) { static_assert(0, \"bad route\"); return 1; }", "0", "bad route");
     for (const auto& [input, expected, message, anchor] : rejected_assertions) {
       const auto bad_source = pp::preprocess(session, input, file);
       const auto rejected = analyze(bad_source.region);

@@ -1019,7 +1019,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
                                      const auto& function_type, const IntCallContext* block = nullptr,
-                                     ast::QualType* object_base = nullptr, u32 inline_depth = 1)
+                                     ast::QualType* object_base = nullptr, u32 inline_depth = 1,
+                                     std::optional<std::function_ref<void(u32)>> introduce_tag = std::nullopt)
       -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
@@ -1067,12 +1068,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
       std::optional<ast::Placed> placement;
-      // Block record references must already be visible. In particular,
-      // bind_tag below may never install an implicit tag at file scope.
+      // N3096 §6.7.2.3 example 4. An unseen structure tag on a
+      // pointer member belongs to the enclosing block. A visible
+      // tag, including an explicit inner forward, wins unchanged.
       if (block && !*type) {
-        if ((kind(pos) != kw_struct && kind(pos) != kw_union) || kind(pos + 1) != identifier ||
-            !file_tags.contains(name_at(pos + 1)))
+        if ((kind(pos) != kw_struct && kind(pos) != kw_union) || kind(pos + 1) != identifier)
           return failure(pos, unsupported_record_member);
+        if (!file_tags.contains(name_at(pos + 1))) {
+          if (!introduce_tag || kind(pos) != kw_struct || kind(pos + 2) != star)
+            return failure(pos, unsupported_record_member);
+          (*introduce_tag)(pos);
+        }
       }
       std::optional<ImplicitTag> introduced_tag;
       std::optional<ast::Loc> record_declaration;
@@ -2513,6 +2519,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         std::optional<FileTag> prior;
       };
       std::vector<SavedTag> saved_tags;
+      const auto install_tag = [&](u32 keyword) -> const FileTag& {
+        const auto token = keyword + 1;
+        const auto spelling = name_at(token);
+        const auto prior = file_tags.find(spelling);
+        const auto key = kind(keyword);
+        saved_tags.push_back({token, spelling, prior == file_tags.end() ? std::nullopt : std::optional{prior->second}});
+        const auto entity = record_entity(spelling, true, key == kw_union, ast::mix(scope, definitions++));
+        named_records.emplace(entity, key);
+        return file_tags.insert_or_assign(spelling, FileTag{entity, token, key}).first->second;
+      };
       const auto declare_tag = [&](u32 keyword, u32 first) {
         const auto token = keyword + 1;
         const auto spelling = name_at(token);
@@ -2529,11 +2545,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!implicit) result.local_struct_tags.emplace_back(token, prior->second.first);
           return true;
         }
-        saved_tags.push_back({token, spelling, prior == file_tags.end() ? std::nullopt : std::optional{prior->second}});
-        const auto entity = record_entity(spelling, true, key == kw_union, ast::mix(scope, definitions++));
-        named_records.emplace(entity, key);
-        const auto active = file_tags.insert_or_assign(spelling, FileTag{entity, token, key}).first;
-        if (kind(keyword + 2) != l_brace) publish_forward(keyword, active->second);
+        const auto& active = install_tag(keyword);
+        if (kind(keyword + 2) != l_brace) publish_forward(keyword, active);
         return true;
       };
       const auto restore_tags = [&](u32 first) {
@@ -2544,10 +2557,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           saved_tags.pop_back();
         }
       };
+      // The member itself publishes the declaration anchor.
+      const auto introduce_member_tag = [&](u32 keyword) { install_tag(keyword); };
       const auto define = [&](u32& cursor, const IntCallContext& context) -> std::optional<LocalStructBinding> {
         const auto keyword = cursor;
         if (const auto parsed = record_definition(cursor, keyword, result.records, ast::mix(scope, definitions++),
-                                                  bind_function_type, &context); !parsed) {
+                                                  bind_function_type, &context, nullptr, 1, introduce_member_tag); !parsed) {
           record_error = parsed.error();
           return std::nullopt;
         }

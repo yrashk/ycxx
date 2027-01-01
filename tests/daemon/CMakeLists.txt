@@ -133,6 +133,9 @@ set_tests_properties(daemon.c23_block_tagless_records PROPERTIES LABELS "daemon;
 add_test(NAME daemon.c23_block_record_definitions
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_record_definitions.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_record_definitions PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_tag_controllers
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_tag_controllers.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_tag_controllers PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_block_tag_forwards
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_tag_forwards.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_tag_forwards PROPERTIES LABELS "daemon;compat")
