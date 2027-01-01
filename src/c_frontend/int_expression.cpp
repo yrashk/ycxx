@@ -3163,7 +3163,16 @@ private:
     if (const auto parameter = callback_slot(name))
       return callback_value(*parameter, destination, pos_++, declaration);
     const auto decl = visible_function(name);
-    if (!decl) return failure(unsupported_callback_assignment_value);
+    if (!decl) {
+      // A lone enumerator follows the same null conversion as a
+      // parenthesized integer constant expression (N3096 §6.3.2.3).
+      const auto at = pos_;
+      if (auto value = enumerator(name)) {
+        if (!*value) return std::move(*value);
+        return pointer_store_value(**value, destination, at);
+      }
+      return failure(unsupported_callback_assignment_value);
+    }
     const auto type = in_.canonical((*decl)->type);
     if (in_.types.get<ast::TFunction>(type).linkage != ast::LangLinkage::c ||
         !in_.same_type(type, ast::pointee_of(in_, destination)))
