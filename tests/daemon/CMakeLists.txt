@@ -31,6 +31,9 @@ set_tests_properties(daemon.c23_enum_definitions PROPERTIES LABELS "daemon;compa
 add_test(NAME daemon.c23_enum_objects
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_enum_objects.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_enum_objects PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_controller_types
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_controller_types.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_controller_types PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_pointer_fields
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_pointer_fields.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_pointer_fields PROPERTIES LABELS "daemon;compat")

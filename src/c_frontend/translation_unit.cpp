@@ -3286,6 +3286,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (kind(pos) == kw_static_assert) {
       auto scope = file_scope;
       scope.lookup_enumerator = LookupIntEnumerator{assertion_enumerator};
+      // N3096 §§6.5.1.1, 6.7.2.2/15. An unevaluated controller
+      // can use the compatible integer of a fixed enum at file scope,
+      // just as it can in a function body.
+      scope.lookup_enum_integer = signature_integer;
       const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
                                                       scope);
       if (!assertion) return std::unexpected(assertion.error());
