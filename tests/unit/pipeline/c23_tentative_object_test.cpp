@@ -5941,6 +5941,26 @@ void inline_record_object_edits(const ast::Target& target, ast::Compatibility mo
   verify(original, false, 8, 0);
   verify("struct Cell { int x; } *Cell;\n", true, 8, 0);
   verify("\nstruct Cell { int x; int y; int z; } *Cell;\n", true, 8, 0);
+
+  // #4958, #4960. N3096 §§6.2.1, 6.7.2.3 and 6.7.8. Keep the
+  // use sites fixed while the first declaration moves in the header.
+  const auto references = [&](const std::string& declaration, const std::string& body, std::string_view name) {
+    const auto root = include + body;
+    for (const auto& layout : {declaration, "\n  " + declaration, declaration}) {
+      pl::Session cold;
+      for (auto* s : {&warm, &cold}) {
+        install(*s, layout, root);
+        check(!s->get<pl::TuFront>(tu).has_errors(), root);
+        for (const auto use : {root.find(name), root.rfind(name)}) {
+          const auto site = s->get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(use + 1)});
+          check(site && site->path == header && site->offset == layout.find(name),
+                std::format("resolve {} at byte {} to its original declaration in {}", name, use, layout));
+        }
+      }
+    }
+  };
+  references("typedef struct Cell { int n; } Handle;\n", "Handle *p;\nextern Handle *p;\n", "Handle");
+  references("extern struct First first;\n", "struct First { int n; };\nstruct First { int n; };\n", "First");
 }
 
 // #4516. N3096 §§6.2.2, 6.2.7, 6.7.2.3 and 6.9.2.

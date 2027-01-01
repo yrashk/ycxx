@@ -1007,6 +1007,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // Distinguish repeated tagless definitions even when both claim
   // the same object name. Unrelated names do not shift this ordinal.
   std::unordered_map<ast::NameId, u32> unnamed_object_ordinals;
+  const auto file_record_definition = [&](u32 keyword) {
+    return (kind(keyword) == kw_struct || kind(keyword) == kw_union) &&
+           kind(keyword + (kind(keyword + 1) == identifier ? 2 : 1)) == l_brace;
+  };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
                                      const auto& function_type, const IntCallContext* block = nullptr,
@@ -1464,6 +1468,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!bound) return std::unexpected(bound.error());
       alias = *bound;
     }
+    // A completion or compatible redefinition refers to the same tag
+    // as its first declaration, even if no additional shape is emitted.
+    if (!parent && binding && binding->first != name_token)
+      result.record_type_uses.emplace_back(name_token, binding->first);
     if (repeated) {
       if (alias != ast::EntityId::none)
         records.push_back({type, alias, keyword, name_token, {}, std::nullopt, alias_token, is_union});
@@ -3032,7 +3040,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       pos += 3;
       continue;
     }
-    if (type_keyword != pos && record_keyed && kind(type_keyword + (tagged ? 2 : 1)) == l_brace) {
+    if (type_keyword != pos && file_record_definition(type_keyword)) {
       if (const auto record = record_definition(pos, type_keyword, result.records, std::nullopt, bind_function_type);
           !record)
         return std::unexpected(record.error());
@@ -3215,8 +3223,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         continue;
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
-      } else if (!is_typedef && (token == kw_struct || token == kw_union) &&
-                 kind(pos + (kind(pos + 1) == identifier ? 2 : 1)) == l_brace) {
+      } else if (!is_typedef && file_record_definition(pos)) {
         break;
       } else if ((token == kw_struct || (token == kw_union &&
                   (is_typedef || kind(pos + 2) == kw_const || (kind(pos + 2) == identifier &&
@@ -3271,8 +3278,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7, 6.7.2.1, 6.7.2.3. A record definition supplies
     // a declaration specifier. Its declarators share the ordinary
     // object path and see the completed layout from this point on.
-    const bool defines_record = !is_typedef && tag_specifier &&
-                                kind(pos + (kind(pos + 1) == identifier ? 2 : 1)) == l_brace;
+    const bool defines_record = !is_typedef && file_record_definition(pos);
     if (defines_record) {
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto keyword = pos;
@@ -3569,8 +3575,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §6.7.8/3. A typedef preserves structure identity, even
       // without a tag. Only definitions require the visible layout.
       const bool record_object = record_alias && record_object_name(pos, base_type);
-      if (record_object && declarator == first && return_record_typedef)
-        result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
       const bool record_result = direct && (return_record_typedef || return_struct_tag);
       if (record_alias && !record_object && !record_result) {
         const bool direct_pointer = kind(pos + 1) == identifier &&
@@ -3619,10 +3623,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                    record_pointer(in, object_type);
       if (record_alias && !record_object && !is_function && !bare_pointer && !literal_pointer)
         return failure(*site, unsupported_record_use);
-      if ((record_object || literal_pointer || bare_pointer) && return_struct_tag && declarator == first)
-        result.record_type_uses.emplace_back(return_struct_tag->use_token, return_struct_tag->declaration_token);
-      if (literal_pointer && return_record_typedef && declarator == first)
-        result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
+      if ((record_object || literal_pointer || bare_pointer) && declarator == first) {
+        const auto& spelling = return_struct_tag ? return_struct_tag : return_record_typedef;
+        if (spelling) result.record_type_uses.emplace_back(spelling->use_token, spelling->declaration_token);
+      }
       if (always_inline && !is_function)
         return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
