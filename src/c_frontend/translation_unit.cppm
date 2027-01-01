@@ -20,6 +20,16 @@ enum class TranslationUnitProblem {
   unsupported_declaration_specifier,
   unsupported_declarator,
   expected_function_name,
+  expected_alignment_open_paren,
+  expected_alignment_close_paren,
+  unsupported_alignment_operand,
+  invalid_alignment_type,
+  invalid_alignment_value,
+  unsupported_alignment_value,
+  invalid_alignment_declaration,
+  unsupported_aligned_object,
+  alignment_below_natural,
+  unsupported_alignment_redeclaration,
   expected_object_declarator,
   expected_declaration_end,
   invalid_gnu_function_attribute,
@@ -240,6 +250,16 @@ struct FileScopeIntInitializer {
   ast::ConstId value;
 };
 
+struct FileScopeObjectAlignment {
+  ast::u32 bytes;
+  ast::u32 token;
+};
+
+struct FileScopeObjectAlignmentDeclaration {
+  ast::u32 name_token;
+  std::shared_ptr<const std::vector<FileScopeObjectAlignment>> specifiers;
+};
+
 struct FileScopeIntObject {
   ast::NameId name;
   ast::EntityId entity;
@@ -250,6 +270,11 @@ struct FileScopeIntObject {
   std::optional<FileScopeIntInitializer> initializer;
   // Identifier of the first declaration that supplied an explicit or inferred bound.
   std::optional<ast::u32> first_bound = std::nullopt;
+  // The effective written request, including zero, is separate from the type.
+  std::optional<FileScopeObjectAlignment> alignment = std::nullopt;
+  // Keep every specifier, including weaker and zero requests, in source order.
+  std::vector<FileScopeObjectAlignmentDeclaration> written_alignments{};
+  std::optional<ast::u32> first_unaligned_tentative = std::nullopt;
 };
 
 struct FileScopeTypeAlias {

@@ -171,8 +171,10 @@ int report() { return inspect("Q", "", "A\0B", "\x41" "\000" "B", u"A\0B"); }
     const auto decay = a.get<ast::ImplicitConversion>(args[i].id);
     const auto literal = a.get<ast::Literal>(decay.operand.id);
     const bool typed = a.ins.types.is<ast::TArray>(literal.info.type) && a.ins.values.is<ast::VString>(literal.value);
+    const auto width = i == 3 ? 3u : 1u;
     check(typed && literal.info.category == ast::ValueCategory::lvalue &&
           decay.conversion == ConversionKind::array_to_pointer && decay.info.type == ast::pointer_to(a.ins, element) &&
+          decay.operand.at == 0 && a.ins.ast.width(args[i].id) == width && a.ins.ast.width(decay.operand.id) == width &&
           a.pre.region.site(call_at + args[i].at + decay.operand.at).offset == source.find(spellings[i]), spellings[i]);
     if (!typed) continue;
     const auto array = a.ins.types.get<ast::TArray>(literal.info.type);
@@ -185,6 +187,13 @@ int report() { return inspect("Q", "", "A\0B", "\x41" "\000" "B", u"A\0B"); }
   }
   check(constants.size() == args.size() && constants[2] == constants[3] && constants[2] != constants[4],
         "constant identity includes the element type and the full decoded sequence");
+  if (constants.size() != args.size()) return;
+  // #3968. N3096 §6.4.5 and [lex.string]. Sharing code units must
+  // preserve the qualification of each language's array in one interner.
+  const auto c = sema::make_string_literal(a.w.types, a.w.values, ast::builtin(a.ins, Builtin::char_), {'A', 0, 'B'});
+  const auto cpp = a.ins.values.get<ast::VString>(constants[2]);
+  check(c.type != cpp.type && c.value != constants[2] && a.ins.values.get<ast::VString>(c.value).units == cpp.units,
+        "identical bytes in char[4] and const char[4] have distinct typed constants");
 }
 
 void qualified_array_expression_decay() {
@@ -924,6 +933,56 @@ void control_flow() {
   check(a.ins.seqs.size(a.body(0).locals) == 3, "n, s and i");
 }
 
+void checked_scalar_conversions() {
+  Analysed a(R"cpp(
+struct NarrowField { unsigned bits : 3; };
+int promote_field(const NarrowField& field) { return +field.bits; }
+bool pointer_truth(const int* value) { return value; }
+struct ConstantMember { static const int value = 271; };
+int read_member() { return ConstantMember::value; }
+bool wide_signed_truth(long value) { return value; }
+enum Lane : unsigned long { wide_lane = 1UL << 40 };
+static_assert(wide_lane + 1 == (1UL << 40) + 1);
+)cpp");
+  check(a.diags().empty(), "bit-field promotion, pointer truth, non-odr-use and enum folding");
+  auto returned = [&](ast::u32 top) {
+    const auto compound = a.get<ast::Compound>(a.body(a.its.top.at(top)).tree);
+    return a.get<ast::Return>(a.children(compound.stmts).at(0).id).value;
+  };
+  const auto result = returned(1);
+  const auto plus = a.get<ast::Unary>(result.id);
+  const auto promotion = a.get<ast::ImplicitConversion>(plus.operand.id);
+  const auto read = a.get<ast::ImplicitConversion>(promotion.operand.id);
+  const auto member = a.get<ast::Member>(read.operand.id);
+  check(result.at == 1 && plus.operand.at == 1 && promotion.operand.at == 0 && read.operand.at == 0,
+        "implicit scalar conversions preserve the operand's relative token position");
+  check(plus.op == ast::UnaryOp::plus && promotion.conversion == ConversionKind::integral &&
+            a.w.types.is(promotion.info.type, Builtin::int_) && promotion.info.bit_width == 0 &&
+            promotion.info.category == ast::ValueCategory::prvalue,
+        "[conv.prom] the unsigned three-bit field promotes to int and loses its bit-field width");
+  check(read.conversion == ConversionKind::lvalue_to_rvalue && a.w.types.is(read.info.type, Builtin::unsigned_int) &&
+            read.info.bit_width == 3 && read.info.category == ast::ValueCategory::prvalue &&
+            member.info.bit_width == 3 && member.info.category == ast::ValueCategory::lvalue,
+        "[conv.lval] the read retains the field width for the ensuing promotion");
+  const auto truth = a.get<ast::ImplicitConversion>(returned(2).id);
+  const auto pointer = a.get<ast::ImplicitConversion>(truth.operand.id);
+  check(truth.conversion == ConversionKind::boolean && truth.info.category == ast::ValueCategory::prvalue &&
+            a.w.types.is(truth.info.type, Builtin::bool_) && truth.operand.at == 0 &&
+            pointer.conversion == ConversionKind::lvalue_to_rvalue && a.spell(pointer.info.type) == "const int *" &&
+            pointer.operand.at == 0 && a.get<ast::LocalRef>(pointer.operand.id).local == 0,
+        "[conv.bool] pointer truth consumes the loaded pointer and has type bool");
+  const auto folded = a.get<ast::Literal>(returned(4).id);
+  check(a.w.types.is(folded.info.type, Builtin::int_) && folded.info.category == ast::ValueCategory::prvalue &&
+            ast::int_bits(a.ins, folded.value) == ast::Bits128{271, 0},
+        "[conv.lval] a non-odr-use has the constant value of the static member");
+  const auto signed_truth = a.get<ast::ImplicitConversion>(returned(5).id);
+  const auto signed_read = a.get<ast::ImplicitConversion>(signed_truth.operand.id);
+  check(signed_truth.conversion == ConversionKind::boolean && a.w.types.is(signed_truth.info.type, Builtin::bool_) &&
+            signed_read.conversion == ConversionKind::lvalue_to_rvalue &&
+            a.w.types.is(signed_read.info.type, Builtin::long_),
+        "[conv.bool] signed long truth has a full-width operand");
+}
+
 // Constant evaluation (#87): the diagnostics a program gets, by kind, in order.
 std::vector<sema::Diag> kinds(std::string_view text) {
   Analysed a(text);
@@ -1515,6 +1574,7 @@ int main() {
   assignments();
   diagnostics();
   control_flow();
+  checked_scalar_conversions();
   handler_kinds();
   constructor_function_try_block();
   coroutine_function_try_block();

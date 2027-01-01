@@ -3986,14 +3986,17 @@ void flexible_record_edits(const ast::Target& target, ast::Compatibility mode) {
   reject(bytes + one, "Packet");
   reject(bytes + "struct Holder { struct Packet value; };", "struct Packet");
   reject(bytes + "struct Holder { struct Packet values[2]; };", "struct Packet");
-  // Reject forbidden arrays even in abstract operands. Whole-record copy,
-  // initialized storage and tail accesses still need separate lowering.
-  reject(bytes + "int f(struct Packet *d, struct Packet *s) { d[0] = s[0]; return 0; }", "=");
+  const auto accept = [&](const std::string& text) {
+    source(text);
+    check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object, text);
+  };
+  accept(bytes + "int f(struct Packet *d, struct Packet *s) { d[0] = s[0]; return 0; }");
+  // Reject forbidden arrays even in abstract operands.
   reject(bytes + "int f(void) { struct Packet a[2]; return 0; }", "a[");
-  reject(bytes + "struct Packet global = { 1 };", "{");
+  accept(bytes + "struct Packet global = { 1 };");
   reject(bytes + "unsigned long f(void) { return sizeof(struct Packet[2]); }", "struct Packet");
   reject(bytes + "unsigned long f(void) { return alignof(struct Packet[2]); }", "Packet");
-  reject(bytes + "int f(struct Packet *s) { return s->data[0]; }", "data");
+  accept(bytes + "int f(struct Packet *s) { return s->data[0]; }");
   config.standard = ycxx::lex::SourceStandard::cxx26;
   pl::Session cpp;
   cpp.set_source(tu, "fixed.cpp", one + "static_assert(sizeof(Packet) == 4 && alignof(Packet) == 2);"
@@ -8587,7 +8590,9 @@ void static_table_initializers(const ast::Target& target, ast::Compatibility mod
         !in.values.is<ast::VAggregate>(variable.init)) return std::nullopt;
     const auto array = in.types.get<ast::TArray>(type);
     const auto value = in.values.get<ast::VAggregate>(variable.init);
-    const auto element_type = ast::builtin(in, kind);
+    ycxx::sema::Types types(in, target);
+    ycxx::sema::Values values(in, types);
+    const auto element_type = types.builtin(kind);
     if (value.type != type || array.elem != ast::with_cv(element_type, ast::Cv::const_) ||
         array.bound == ast::ConstId::none || ast::int_bits(in, array.bound) != ast::Bits128{words.size(), 0} ||
         in.seqs.size(value.elems) != words.size()) return std::nullopt;
@@ -8598,6 +8603,11 @@ void static_table_initializers(const ast::Target& target, ast::Compatibility mod
       if (integer.type != element_type || ast::int_bits(in, element) != ast::Bits128{words[i], 0})
         return std::nullopt;
     }
+    // #3939. Omitted elements must intern identically to explicit zeroes.
+    std::vector<ast::ConstId> elements;
+    elements.reserve(words.size());
+    for (const auto word : words) elements.push_back(values.integer(element_type, word));
+    if (variable.init != values.aggregate(type, elements)) return std::nullopt;
     return Snapshot{in.entities.fp(variable.entity), in.values.fp(variable.init), first_site, definition_site, *native.object};
   };
 
@@ -11723,6 +11733,36 @@ void resident_object_list() {
   check(inspect(warm, original, 3, 9) == first, "repair restores all three original definitions");
 }
 
+void aligned_scalar_keeps_type_and_entity() {
+  pl::Session resident;
+  constexpr auto declaration = "extern int input_level;\n";
+  const auto int_type = ast::builtin(resident.interners(), ast::Builtin::int_);
+  source(resident, declaration);
+  const auto& initial = resident.get<pl::TuSema>(tu);
+  if (initial.has_errors() || initial.unit.entities.size() != 1) {
+    check(false, "publish the plain C extern before adding an aligned definition");
+    return;
+  }
+  const auto entity = initial.unit.entities.front().id;
+  check(initial.unit.entities.front().type == int_type && initial.unit.variables.empty(),
+        "the plain C extern has its canonical type and allocates no storage");
+
+  // N3096 6.2.8 and 6.7.5p7-8. Two placement requests preserve the source type and entity.
+  for (const unsigned align : {8u, 32u, 8u}) {
+    const auto text = std::format("{}int alignas({}) input_level = 71;\n{}", declaration, align, declaration);
+    source(resident, text);
+    const auto& result = resident.get<pl::TuSema>(tu);
+    if (result.has_errors() || result.unit.entities.size() != 1 || result.unit.variables.size() != 1) {
+      check(false, "publish one aligned definition with compatible unannotated extern declarations");
+      continue;
+    }
+    const auto& object = result.unit.variables.front();
+    check(result.unit.entities.front().id == entity && result.unit.entities.front().type == int_type &&
+          object.entity == entity && object.type == int_type && object.align == align,
+          "editing the requested placement changes only the variable alignment, preserving int and its entity");
+  }
+}
+
 void source_order_of_definitions() {
   pl::Session warm;
   source(warm, "int front_count;\nint rear_count;\n");
@@ -11970,6 +12010,7 @@ int main() {
   pointer_member_edits(synthetic);
   resident_object_list();
   array_conditional_profiles();
+  aligned_scalar_keeps_type_and_entity();
   source_order_of_definitions();
   for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin})
     for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {

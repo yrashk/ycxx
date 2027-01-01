@@ -333,6 +333,8 @@ struct IntCallContext {
   // Root-block expressions draft private object slots after locals. Publish
   // them only after a complete statement succeeds, never during lookup.
   LiteralStorage* pending_literals = nullptr;
+  // Local enumerators can themselves hide a file-scope ordinary name.
+  std::optional<LookupIntEnumerator> block_enumerator = std::nullopt;
 };
 
 // A single pointer layer with a nominal, possibly qualified enum referent.

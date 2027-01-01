@@ -439,8 +439,14 @@ void file_scope_assertions() {
       if (has_message) {
         const auto value = in.values.get<ast::VString>(assertion.message);
         constexpr std::array<ast::u32, 13> expected{'c','h','e','c','k','e','d',' ','o','n','c','e',0};
-        check(std::ranges::equal(in.seqs.elements(value.units), expected),
-              "preserve the decoded ordinary string and its terminator as a shared VString");
+        // #3968. N3096 §§6.4.5, 6.7.11. A message uses the same unqualified
+        // array as an ordinary C expression, including its terminal zero.
+        sema::Types types(in, target);
+        const auto chars = types.array(ast::builtin(in, ast::Builtin::char_), expected.size());
+        const auto units = in.intern_seq(std::span<const ast::u32>(expected));
+        check(value.type == chars && std::ranges::equal(in.seqs.elements(value.units), expected) &&
+              assertion.message == in.intern_value(ast::VString{chars, units}),
+              "preserve the C message's char array type, exact bound, units and constant identity");
       }
     }
 
@@ -4439,9 +4445,16 @@ void file_scope_extern_pointer_objects() {
             conflicting.region.site(rejected.error().at.offset).offset == text.rfind("slot") &&
             conflicting.region.site(rejected.error().previous->offset).offset == text.find("slot"), text);
     }
+    // N3096 §6.9.2. A complete structure can be a tentative
+    // definition, with one storage allocation across repeated declarations.
+    const auto tentative = pp::preprocess(session,
+        "struct End { int x; }; struct End slot; struct End slot;", file);
+    const auto defined = analyze(tentative.region);
+    check(defined && defined->objects.size() == 1 && defined->objects.front().first_tentative &&
+          !defined->objects.front().initializer, "one tentative structure definition");
     for (const std::string_view deferred : {
              "extern struct End slot;", "struct End; struct End slot = {};",
-             "struct End { int x; }; struct End slot;", "struct End { int x; }; extern struct End slot[2];",
+             "struct End { int x; }; extern struct End slot[2];",
              "struct End; extern struct End slot, other;", "union End; extern union End slot;",
              "extern struct End *slot;", "typedef struct End Handle; extern Handle * const slot;",
              "typedef struct End Handle; extern Handle **slot;", "typedef struct End Handle; Handle *slot;",
@@ -12741,6 +12754,8 @@ void file_scope_string_arrays() {
   const auto analyze = [&](const pp::Region& region) {
     return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file), item, region, &arena);
   };
+  sema::Types types(in, target);
+  sema::Values values(in, types);
   using B = ast::Builtin;
   struct Case {
     std::string_view source, bytes;
@@ -12768,7 +12783,7 @@ void file_scope_string_arrays() {
                 "\377\0b\0\0"sv, B::unsigned_char},
            Case{R"(static unsigned char route[] = "a\377";)", "a\377\0"sv, B::unsigned_char, ast::Linkage::internal},
            Case{"unsigned char route[4] = {-1, 0, 258};", "\377\0\2\0"sv, B::unsigned_char}}) {
-    const auto character = ast::builtin(in, writable.value_or(B::char_));
+    const auto character = types.builtin(writable.value_or(B::char_));
     const auto element = writable ? character : ast::with_cv(character, ast::Cv::const_);
     const auto input = pp::preprocess(session, source, file);
     const auto parsed = analyze(input.region);
@@ -12792,6 +12807,11 @@ void file_scope_string_arrays() {
     if (contents.size() != bytes.size()) continue;
     for (std::size_t i = 0; i < bytes.size(); ++i)
       check(contents[i] == ast::int_value(in, target, character, static_cast<unsigned char>(bytes[i])), source);
+    // #3939. Keep the array element qualifiers while interning unqualified scalar constants.
+    std::vector<ast::ConstId> expected;
+    expected.reserve(bytes.size());
+    for (const auto byte : bytes) expected.push_back(values.integer(character, static_cast<unsigned char>(byte)));
+    check(init == values.aggregate(type, expected), source);
   }
 
   using enum c23::TranslationUnitProblem;
@@ -12891,6 +12911,121 @@ void file_array_bound_token_budget() {
   verify(start);
   tokens.erase(tokens.begin() + start + limit);
   verify(start + 1);
+}
+
+void file_scope_member_alignments() {
+  // N3096 §6.7.5. Keep a written natural requirement for redeclarations.
+  // Only a stronger requirement changes placement. A zero request has no effect.
+  constexpr auto file = "/c23-unit/member-alignment.c";
+  constexpr std::string_view source =
+      "struct Measure {\n"
+      "  alignas(4) int natural;\n"
+      "  alignas(0) int neutral;\n"
+      "  alignas(8) alignas(16) int strong;\n"
+      "  _Alignas(8) int left, right;\n"
+      "  int plain;\n"
+      "};\n";
+  const auto& target = ast::x86_64_linux;
+  HeaderHost host;
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    const auto input = pp::preprocess(session, source, file);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto unit = c23::analyze_translation_unit(
+        in, target, mode, ast::seed(file), ast::ItemId{1}, input.region, &arena);
+    check(input.diags.empty() && unit && unit->records.size() == 1, "one aligned C structure");
+    if (!unit || unit->records.size() != 1) continue;
+    const auto& fields = unit->records.front().members;
+    check(fields.size() == 6, "each aligned declarator has a field");
+    if (fields.size() != 6) continue;
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto expect = [&](unsigned index, std::string_view name, unsigned written, unsigned stronger) {
+      const auto& field = fields[index];
+      check(in.names.spelling(field.name) == name && field.type == integer &&
+            field.written_alignment == written && field.explicit_alignment == stronger, name);
+    };
+    expect(0, "natural", 4, 0);
+    expect(1, "neutral", 0, 0);
+    expect(2, "strong", 16, 16);
+    expect(3, "left", 8, 8);
+    expect(4, "right", 8, 8);
+    expect(5, "plain", 0, 0);
+  }
+}
+
+void file_scope_written_object_alignments() {
+  constexpr auto file = "/c23-unit/written-alignment.c";
+  constexpr ast::ItemId item{1};
+  constexpr std::string_view source =
+      "alignas(0) alignas(8) extern int monitor;\n"
+      "alignas(8) int monitor = 371;\n"
+      "alignas(4) _Alignas(8) extern int monitor;\n";
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  HeaderHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  const auto input = pp::preprocess(session, source, file);
+  std::pmr::monotonic_buffer_resource arena;
+  const auto result = c23::analyze_translation_unit(
+      in, target, ast::Compatibility::spec, ast::seed(file), item, input.region, &arena);
+  check(result && result->objects.size() == 1, "merge three compatible aligned C object declarations");
+  if (!result || result->objects.size() != 1) return;
+
+  // N3096 6.7.5p5-8. The definition keeps the effective alignment, while earlier and later
+  // declarations retain every written request, including zero and the losing request.
+  const auto& object = result->objects.front();
+  const auto first_name = source.find("monitor");
+  const auto definition = source.find("alignas(8) int");
+  const auto last = source.find("alignas(4)");
+  check(object.type == ast::builtin(in, ast::Builtin::int_) && object.initializer &&
+        input.region.site(object.first_token).offset == first_name && object.alignment &&
+        object.alignment->bytes == 8 && input.region.site(object.alignment->token).offset == definition,
+        "canonical int and the initial declaration survive, with effective placement from the definition");
+  check(object.written_alignments.size() == 3, "retain one written alignment record for each declaration");
+  if (object.written_alignments.size() != 3) return;
+
+  struct Request { ast::u32 bytes; std::size_t offset; };
+  const auto check_written = [&](std::size_t index, std::size_t name, std::initializer_list<Request> requests) {
+    const auto& declaration = object.written_alignments[index];
+    check(input.region.site(declaration.name_token).offset == name, "retain each own object name site");
+    check(bool(declaration.specifiers), "retain the shared written alignment sites");
+    if (!declaration.specifiers) return;
+    check(declaration.specifiers->size() == requests.size(), "retain all written alignment requests");
+    if (declaration.specifiers->size() != requests.size()) return;
+    std::size_t i = 0;
+    for (const auto request : requests) {
+      const auto& specifier = (*declaration.specifiers)[i++];
+      check(specifier.bytes == request.bytes && input.region.site(specifier.token).offset == request.offset,
+            "retain each alignment operand value and the written specifier keyword in source order");
+    }
+  };
+  check_written(0, first_name, {{0, source.find("alignas(0)")}, {8, source.find("alignas(8)")}});
+  check_written(1, source.find("monitor", definition), {{8, definition}});
+  check_written(2, source.find("monitor", last), {{4, last}, {8, source.find("_Alignas(8)")}});
+  const auto group = pp::preprocess(session,
+      "alignas(0) alignas(8) int x, y = 2, z; alignas(8) int z = 3;\n", file);
+  const auto list = c23::analyze_translation_unit(
+      in, target, ast::Compatibility::spec, ast::seed(file), item, group.region, &arena);
+  check(list && list->objects.size() == 3, "alignment applies to all declarators");
+  if (!list || list->objects.size() != 3) return;
+  const auto& first = list->objects.front().written_alignments;
+  if (first.empty() || !first.front().specifiers) {
+    check(false, "missing first alignment specification list");
+    return;
+  }
+  for (const auto& entry : list->objects) {
+    check(entry.alignment && entry.alignment->bytes == 8 && !entry.written_alignments.empty() &&
+          entry.written_alignments.front().specifiers == first.front().specifiers &&
+          first.front().specifiers->size() == 2, "one immutable alignment list across mixed definitions");
+  }
 }
 
 void file_scope_tentative_int_arrays() {
@@ -14064,6 +14199,8 @@ int main() {
   fixed_matrix_parameters();
   file_scope_string_arrays();
   file_array_bound_token_budget();
+  file_scope_member_alignments();
+  file_scope_written_object_alignments();
   file_scope_tentative_int_arrays();
   typed_file_objects();
   static_local_objects();

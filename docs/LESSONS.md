@@ -5494,3 +5494,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   parser and placement as a direct tag, without introducing a tag. Check the
   written alias and each qualifier independently from the canonical type and
   target layout. [#3798](https://github.com/yrashk/ycxx/issues/3798)
+
+- **Check static alignment in both the section and symbol offset.** A symbol at offset
+  zero can look aligned even when its section provides only natural alignment. Inspect
+  the section guarantee and the symbol offset together, then check the initialized bytes
+  and run a linked observer. Change only the included alignment operand to expose stale
+  resident placement (#3923).
+
+- **Keep a C object's written alignment separate from its type.** Check
+  each typed request and use the strongest to check natural alignment.
+  A written zero has no placement effect but remains present when checking
+  redeclarations. Publish the supported scalar definition's placement
+  through the existing variable alignment, with a measured static limit of
+  32 bytes. Keep mixed tentative requests and explicit array alignment
+  separate. [#3923](https://github.com/yrashk/ycxx/issues/3923)

@@ -16,6 +16,27 @@ add_test(NAME daemon.constant_diagnostics
 add_test(NAME daemon.c23_static_arrays
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_static_arrays.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_static_arrays PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_scalar_conversions
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_scalar_conversions.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_scalar_conversions PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_block_enumerators
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_enumerators.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_block_enumerators PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_flexible_copy
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_flexible_copy.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_flexible_copy PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_flexible_index
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_flexible_index.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_flexible_index PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_flexible_local
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_flexible_local.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_flexible_local PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_flexible_static
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_flexible_static.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_flexible_static PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_post_store_guards
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_post_store_guards.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_post_store_guards PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_tagless_definition_formals
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_tagless_definition_formals.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_tagless_definition_formals PROPERTIES LABELS "daemon;compat")
@@ -65,6 +86,9 @@ add_test(NAME daemon.freestanding
           $<TARGET_FILE:ycxxc> "${YCXXC_LIBYCXX_SOURCE_DIR}")
 add_test(NAME daemon.aggregate_alignment
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/aggregate_alignment.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.c23_scalar_alignment
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_scalar_alignment.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_scalar_alignment PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.pic
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/pic.py $<TARGET_FILE:ycxxc>
           "${YCXXC_LIBYCXX_SOURCE_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_LINKER}")

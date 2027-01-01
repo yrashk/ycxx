@@ -565,11 +565,12 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
 
 namespace {
 
-// Shape widths are dense in field order when any named field is a
-// bit-field. Leave ordinary records without a width vector.
-void publish_bit_widths(ClassShape& shape, const auto& fields) {
+// Keep each optional layout vector dense in field order when used.
+void publish_field_layout(ClassShape& shape, const auto& fields) {
   if (std::ranges::any_of(fields, [](const sema::FieldRec& field) { return field.bit_width != 0; }))
     for (const sema::FieldRec& field : fields) shape.bit_widths.push_back(field.bit_width);
+  if (std::ranges::any_of(fields, [](const sema::FieldRec& f) { return f.explicit_alignment != 0; }))
+    for (const sema::FieldRec& f : fields) shape.field_alignments.push_back(f.explicit_alignment);
 }
 
 SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const pp::Region& region,
@@ -743,7 +744,7 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     shape.entity = in.types.get<ast::TClass>(definition.type).entity;
     shape.union_ = definition.union_;
     shape.unnamed_bit_fields = definition.unnamed_bit_fields;
-    publish_bit_widths(shape, definition.members);
+    publish_field_layout(shape, definition.members);
     if (definition.declaration_token && !declare_at(shape.entity, *definition.declaration_token)) return false;
     for (const auto& member : definition.members) {
       if (const auto& tag = member.introduced_tag; tag && !declare_at(tag->entity, tag->token)) return false;
@@ -790,7 +791,8 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
       if (!definition) return false;
       const auto init = object.initializer ? object.initializer->value : ast::ConstId::none;
       object_definitions.emplace_back(*definition_token,
-                                      Variable{.entity = entity, .type = type, .init = init, .at = *definition});
+                                      Variable{.entity = entity, .type = type, .init = init, .at = *definition,
+                                               .align = object.alignment ? object.alignment->bytes : 0});
     }
     return true;
   };
@@ -1144,13 +1146,11 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         shape.has_mutable_field |= f.mutable_;
       }
       shape.unnamed_bit_fields = record.unnamed_bit_fields;
-      publish_bit_widths(shape, fields);
+      publish_field_layout(shape, fields);
       if (std::ranges::any_of(fields, [](const sema::FieldRec& f) { return f.wide_bit_width != 0; }))
         for (const sema::FieldRec& f : fields)
           shape.wide_bit_fields.push_back({f.wide_bit_width,
               ast::over_width_bit_field_alignment(world.target, program.compatibility(), f.wide_bit_width)});
-      if (std::ranges::any_of(fields, [](const sema::FieldRec& f) { return f.explicit_alignment != 0; }))
-        for (const sema::FieldRec& f : fields) shape.field_alignments.push_back(f.explicit_alignment);
       shape.union_ = record.union_;
       const bool plain_destruction = record.destructor == EntityId::none ||
           (record.destructor_noexcept.value_or(false) && implicit_destructors.contains(record.destructor));

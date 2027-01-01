@@ -366,7 +366,8 @@ public:
       const auto type = in_.canonical(*calls_->destination);
       const auto* limits = calls_->lookup_member ? calls_->lookup_member->complete(type) : nullptr;
       if (!limits) return failure(incompatible_structure_initializer);
-      if (limits->flexible) return failure(unsupported_flexible_structure_copy);
+      if (limits->flexible && kind() != Tk::star && kind() != Tk::identifier)
+        return failure(unsupported_flexible_structure_copy);
       if (sema::Types::is_volatile(type) || limits->volatile_member)
         return Expression(std::unexpect, pos_, unsupported_volatile_structure_initializer, std::nullopt,
                           std::nullopt, limits->volatile_member);
@@ -1502,10 +1503,11 @@ private:
   // is an int value. Resolve it even in a skipped operand. Body
   // bindings take precedence, including ones we cannot read.
   std::optional<Expression> enumerator(ast::NameId name) {
-    if (!allow_enumerator_ || !calls_ || !calls_->lookup_enumerator ||
-        (calls_->hidden && (*calls_->hidden)(name)))
-      return std::nullopt;
-    const auto value = (*calls_->lookup_enumerator)(name, pos_);
+    if (!allow_enumerator_ || !calls_) return std::nullopt;
+    const bool hidden = calls_->hidden && (*calls_->hidden)(name);
+    const auto& lookup = hidden ? calls_->block_enumerator : calls_->lookup_enumerator;
+    if (!lookup) return std::nullopt;
+    const auto value = (*lookup)(name, pos_);
     if (!value) return std::nullopt;
     const auto type = value->type;
     const bool fixed = in_.types.is<ast::TEnum>(type);
@@ -2100,8 +2102,14 @@ private:
       arrow = false;
     }
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
-    if (types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none)
+    // N3096 §§6.5.2.1, 6.7.2.1/20. A flexible member decays at its
+    // declared offset. Subscript scaling requires only the complete
+    // element, never a fabricated array bound or the padded record size.
+    const bool flexible = types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none;
+    if (flexible && (!(indexed_read || use == FieldUse::indexed_member) ||
+                     !admitted_integer_object(in_, types.rec(type).inner)))
       return reject(unsupported_indexed_member);
+    const auto storage_type = flexible ? types.rec(type).inner : type;
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
     // for both reads and stores. The consuming operation promotes a
     // read, and simple assignment converts to the destination type.
@@ -2144,7 +2152,7 @@ private:
         // N3096 §§6.5.2.1, 6.5.16. The same integer family as a
         // scalar subscript. Preserve const for the lvalue check below.
         if (sema::Types::is_volatile(element)) return reject(unsupported_assignment_member_type);
-        if (!admitted_integer_object(in_, element) || !types.fixed_scalar_placement(type))
+        if (!admitted_integer_object(in_, element) || !types.fixed_scalar_placement(storage_type))
           return reject(unsupported_indexed_member);
       }
     } else if (use == FieldUse::update) {
@@ -2158,7 +2166,7 @@ private:
         return reject(use == FieldUse::link_value ? unsupported_link_value_type : unsupported_scalar_member_type);
       }
     } else if (array) {
-      if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(type))
+      if (member->field.bit_width || !admits_array_decay(type) || !types.fixed_scalar_placement(storage_type))
         return reject(unsupported_scalar_member_type);
     } else if (use == FieldUse::pointer_argument) {
       if (member->field.bit_width || sema::Types::is_volatile(type) ||
@@ -2725,7 +2733,8 @@ private:
   }
 
   Expression unary(u32& depth, SlotAddress slot_address = SlotAddress::none,
-                   std::optional<ast::QualType> enum_parameter = std::nullopt) {
+                   std::optional<ast::QualType> enum_parameter = std::nullopt,
+                   PostfixUse context = PostfixUse::ordinary) {
     const u32 begin = pos_;
     // C cast-expressions and unary prefix operators associate to the
     // right (N3096 §§6.5.3, 6.5.4). A parenthesis without a type specifier
@@ -2845,12 +2854,13 @@ private:
     const auto saved_site = record_operand_site_;
     const auto saved_name = address_name_;
     const auto saved_negation = negated_name_;
-    // N3096 §§6.5.3.2, 6.5.16.1. In *out = value, read the pointer
-    // normally and keep the qualified object for structure_copy.
-    const bool output = !constant_ && discarded_root_ == begin && at == begin + 1 &&
-                        region_.tokens[begin].kind == Tk::star && kind() == Tk::identifier &&
-                        at + 1 < end_ && region_.tokens[at + 1].kind == Tk::equal;
-    if (output) record_operand_site_ = at;
+    // N3096 §§6.5.3.2, 6.5.16.1. Both sides of *out = *in read
+    // the pointer slot and retain the qualified record designator.
+    const bool record_designator = !constant_ && at == begin + 1 && region_.tokens[begin].kind == Tk::star &&
+        kind() == Tk::identifier &&
+        ((discarded_root_ == begin && at + 1 < end_ && region_.tokens[at + 1].kind == Tk::equal) ||
+         (context == PostfixUse::copy_source && (at + 1 == end_ || region_.tokens[at + 1].kind == Tk::comma)));
+    if (record_designator) record_operand_site_ = at;
     // N3096 §§6.3.2.1, 6.3.2.2, 6.5.4. Discarding a pointer
     // reads its slot, without requiring a complete referent. Leave
     // readability and shadowing to ordinary operand lookup.
@@ -3055,9 +3065,9 @@ private:
       if (!cast && region_.tokens[at].kind == Tk::star) {
         if (!pointer || callback_pointer(operand->type) || ast::is_void(in_, ast::pointee_of(in_, operand->type)))
           return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
-        // Only (*p).field and a whole assignment destination consume
+        // Only (*p).field and whole-object copy operands consume
         // a record lvalue here. Keep it out of scalar conversions.
-        if (record_pointer(in_, operand->type) && !output &&
+        if (record_pointer(in_, operand->type) && !record_designator &&
             !(saved_site == operand_at && at == begin && kind() == Tk::r_paren &&
               pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period))
           return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
@@ -3196,6 +3206,8 @@ private:
         return int_local_designator(builder_, local.type, *slot);
       }
       if (argument || result) return failure(mismatch);
+      if (kind() == Tk::star)
+        return unary(depth, SlotAddress::none, std::nullopt, PostfixUse::copy_source);
       return postfix(depth, PostfixUse::copy_source);
     };
     const auto source = designator();
@@ -3218,7 +3230,9 @@ private:
     const auto type = in_.canonical(destination.type);
     const auto* limits = calls_->lookup_member->complete(type);
     if (!limits) return failure_at(begin, incomplete_structure_destination);
-    if (limits->flexible) return failure_at(pos_, unsupported_flexible_structure_copy);
+    // N3096 §§6.5.16.1, 6.7.2.1/20. A flexible member contributes
+    // alignment but no elements to sizeof. The ordinary record store
+    // copies that fixed extent, including any trailing padding.
     if (sema::Types::is_const(type) || limits->const_member)
       return Expression(std::unexpect, pos_, unmodifiable_structure_destination, std::nullopt,
                         std::nullopt, limits->const_member);

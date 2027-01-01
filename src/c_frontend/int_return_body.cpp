@@ -233,11 +233,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   locals.reserve(params.size());
   // Keep the ordered ABI slots independent of the
   // lookup index so reads and redeclarations need no scan of earlier declarations.
-  // A block typedef occupies the same ordinary namespace without
-  // consuming a runtime local. Compare source offsets for both kinds.
+  // Block typedefs and enumerators occupy the ordinary namespace
+  // without consuming runtime slots. Compare their declaration sites.
   struct Binding {
     u32 at;
-    std::variant<u32, ast::QualType, ast::DeclRef, std::monostate> value;
+    std::variant<u32, ast::QualType, ast::DeclRef, IntEnumerator, std::monostate> value;
   };
   std::unordered_map<ast::NameId, Binding> slots;
   slots.reserve(params.size());
@@ -386,6 +386,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (slot == slots.end()) return std::nullopt;
     return slot->second;
   };
+  const auto block_enumerator = [&](ast::NameId name, u32 use) -> std::optional<IntEnumerator> {
+    if (const auto current = binding(name)) {
+      if (const auto* value = std::get_if<IntEnumerator>(&current->value)) {
+        local_types->note_enumerator(use, begin + current->at);
+        return *value;
+      }
+    }
+    return std::nullopt;
+  };
   const auto find_local = [&](ast::NameId name) -> std::optional<u32> {
     if (const auto current = binding(name))
       if (const auto* index = std::get_if<u32>(&current->value)) return *index;
@@ -402,6 +411,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           in.types.is<ast::TEnum>(type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
+    // Defer a constant to the expression reader's typed literal path.
+    if (const auto current = binding(operand); current && std::holds_alternative<IntEnumerator>(current->value))
+      return std::unexpected(IntExpressionProblem::unresolved_identifier);
     if (hides_file_object(operand) || lookup(operand))
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     return std::unexpected(IntExpressionProblem::unresolved_identifier);
@@ -455,6 +467,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (local_types) scope.enum_tag = local_types->enum_tag;
     scope.hidden.emplace(hidden);
     if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);
+    scope.block_enumerator.emplace(block_enumerator);
     scope.locals = locals;
     scope.find_slot = find_local;
     return statics->evaluate(destination, begin + first, begin + end, scope);
@@ -465,12 +478,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // resolve names before conversion to the destination type.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
   const auto call_context = [&](bool body_enumerators = false) {
-    return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
+    IntCallContext calls{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
                           !body_enumerators, va_list_parameter, lookup_enum_integer, lookup_tag,
                           local_types ? std::optional{local_types->enum_tag} : std::nullopt};
+    calls.block_enumerator.emplace(block_enumerator);
+    return calls;
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call, {}, error.prior_token, error.callee_token};
@@ -996,7 +1011,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto simple_integer_record = [&](this auto&& check, const LocalStructBinding& record, bool nested = false) -> bool {
     // N3096 §§6.3.1.1–3, 6.7.10. The ordinary automatic initializer
     // converts each value to its own field type before aggregate storage.
-    return !record.flexible && std::ranges::all_of(record.members, [&](const auto& field) {
+    return std::ranges::all_of(record.members, [&](const auto& field) {
       const auto type = in.canonical(field.type);
       if (ast::cv_of(type) != ast::Cv::none) return false;
       if (nested && local_types && in.types.is<ast::TClass>(type)) {
@@ -1365,7 +1380,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       sema::Types types(in, target);
       return types.is_array(field) && in.canonical(types.rec(field).inner) == ast::builtin(in, ast::Builtin::int_);
     }();
-    if (!array_record && !simple_integer_record(*record, true))
+    if (record->flexible || (!array_record && !simple_integer_record(*record, true)))
       return std::unexpected(IntExpressionError{tag, unsupported_compound_literal_type});
     // Charge both the automatic slot and aggregate copy scratch. Reuse
     // the local declaration initializer's expansion and storage checks.
@@ -1400,6 +1415,26 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
+    // N3096 §§6.2.1/7, 6.2.3, 6.7.2.2, 6.8.2. Each enumerator
+    // enters the current block only after its own initializer has
+    // been checked. A nested block restores the previous binding.
+    if (kind(at) == kw_enum && kind(at + 1) == l_brace && local_types) {
+      const auto previous = [&](ast::NameId name) -> std::optional<u32> {
+        const auto prior = binding(name);
+        if (!prior || prior->at < scope.first) return std::nullopt;
+        if (prior->at) return begin + prior->at;
+        return prototype.parameters[std::get<u32>(prior->value)].name;
+      };
+      const auto publish = [&](ast::NameId name, u32 token, IntEnumerator value) {
+        if (scope.nested) scope.previous.emplace_back(name, binding(name));
+        slots.insert_or_assign(name, Binding{token - begin, value});
+      };
+      auto cursor = begin + at;
+      if (!local_types->define_enumerators(cursor, call_context(true), previous, publish))
+        return failure(unsupported_local_declarator, at);
+      const auto next = cursor - begin;
+      return success(std::pair{builder.add(ast::DeclStmt{builder.list({})}, next - at), next});
+    }
     BuiltinSpecifiers specs;
     u32 pos = at;
     auto storage = eof;
@@ -1502,7 +1537,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (tagged && is_static && !record_array) return failure(unsupported_local_declarator, pos);
       const bool record_init = tagged && type == base && kind(pos + 1) == equal;
       const bool literal_copy = record_init && !scope.nested && kind(pos + 2) == l_paren;
-      const bool record_copy = literal_copy || (record_init && kind(pos + 2) == identifier);
+      const bool record_copy = literal_copy || (record_init && (kind(pos + 2) == identifier || kind(pos + 2) == star));
       const bool record_list = record_init && kind(pos + 2) == l_brace;
       if (tagged && type == base) {
         const bool initialized = record_copy || record_list || record_array;
@@ -1512,7 +1547,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             (ast::cv_of(base) != ast::Cv::none && !(initialized && ast::cv_of(base) == ast::Cv::const_)))
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
-        if (tagged->flexible && initialized) return failure(unsupported_local_declarator, pos);
+        if (tagged->flexible && (record_array || (record_list && !simple_integer_record(*tagged))))
+          return failure(unsupported_local_declarator, pos);
         if (!record_array && !charge_records(*tagged, 1))
           return failure(local_struct_storage_limit, pos);
       }
@@ -1764,7 +1800,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto name = name_at(expression_at);
       const auto slot = find_local(name);
       if (!slot) {
-        bool known = file_object(name) || lookup(name) || visible_typedef(begin + expression_at);
+        bool known = slots.contains(name) || file_object(name) || lookup(name) || visible_typedef(begin + expression_at);
         if (!known && lookup_enumerator) {
           known = (*lookup_enumerator)(name, begin + expression_at).has_value();
         }
@@ -2098,7 +2134,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         remaining_bypasses -= crossed;
         if (is_case) {
           // N3096 §6.8.4.2. Convert to the promoted controlling type.
-          const auto converted = constant_prefix(pos, call_context(int_body), unsupported_case_value,
+          const auto converted = constant_prefix(pos, call_context(true), unsupported_case_value,
                                                  expected_case_colon, selection->type);
           if (!converted) return std::unexpected(converted.error());
           value = *converted;
@@ -2173,7 +2209,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(at + 1) != l_paren) return failure(expected_switch_open_paren, at + 1);
       const auto close = clause_end(at + 2);
       if (kind(close) != r_paren) return failure(expected_switch_close_paren, close);
-      const auto calls = call_context(int_body);
+      const auto calls = call_context(true);
       const auto test = analyze_int_expression(in, builder, target, region, begin + at + 2, begin + close,
                                                ResolveIntLocal{resolve}, &calls);
       if (!test) return std::unexpected(expression_error(test.error()));
