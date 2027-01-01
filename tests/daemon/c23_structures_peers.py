@@ -34,6 +34,10 @@ RECORDS = {
     'union_transport': ('transport.run.c', 'provider.h'),
     'union_bit_fields': ('union.run.c', 'access.h'),
     'record_factory_callback': ('factory.run.c', 'factory.h'),
+    'record_call_init': ('read.run.c', 'read.h'),
+    'record_call_assign': ('assign.run.c', 'assign.h'),
+    'record_call_arg': ('dispatch.run.c', 'dispatch.h'),
+    'record_call_return': ('forward.run.c', 'forward.h'),
 }
 CALLBACKS = {
     name: ('mixed.run.c', 'provider.h', 'checks.h')
@@ -178,7 +182,7 @@ def matrix(world, scope, peers_only, records=False, callbacks=False):
     if not unique:
         return False
     if native:
-        controls, mixed = (12, 144) if callbacks else (28, 336)
+        controls, mixed = (12, 144) if callbacks else (44, 528)
         abi = 0 if peers_only else mixed
         return (len(seen) == controls + abi
                 and passed == dict(peer=controls, wide=0, abi=abi)
