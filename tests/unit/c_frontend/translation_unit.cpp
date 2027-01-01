@@ -12694,6 +12694,28 @@ void file_scope_enum_typedefs(const ast::Target& target) {
       check(inspect(), text);
     }
 
+    // N3096 §§6.7.2.2, 6.7.10 and 6.9.2. Zero is an explicit
+    // initializer just as a nonzero enumerator is.
+    for (const std::string_view text : {"enum E : int; enum E : int { m }; enum E x = m;",
+                                        "enum E : int; enum E : int { m = 9 }; enum E x = m;"}) {
+      const auto words = pp::preprocess(session, text, path);
+      const auto unit = analyze(words.region);
+      const auto inspect = [&] {
+        if (!words.diags.empty() || !unit || unit->enums.size() != 1 || unit->objects.size() != 1) return false;
+        const auto& e = unit->enums.front();
+        const auto& x = unit->objects.front();
+        const auto expected = ast::int_value(in, target, ast::Builtin::int_, text.contains("9") ? 9 : 0);
+        return e.tag_token && e.definition_token && words.region.site(*e.tag_token).offset == text.find("E") &&
+               words.region.site(*e.definition_token).offset == text.find("E : int {") && e.sources.size() == 1 &&
+               e.sources.front().type == e.type && e.sources.front().value == expected &&
+               words.region.site(e.sources.front().token).offset == text.find("{ m") + 2 &&
+               x.type == e.type && x.linkage == ast::Linkage::external && !x.first_tentative && x.initializer &&
+               x.initializer->definition_token == x.first_token && x.initializer->value == expected &&
+               words.region.site(x.first_token).offset == text.find("x =");
+      };
+      check(inspect(), text);
+    }
+
     const auto input = pp::preprocess(session, source, path);
     const auto result = analyze(input.region);
     check(input.diags.empty() && result && result->enums.size() == 2 && result->standalone_aliases.size() == 3 &&

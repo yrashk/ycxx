@@ -2419,8 +2419,10 @@ private:
   // N3096 §§6.3.2.1, 6.5.16. File and block enum objects share
   // the same assignment conversion. Only a read needs the integer value.
   Expression enum_designator(IntExpression object) {
-    if (calls_ && calls_->lookup_enum_integer)
-      if (const auto integer = (*calls_->lookup_enum_integer)(ast::without_cv(object.type))) {
+    if (!calls_) return failure_at(pos_ - 1, IntExpressionProblem::unsupported_identifier_operand);
+    const auto& lookup = calls_->object_integer ? calls_->object_integer : calls_->lookup_enum_integer;
+    if (lookup)
+      if (const auto integer = (*lookup)(ast::without_cv(object.type))) {
         if (address_name_ == pos_ - 1 || measured_name_ == pos_ - 1 ||
             (assignment_site_ == pos_ - 1 && kind() == Tk::equal)) return object;
         return integer_object_value(object, integer);

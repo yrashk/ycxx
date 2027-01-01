@@ -910,7 +910,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return found->second.compatible;
   };
   const auto enum_integer = [&](ast::QualType type) { return compatible_integer(type, false); };
-  const auto signature_integer = [&](ast::QualType type) { return compatible_integer(type, true); };
+  // The type of a stored integer is independent of which enum
+  // representations the direct function ABI currently admits.
+  const auto object_integer = [&](ast::QualType type) { return compatible_integer(type, true); };
+  const auto signature_integer = [&](ast::QualType type) -> std::optional<ast::QualType> {
+    auto rep = object_integer(type);
+    if (rep == types.builtin(ast::Builtin::int_) || rep == types.builtin(ast::Builtin::unsigned_int)) return rep;
+    return std::nullopt;
+  };
   // N3096 §§6.2.3, 6.7.2.3. Fields, results and local declarations
   // share tag lookup. Each context checks the compatible type separately.
   const auto visible_enum = [&](u32 token) -> std::optional<EnumTag> {
@@ -2625,7 +2632,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           members, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define,
                                                                              note_designator, define_enumerators, note_enumerator,
-                                                                             check_assertion, declare_tag, restore_tags},
+                                                                             check_assertion, declare_tag, restore_tags, object_integer},
                                           LookupEnumInteger{signature_integer}, LookupEnumCall{enum_call});
       if (record_error) return std::unexpected(*record_error);
       if (!sema) {
@@ -3174,7 +3181,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                 .record = {.fixed = true, .underlying = underlying, .promotion = {}, .enumerators = {}},
                                 .sources = {}, .tag_token = tag_token});
         fixed = &result.enums.back();
-        if (*builtin == ast::Builtin::int_ || *builtin == ast::Builtin::unsigned_int)
+        if (*builtin == ast::Builtin::int_ || *builtin == ast::Builtin::unsigned_int ||
+            *builtin == ast::Builtin::short_)
           enum_integers.emplace(entity, EnumInteger{underlying, false, true});
       }
       if (kind(pos) == semi) {
@@ -3424,7 +3432,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto result_type = visible_enum(token);
       // N3096 §§6.7.2.2/15, 6.7.8. A visible fixed tag is complete
       // even when its representation is outside the direct call subset.
-      if (!result_type || (!is_typedef && !signature_integer(result_type->type)))
+      if (!result_type || (!is_typedef && !object_integer(result_type->type)))
         return failure(token, unsupported_enum_declarator);
       pos += 2;
       if (specifiers.qualifiers() != ast::Cv::none || kind(pos) == kw_const || kind(pos) == kw_volatile)
@@ -3504,7 +3512,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(begin, unsupported_typedef_declarator);
     std::optional<PrototypeTypedefUse> return_enum_typedef;
     if (enum_alias && !is_typedef && !enum_tag) {
-      if (!alias_specifier || !signature_integer(**type)) return failure(pos, unsupported_enum_declarator);
+      if (!alias_specifier || !object_integer(**type)) return failure(pos, unsupported_enum_declarator);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
       return_enum_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
     }
@@ -3686,10 +3694,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A direct pointer result can use the same complete tagless
       // referent as a parameter (N3096 §§6.7.6.1, 6.7.8/3).
       const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
-      // N3096 §§6.7.2.2, 6.9.2. A visible enum is also an object
-      // specifier. Retain its nominal type through tentative storage.
+      // N3096 §§6.7.2.2, 6.9.2. Keep the nominal enum on the
+      // declaration. Only scalar initialization uses its representation.
+      const bool scalar_enum = enum_alias && kind(pos) == identifier &&
+                               (declarator_end(pos + 1) || kind(pos + 1) == equal);
+      if (enum_alias && !scalar_enum && !signature_integer(base_type))
+        return failure(pos, unsupported_enum_declarator);
       const bool enum_object = enum_alias && !direct && ast::cv_of(in.canonical(base_type)) == ast::Cv::none &&
-                               ((kind(pos) == identifier && declarator_end(pos + 1)) || pointer_object(pos));
+                               (scalar_enum || pointer_object(pos));
       if (enum_alias && !direct && !enum_object) return failure(pos, unsupported_enum_declarator);
       if (enum_object && return_enum_typedef && declarator == first)
         result.record_type_uses.emplace_back(return_enum_typedef->use_token, return_enum_typedef->declaration_token);
@@ -3990,7 +4002,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             literal.emplace(StaticLiteral{first + 1, range->end, {info, backing->entity}});
           }
           if (literal_pointer && !backing) return failure(first, unsupported_object_initializer);
-          const auto value = file_scalar(canonical, *range, false, literal ? &*literal : nullptr);
+          // N3096 §§6.6, 6.7.10. The shared constant evaluator
+          // converts to the integer representation just as for a
+          // scalar field. Keep a written zero as an explicit definition.
+          auto destination = canonical;
+          if (scalar_enum) {
+            const auto integer = object_integer(canonical);
+            if (!integer) return failure(first, unsupported_object_initializer);
+            destination = *integer;
+          }
+          const auto value = file_scalar(destination, *range, false, literal ? &*literal : nullptr);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
           // Appending may invalidate declared. Finish using it first.

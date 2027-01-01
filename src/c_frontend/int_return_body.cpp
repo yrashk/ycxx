@@ -510,6 +510,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
                           false, va_list_parameter, lookup_enum_integer, lookup_tag,
                           local_types ? std::optional{local_types->enum_tag} : std::nullopt};
+    if (local_types) calls.object_integer = local_types->object_integer;
     calls.block_enumerator.emplace(block_enumerator);
     return calls;
   };

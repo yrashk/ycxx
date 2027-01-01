@@ -140,6 +140,7 @@ struct LookupLocalTypes {
   std::function_ref<bool(ast::u32&, const IntCallContext&)> check_assertion;
   std::function_ref<bool(ast::u32, ast::u32)> declare_tag;
   std::function_ref<void(ast::u32)> restore_tags;
+  std::optional<LookupEnumInteger> object_integer = std::nullopt;
 };
 
 struct IntReturnBodyError {
