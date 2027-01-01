@@ -3189,9 +3189,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                 .record = {.fixed = true, .underlying = underlying, .promotion = {}, .enumerators = {}},
                                 .sources = {}, .tag_token = tag_token});
         fixed = &result.enums.back();
-        if (*builtin == ast::Builtin::int_ || *builtin == ast::Builtin::unsigned_int ||
-            *builtin == ast::Builtin::short_)
-          enum_integers.emplace(entity, EnumInteger{underlying, false, true});
+        // N3096 §6.7.2.2/15. Every fixed tag is complete, including
+        // bases whose objects and direct signatures are not supported.
+        enum_integers.emplace(entity, EnumInteger{underlying, false, true});
       }
       if (kind(pos) == semi) {
         ++pos;
@@ -3440,7 +3440,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto result_type = visible_enum(token);
       // N3096 §§6.7.2.2/15, 6.7.8. A visible fixed tag is complete
       // even when its representation is outside the direct call subset.
-      if (!result_type || (!is_typedef && !object_integer(result_type->type)))
+      if (!result_type || (!is_typedef && !direct_integer(result_type->type)))
         return failure(token, unsupported_enum_declarator);
       pos += 2;
       if (specifiers.qualifiers() != ast::Cv::none || kind(pos) == kw_const || kind(pos) == kw_volatile)
@@ -3520,7 +3520,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(begin, unsupported_typedef_declarator);
     std::optional<PrototypeTypedefUse> return_enum_typedef;
     if (enum_alias && !is_typedef && !enum_tag) {
-      if (!alias_specifier || !object_integer(**type)) return failure(pos, unsupported_enum_declarator);
+      if (!alias_specifier || !direct_integer(**type)) return failure(pos, unsupported_enum_declarator);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
       return_enum_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
     }

@@ -1014,9 +1014,8 @@ private:
                           std::nullopt, std::nullopt, result.distinct);
       // N3096 §§6.7.2.2, 6.8.6.4. A matching destination supplies
       // its nominal type. Other uses check the group at the call site.
-      const auto& lookup = calls_->object_integer ? calls_->object_integer : calls_->lookup_enum_integer;
-      const auto integer = enum_result && lookup && ast::cv_of(fn.ret) == ast::Cv::none
-          ? (*lookup)(fn.ret) : result.argument_integer;
+      const auto integer = enum_result && ast::cv_of(fn.ret) == ast::Cv::none
+          ? enum_representation(fn.ret) : result.argument_integer;
       if (!signed_formal(integer)) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
@@ -1444,6 +1443,14 @@ private:
 
   // N3096 §§6.2.7, 6.7.6.1. A pointer carries the qualifications
   // of its referent through both nominal and integer comparisons.
+  // N3096 §§6.5.1.1, 6.5.3.4, 6.7.2.2. The visible representation
+  // supplies both compatible type and layout without changing the enum.
+  std::optional<ast::QualType> enum_representation(ast::QualType type) const {
+    if (!calls_) return std::nullopt;
+    const auto& lookup = calls_->object_integer ? calls_->object_integer : calls_->lookup_enum_integer;
+    return lookup ? (*lookup)(ast::without_cv(type)) : std::nullopt;
+  }
+
   std::optional<GenericType> generic_identity(ast::QualType type,
                                               std::optional<ast::QualType> integer = std::nullopt) {
     const bool pointer = ast::is_pointer(in_, type);
@@ -1451,8 +1458,7 @@ private:
     if (record_pointer(in_, type) || admitted_integer_value(in_, ast::without_cv(base))) return GenericType{type};
     if (!in_.types.is<ast::TEnum>(ast::without_cv(base))) return std::nullopt;
     // An explicit fixed tag supplies its base even before the definition.
-    if (!integer && calls_ && calls_->lookup_enum_integer)
-      integer = (*calls_->lookup_enum_integer)(ast::without_cv(base));
+    if (!integer) integer = enum_representation(base);
     if (!integer) return std::nullopt;
     auto compatible = in_.qualified(*integer, ast::cv_of(base));
     if (pointer) compatible = in_.qualified(ast::pointer_to(in_, compatible), ast::cv_of(type));
@@ -2426,14 +2432,11 @@ private:
   // N3096 §§6.3.2.1, 6.5.16. File and block enum objects share
   // the same assignment conversion. Only a read needs the integer value.
   Expression enum_designator(IntExpression object) {
-    if (!calls_) return failure_at(pos_ - 1, IntExpressionProblem::unsupported_identifier_operand);
-    const auto& lookup = calls_->object_integer ? calls_->object_integer : calls_->lookup_enum_integer;
-    if (lookup)
-      if (const auto integer = (*lookup)(ast::without_cv(object.type))) {
-        if (address_name_ == pos_ - 1 || measured_name_ == pos_ - 1 ||
-            (assignment_site_ == pos_ - 1 && kind() == Tk::equal)) return object;
-        return integer_object_value(object, integer);
-      }
+    if (const auto integer = enum_representation(object.type)) {
+      if (address_name_ == pos_ - 1 || measured_name_ == pos_ - 1 ||
+          (assignment_site_ == pos_ - 1 && kind() == Tk::equal)) return object;
+      return integer_object_value(object, integer);
+    }
     return failure_at(pos_ - 1, IntExpressionProblem::unsupported_identifier_operand);
   }
 
@@ -2789,6 +2792,10 @@ private:
                                                             !bounds.empty() || types.is_array(type));
       if (!record) return failure_at(operand_at, record.error());
       layout = types.fixed_placement(type, *record);
+    } else if (types.is_enum(element)) {
+      if (const auto integer = enum_representation(element))
+        if (const auto scalar = types.fixed_scalar_placement(*integer))
+          layout = types.fixed_placement(type, *scalar);
     } else {
       layout = types.fixed_scalar_placement(type);
     }
@@ -2913,14 +2920,6 @@ private:
     const auto resolved = type_name_base(specs, pos_, *type, alignment || kind() == Tk::kw_union || kind() == Tk::kw_enum);
     if (!resolved) return failure(invalid);
     auto operand = in_.canonical(*resolved);
-    // N3096 §§6.5.3.4, 6.7.2.2, 6.7.8. A typedef retains the
-    // nominal type. Measure its representation as for an explicit tag.
-    if (calls_ && in_.types.is<ast::TEnum>(ast::without_cv(operand))) {
-      const auto& lookup = calls_->object_integer ? calls_->object_integer : calls_->lookup_enum_integer;
-      if (lookup)
-        if (auto base = (*lookup)(ast::without_cv(operand)))
-          operand = in_.qualified(*base, ast::cv_of(operand));
-    }
     const auto tokens = std::span(region_.tokens).first(end_);
     std::optional<ast::QualType> grouped_pointer;
     if (kind() == Tk::l_paren) {
@@ -2955,7 +2954,8 @@ private:
     if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
     // As for a named array object, sizeof preserves the complete
     // array type supplied by a typedef (N3096 §§6.5.3.4, 6.7.8).
-    if (alignment || grouped_pointer || ast::is_array(in_, operand) || in_.types.is<ast::TClass>(operand))
+    if (alignment || grouped_pointer || ast::is_array(in_, operand) || in_.types.is<ast::TClass>(operand) ||
+        in_.types.is<ast::TEnum>(ast::without_cv(operand)))
       return measure_value(operand, begin, site, bounds, grouped_pointer);
     auto element = operand;
     while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);
