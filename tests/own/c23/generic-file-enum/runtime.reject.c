@@ -2,4 +2,6 @@
 enum Mode : int { Off, On };
 extern enum Mode state;
 static_assert(_Generic(state, int: state));
-//! error@4:15
+//! error[ycxx]@4:36
+//! error[gcc]@4:15
+//! error[clang]@4:15

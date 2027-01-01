@@ -3,4 +3,6 @@ void check(int x)
 {
     static_assert(_Generic(x, int: x));
 }
-//! error@4:19
+//! error[ycxx]@4:36
+//! error[gcc]@4:19
+//! error[clang]@4:19
