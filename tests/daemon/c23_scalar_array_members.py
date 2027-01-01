@@ -53,6 +53,13 @@ def check_members(world):
             header.write_text(original)
             check_error(world, source, outside, options, '.buf[3]', '3')
             assert inspect(original) == before, options
+            # N3096 §§6.6, 6.7.10. A single enumerator determines
+            # both the position and the value in the object image.
+            enums = (directory / 'enum-index.run.c').read_text()
+            for index in (2, 1, 2):
+                source.write_text(enums.replace('I = 2', f'I = {index}'))
+                _, objects = require_placement(world, source, target, profile)
+                check_storage(objects, target, 'row', 4, 12, index << (32 * index))
             world.same_daemon(f'C23 scalar array members in {profile}/{target}', pid)
 
 
