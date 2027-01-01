@@ -13007,7 +13007,25 @@ void automatic_named_enums() {
           result.messages.front().text == why, text);
   };
   fixed("enum Mode : int { A }; struct Entry { enum Mode field; };", "expected a supported C record member type");
-  fixed("enum Mode : int { A }; int test(void) { enum Mode x; return 0; }", "unsupported C local declarator");
+
+  // #5023. N3096 §§6.7.2.2 and 6.7.10. A fixed tag also supplies
+  // the nominal type of an automatic object with no initializer.
+  constexpr auto local = "enum Mode : int { A }; int test(void) { enum Mode x; return 0; }";
+  source(s, field_file, local);
+  const auto inspect = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    const auto& shapes = s.get<pl::TuFront>(tu).shapes.enums;
+    if (unit.front_failed || unit.functions.size() != 1 || shapes.size() != 1) return false;
+    auto& in = s.interners();
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 1 || !(slots.front().flags & ast::local_flag::indeterminate) ||
+        !in.ast.is<ast::LocalVar>(slots.front().decl)) return false;
+    const auto type = in.canonical(slots.front().type);
+    return in.types.is<ast::TEnum>(type) && in.types.get<ast::TEnum>(type).entity == shapes.front().entity &&
+           shapes.front().underlying == ast::builtin(in, ast::Builtin::int_) &&
+           in.ast.get<ast::LocalVar>(slots.front().decl).init.id == ast::NodeId::none;
+  };
+  check(s.get<pl::Tu>({tu}).object && inspect(), local);
 }
 
 // #4772. N3096 §§6.5.2.2, 6.5.16.1, 6.7.6.3 and 6.9.1.

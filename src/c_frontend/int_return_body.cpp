@@ -216,11 +216,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // of the forms admitted for local declarations in this body.
   const auto& representation = local_types && local_types->object_integer
       ? local_types->object_integer : lookup_enum_integer;
-  const auto enum_result_integer = representation ? (*representation)(function.ret) : std::nullopt;
-  const bool returns_enum = in.types.is<ast::TEnum>(function.ret) && enum_result_integer &&
-      (*enum_result_integer == ast::builtin(in, ast::Builtin::short_) ||
-       *enum_result_integer == ast::builtin(in, ast::Builtin::int_) ||
-       *enum_result_integer == ast::builtin(in, ast::Builtin::unsigned_int));
+  // N3096 §§6.2.4, 6.7.2.2. Keep the nominal type in the slot
+  // and admit the same scalar representations as direct results.
+  const auto scalar_enum = [&](ast::QualType type) {
+    if (!representation || !in.types.is<ast::TEnum>(type)) return false;
+    const auto integer = (*representation)(ast::without_cv(type));
+    return integer == ast::builtin(in, ast::Builtin::short_) ||
+           integer == ast::builtin(in, ast::Builtin::int_) ||
+           integer == ast::builtin(in, ast::Builtin::unsigned_int);
+  };
+  const bool returns_enum = scalar_enum(function.ret);
   // N3096 §§6.7.6.3, 6.8.6.4. A validated callback result is
   // an ordinary pointer value. Its pointee is never invoked by return.
   const bool returns_callback = ast::is_pointer(in, function.ret) && ast::cv_of(function.ret) == ast::Cv::none &&
@@ -1787,9 +1792,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         specs.add(kind(pos), pos);
         ++pos;
       }
-      // A fixed enum in a direct signature does not yet enable
-      // fixed enum object declarations in block scope (#4946).
-      if (enumeration->fixed) return failure(unsupported_local_declarator, pos);
       *resolved = in.qualified(enumeration->type, specs.qualifiers());
     }
     LocalStructBinding record_binding{};
@@ -1928,8 +1930,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (callback && (storage != eof || scope.switch_entry || sema::Types::is_volatile(base) ||
                        (!group && (kind(pos) != identifier || (kind(pos + 1) != equal && kind(pos + 1) != l_square)))))
         return failure(unsupported_local_declarator, pos);
-      if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !lookup_enum_integer ||
-                          !(*lookup_enum_integer)(ast::without_cv(base)) || kind(pos) != identifier ||
+      if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !scalar_enum(base) ||
+                          kind(pos) != identifier ||
                           (kind(pos + 1) != equal && kind(pos + 1) != semi && kind(pos + 1) != comma)))
         return failure(unsupported_local_declarator, pos);
       if (!group && !pointer_declarator(in, type, tokens, pos, RowPointers::bind, tagged ? 1u : max_pointer_depth))
