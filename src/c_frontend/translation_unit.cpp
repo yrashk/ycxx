@@ -1217,6 +1217,25 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!bound) return std::unexpected(bound.error());
           if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
           field_type = *bound;
+        } else if (kind(pos) == l_paren) {
+          // N3096 §§6.7.6.1–2. In (*row)[N] the bound describes
+          // the pointee. Only the pointer contributes to field layout.
+          const auto element = in.canonical(field_type);
+          if (pos != declarator || is_union || after_comma || placement || !builtin ||
+              !admitted_integer_value(in, ast::without_cv(element)))
+            return failure(pos, unsupported_member_declarator);
+          const auto name = object_name(in, field_type, tokens, pos);
+          if (!name || !ast::is_pointer(in, field_type) || ast::pointee_of(in, field_type) != element ||
+              kind(pos + 1) != l_square)
+            return failure(declarator, unsupported_member_declarator);
+          token = *name;
+          ++pos;
+          if (kind(pos + 1) == r_square) return failure(pos, unsupported_member_array_bound);
+          const auto row = fixed_array(element, pos, ArraySite::member, true, 0, nullptr, block);
+          if (!row) return std::unexpected(row.error());
+          if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+          if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
+          field_type = bind_row_pointer(in, field_type, *row);
         } else if (anonymous) {
           token = pos - 1;  // The closing brace, not a fabricated identifier.
         } else if (!unnamed) {
@@ -2424,8 +2443,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return std::nullopt;
         }
         // A compatible repeated definition need not append a record.
-        if (kind(keyword + 1) == identifier)
+        if (kind(keyword + 1) == identifier) {
+          // A tag-only declaration needs layout but performs no
+          // initialization or copy of a volatile member (§6.7.2.1).
+          if (kind(cursor) == semi) return local_struct(keyword + 1, std::nullopt, std::nullopt);
           return nested_record(types.class_type(file_tags.at(name_at(keyword + 1)).entity));
+        }
         return nested_record(result.records.back().type);
       };
       const auto note_designator = [&](u32 use, u32 declaration) {

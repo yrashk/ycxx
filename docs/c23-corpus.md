@@ -171,6 +171,12 @@ The [pointer arrays](../tests/own/c23/pointer-fields) check self pointers,
 implicit and explicit tag declarations, cv-qualified elements, compatible
 completions and invalid bounds (N3096 §§6.2.1, 6.7.2.3 and 6.7.6.1–2).
 
+The [row pointer cases](../tests/own/c23/declarations/row-fields) share
+a layout and a block declaration with C++ controls. They check pointer
+placement, the next field offset, duplicate names and nonpositive bounds
+(N3096 §§6.7.2.1 and 6.7.6.1–2). The semantic test checks which layer
+carries each qualifier and compares the evaluated bounds (#4924).
+
 The [fixed array field fixtures](../tests/own/c23/record-fields) check a
 one-element array, several arrays of different scalar types in one
 structure, and the constraint against a zero bound (N3096 §§6.7.2.1,
