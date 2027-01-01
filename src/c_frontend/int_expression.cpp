@@ -326,6 +326,7 @@ struct CallSite {
   const IntExpression* indirect = nullptr;
   bool designator_effect = false;
   bool record_value = false;
+  std::optional<ast::QualType> enum_formal = std::nullopt;
 };
 
 class Parser {
@@ -937,7 +938,7 @@ private:
   enum class SlotAddress { none, local, field };
 
   Expression call(u32& depth, DirectName designator, CallSite site = {}) {
-    auto [indirect, designator_effect, record_value] = site;
+    auto [indirect, designator_effect, record_value, enum_formal] = site;
     using enum DirectIntCallProblem;
     std::optional<u32> callee_token;
     const auto fail = [&](u32 at, DirectIntCallProblem problem) {
@@ -991,6 +992,10 @@ private:
     // The composite alone cannot reveal an intervening compatible
     // integer declaration. Ask for the visible group's witness.
     const bool enum_guard = enum_guard_start_ == begin;
+    // N3096 §§6.5.2.2, 6.5.16.1. A direct argument can consume
+    // the nominal prvalue without an intervening integer promotion.
+    if (enum_formal && (indirect || !in_.same_type(*enum_formal, fn.ret)))
+      return fail(begin, unsupported_argument);
     const bool enum_result = enum_result_site_ && enum_result_site_->first == begin &&
                              in_.same_type(enum_result_site_->second, fn.ret);
     // N3096 §§6.3.1.1, 6.8.6.4. A signed enum contributes its
@@ -1000,12 +1005,12 @@ private:
     const auto signed_formal = [&](std::optional<ast::QualType> rep) {
       return rep == int_type || rep == short_type;
     };
-    const bool integer_operand = returning_int_ && !enum_result && !enum_guard &&
+    const bool integer_operand = returning_int_ && !enum_formal && !enum_result && !enum_guard &&
         in_.types.is<ast::TEnum>(fn.ret) && calls_->lookup_enum_integer &&
         (signed_integer_signature(in_, type, *calls_->lookup_enum_integer) ||
          (calls_->object_integer && (*calls_->object_integer)(fn.ret) == short_type));
     const bool enum_call = !indirect && begin == designator.token && calls_->enum_call &&
-                           (enum_guard || enum_result || integer_operand || discarded_root_ == begin) &&
+                           (enum_guard || enum_result || enum_formal || integer_operand || discarded_root_ == begin) &&
                            in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
     if (enum_call) {
       const auto result = (*calls_->enum_call)(name, in_.canonical(fn.ret));
@@ -1165,6 +1170,10 @@ private:
         // N3096 §§6.3.2.1, 6.5.2.2. Forward a matching enum object
         // directly. Its parameter conversion needs no arithmetic promotion.
         const auto enum_argument = [&]() -> Expression {
+          if (kind() == Tk::identifier && at + 1 < end_ && region_.tokens[at + 1].kind == Tk::l_paren)
+            return bounded_expression([&] {
+              return call(arg_depth, {at, at + 1}, {.enum_formal = parameter_type});
+            });
           if (kind() == Tk::l_paren) return unary(arg_depth, SlotAddress::none, parameter_type);
           // Literal, enumerator and file object reads share the ordinary
           // unary expression path. Preserve the nominal type for the
@@ -1218,6 +1227,8 @@ private:
           using E = IntExpressionProblem;
           switch (error.problem) {
             case E::nested_too_deeply:
+            case E::mixed_enum_call_prototypes:
+            case E::unsupported_enum_call_result:
             case E::invalid_assignment_target:
             case E::invalid_pointer_compound:
             case E::invalid_void_conditional:
@@ -1357,7 +1368,7 @@ private:
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
     }
-    if (enum_call && !enum_guard && !integer_operand && pos_ != end_) {
+    if (enum_call && !enum_guard && !enum_formal && !integer_operand && pos_ != end_) {
       // N3096 §§6.5.1, 6.5.16. A returned assignment may be grouped.
       // Leave its delimiters to the enclosing parser. The call must
       // still supply the whole value, without a trailing operation.
