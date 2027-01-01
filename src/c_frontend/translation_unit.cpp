@@ -1788,7 +1788,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (x.inline_record || y.inline_record || x.bit_width || y.bit_width) return unsupported;
         const auto tx = in.canonical(x.type);
         const auto ty = in.canonical(y.type);
-        if (!ast::is_pointer(in, tx) || !ast::is_pointer(in, ty)) {
+        if (x.name != y.name || ast::is_pointer(in, tx) != ast::is_pointer(in, ty)) return different;
+        if (!ast::is_pointer(in, tx)) {
           if (!admitted_integer_value(in, ast::without_cv(tx)) ||
               !admitted_integer_value(in, ast::without_cv(ty))) return unsupported;
           if (!same_field(x, y)) return different;
@@ -1798,7 +1799,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto py = in.canonical(ast::pointee_of(in, ty));
         if (named_record_kind(px) != kw_struct || named_record_kind(py) != kw_struct) return unsupported;
         if (same_field(x, y)) continue;
-        if (x.name != y.name || x.written_alignment != y.written_alignment ||
+        if (x.written_alignment != y.written_alignment ||
             ast::cv_of(tx) != ast::cv_of(ty) || ast::cv_of(px) != ast::cv_of(py)) return different;
         const Pair link{ast::without_cv(px), ast::without_cv(py)};
         if (std::ranges::contains(pending, link)) continue;
@@ -1810,7 +1811,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     return compatible;
   };
-  const LookupStructMember members{complete_record, compare_records, lookup_member, record_placement,
+  const auto complete_struct_name = [&](ast::QualType type) -> std::optional<ast::NameId> {
+    if (named_record_kind(type) != kw_struct) return std::nullopt;
+    if (const auto* definition = visible_record(type, false))
+      return name_at(record_source(*definition).name_token);
+    return std::nullopt;
+  };
+  const LookupStructMember members{complete_record, compare_records, complete_struct_name, lookup_member, record_placement,
                                    layout_type, member_offset};
   file_scope.lookup_member = members;
   // Only these targets have a distinct ABI record. On Darwin the

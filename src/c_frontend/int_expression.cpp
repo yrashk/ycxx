@@ -1403,7 +1403,8 @@ private:
     type_specifiers(specs, pos_);
     const auto resolved = specs.resolve(in_);
     if (!resolved) return std::unexpected(IntExpressionError{resolved.error().token, invalid_generic_type});
-    auto base = *resolved;
+    auto base = type_name_base(specs, pos_, *resolved);
+    note_alias(specs, begin);
     std::optional<ast::QualType> underlying;
     if (!base && kind() == Tk::kw_enum && calls_ && calls_->enum_tag) {
       ++pos_;
@@ -1434,7 +1435,7 @@ private:
                                               std::optional<ast::QualType> integer = std::nullopt) {
     const bool pointer = ast::is_pointer(in_, type);
     const auto base = pointer ? ast::pointee_of(in_, type) : type;
-    if (admitted_integer_value(in_, ast::without_cv(base))) return GenericType{type};
+    if (record_pointer(in_, type) || admitted_integer_value(in_, ast::without_cv(base))) return GenericType{type};
     if (!in_.types.is<ast::TEnum>(ast::without_cv(base))) return std::nullopt;
     // An explicit fixed tag supplies its base even before the definition.
     if (!integer && calls_ && calls_->lookup_enum_integer)
@@ -1491,6 +1492,20 @@ private:
     // Arbitrarily many distinct tags can share a base. Keep their
     // identities separate from the set of represented integers.
     std::set<ast::QualType> types, enum_bases;
+    // N3096 §§6.2.7, 6.5.1.1. An alias may name an outer tag. The
+    // same compatibility relation checks selection and duplicate arms.
+    // Only shadowed complete structures of the same name need a
+    // structural comparison. The set above handles identical types.
+    std::map<ast::NameId, std::vector<ast::QualType>> records;
+    const auto compare = [&](ast::QualType a, ast::QualType b) {
+      if (a == b) return RecordMatch::compatible;  // also the same incomplete tag
+      if (ast::cv_of(a) != ast::cv_of(b) || !record_pointer(in_, b)) return RecordMatch::different;
+      const auto x = ast::pointee_of(in_, a);
+      const auto y = ast::pointee_of(in_, b);
+      if (ast::cv_of(x) != ast::cv_of(y)) return RecordMatch::different;
+      if (!calls_ || !calls_->lookup_member) return RecordMatch::unsupported;
+      return calls_->lookup_member->compare(ast::without_cv(x), ast::without_cv(y));
+    };
     std::optional<Choice> selected;
     bool has_default = false;
     bool matched = false;
@@ -1510,7 +1525,25 @@ private:
             (association->enumeration ? types.contains(integer) : enum_bases.contains(integer)))
           return failure_at(association_at, duplicate_generic_type);
         if (association->enumeration) enum_bases.insert(integer);
-        choose = matches(*association);
+        if (record_pointer(in_, integer)) {
+          if (calls_ && calls_->lookup_member) {
+            const auto base = ast::without_cv(ast::pointee_of(in_, integer));
+            if (const auto name = calls_->lookup_member->complete_struct_name(base)) {
+              auto& candidates = records[*name];
+              for (const auto prior : candidates) {
+                const auto match = compare(integer, prior);
+                if (match == RecordMatch::compatible) return failure_at(association_at, duplicate_generic_type);
+                if (match == RecordMatch::unsupported) return failure_at(association_at, unsupported_record_compatibility);
+              }
+              candidates.push_back(integer);
+            }
+          }
+          const auto match = compare(integer, type);
+          if (match == RecordMatch::unsupported) return failure_at(association_at, unsupported_record_compatibility);
+          choose = match == RecordMatch::compatible;
+        } else {
+          choose = matches(*association);
+        }
         if (choose && std::exchange(matched, true)) return failure_at(association_at, duplicate_generic_type);
       }
       if (kind() != Tk::colon) return failure(expected_generic_colon);
@@ -2809,6 +2842,18 @@ private:
     return base;
   }
 
+  void note_alias(BuiltinSpecifiers& specs, u32 type_at) {
+    // Keep the written alias after the type name folds to a literal.
+    // Ordinary lookup above has already checked for hidden names.
+    if (specs.written_alias() && calls_ && calls_->lookup_member) {
+      for (auto at = type_at; at < pos_; ++at) {
+        if (region_.tokens[at].kind != Tk::identifier) continue;
+        calls_->lookup_member->layout_type(at, specs.written_alias());
+        break;
+      }
+    }
+  }
+
   Expression measure_type(u32& depth, BuiltinSpecifiers& specs) {
     using enum IntExpressionProblem;
     const bool alignment = kind() == Tk::kw_alignof;
@@ -2834,15 +2879,7 @@ private:
     const auto site = alignment && tag ? pos_ + 1 : type_at;
     const auto type = specs.resolve(in_);
     if (!type) return failure_at(type.error().token, invalid);
-    // Keep the written alias after the type name folds to a literal.
-    // Ordinary lookup above has already checked for hidden names.
-    if (specs.written_alias() && calls_ && calls_->lookup_member) {
-      for (auto at = type_at; at < pos_; ++at) {
-        if (region_.tokens[at].kind != Tk::identifier) continue;
-        calls_->lookup_member->layout_type(at, specs.written_alias());
-        break;
-      }
-    }
+    note_alias(specs, type_at);
     const auto resolved = type_name_base(specs, pos_, *type, alignment || kind() == Tk::kw_union || kind() == Tk::kw_enum);
     if (!resolved) return failure(invalid);
     auto operand = in_.canonical(*resolved);

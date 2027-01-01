@@ -264,6 +264,7 @@ enum class RecordMatch { different, compatible, unsupported };
 struct LookupStructMember {
   std::function_ref<const StructureCopyLimits*(ast::QualType, bool)> complete_record;
   std::function_ref<RecordMatch(ast::QualType, ast::QualType)> compare;
+  std::function_ref<std::optional<ast::NameId>(ast::QualType)> complete_struct_name;
   const StructureCopyLimits* complete(ast::QualType type) const { return complete_record(type, false); }
   std::function_ref<std::expected<StructMember, IntExpressionProblem>(ast::QualType, ast::NameId, bool)> find;
   std::function_ref<std::expected<ast::Placed, IntExpressionProblem>(ast::QualType, bool, bool)> placement;
