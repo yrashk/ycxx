@@ -5,5 +5,6 @@ void change(void)
     const enum Flag flag = Off;
     flag = On;
 }
-//! error@6:10
 //! error[ycxx]@6:5
+//! error[gcc]@6:10
+//! error[clang]@6:10
