@@ -12637,7 +12637,7 @@ void anonymous_enum_definitions() {
         in.names.spelling(aliases->standalone_aliases.front().name) == "A" &&
         in.canonical(aliases->standalone_aliases.front().type) ==
             ast::array_of(in, target, ast::builtin(in, ast::Builtin::int_), two), bounded);
-  reject("typedef int A[N]; enum { N = 2 };", "N]", unsupported_array_typedef_bound);
+  reject("typedef int A[N]; enum { N = 2 };", "N]", undeclared_array_typedef_bound_name);
   reject("enum { A, A };", "A", enumerator_name_conflict);
   reject("enum { A = 2147483647, WIDER };", "WIDER", enumerator_out_of_range);
   reject("enum { A = -1U };", "-", enumerator_out_of_range);
