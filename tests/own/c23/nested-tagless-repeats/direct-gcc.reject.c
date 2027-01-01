@@ -4,4 +4,5 @@
 struct S { struct { int x; } w; };
 struct S { struct { int x; } w; };
 //! error[gcc]@5:19
-//! error@5:8
+//! error[ycxx]@5:8
+//! error[clang]@5:8
