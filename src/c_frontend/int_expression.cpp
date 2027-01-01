@@ -630,8 +630,8 @@ private:
       const auto kind = ast::kind_of(value.node);
       const bool unary = kind == ast::Nodes::index_of<ast::Unary>();
       const bool read = value.category == ast::ValueCategory::lvalue &&
-                        (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>() ||
-                         dereferenced_slot(value));
+                        (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::DeclRef>() ||
+                         kind == ast::Nodes::index_of<ast::Member>() || dereferenced_slot(value));
       const bool address = unary && builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
       // N3096 §6.3.2.1/3. A decayed array already supplies a pointer
       // value. Check its element type and qualifiers below as for &a[0].
@@ -1595,8 +1595,18 @@ private:
   Expression compound_literal(u32& depth, u32 brace, bool copy_source = false) {
     using enum IntExpressionProblem;
     const auto begin = pos_;
-    if (!pending_literals_ || constant_ || unevaluated_) return failure(unsupported_compound_literal_context);
-    const auto type_at = begin + 1;
+    if (constant_ || unevaluated_) return failure(unsupported_compound_literal_context);
+    if (const auto* literal = calls_ ? calls_->static_literal : nullptr;
+        literal && literal->begin == begin && literal->end == end_) {
+      pos_ = literal->end;
+      const auto& object = literal->object;
+      return IntExpression{builder_.add(object, pos_ - begin), object.info.type, object.info.category};
+    }
+    if (!pending_literals_) return failure(unsupported_compound_literal_context);
+    const bool persistent = region_.tokens[begin + 1].kind == Tk::kw_static;
+    const auto type_at = begin + 1 + persistent;
+    if (persistent && !pending_literals_->static_integer)
+      return failure_at(begin + 1, unsupported_compound_literal_storage);
     switch (region_.tokens[type_at].kind) {
       case Tk::kw_void:
         if (brace == type_at + 2) return failure_at(type_at, incomplete_compound_literal_type);
@@ -1622,15 +1632,16 @@ private:
         const bool address = begin && record_operand_site_ == begin - 1 &&
                              region_.tokens[begin - 1].kind == Tk::amp;
         if (!copy_source && !address && kind() != Tk::period) return failure_at(begin, unsupported_compound_literal_context);
-        const auto value = pending_literals_->record(name, brace);
-        if (!value) return value;
+        const auto value = pending_literals_->record(name, brace, persistent);
+        if (!value) return std::unexpected(value.error());
         depth += 2;
         if (depth > max_depth) return failure_at(begin, nested_too_deeply);
         const auto type = value->type;
         const auto slot = u32(calls_->locals.size() + pending_literals_->slots.size());
-        pending_literals_->slots.push_back(type);
+        pending_literals_->slots.push_back({type, value->constant, begin});
+        const auto place = int_local_designator(builder_, type, slot, pos_ - begin);
+        if (persistent) return place;
         ++effects_;
-        const auto place = int_local_designator(builder_, type, slot);
         // Internal aggregate initialization yields the storage lvalue,
         // independently of the C assignment operator's result category.
         const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0};
@@ -1644,6 +1655,18 @@ private:
     if (brace != type_at + 2) return failure_at(type_at + 1, unsupported_compound_literal_type);
 
     const auto type = ast::builtin(in_, ast::Builtin::int_);
+    if (persistent) {
+      // N3096 §§6.2.4, 6.5.2.5, 6.6. A static literal designates the
+      // same initialized object on every evaluation, without a store.
+      const auto range = scalar_initializer_range(std::span(region_.tokens).first(end_), brace);
+      if (!range) return failure_at(range.error(), unsupported_compound_literal_initializer);
+      const auto value = (*pending_literals_->static_integer)(*range);
+      if (!value) return std::unexpected(value.error());
+      pos_ = range->next;
+      const auto slot = u32(calls_->locals.size() + pending_literals_->slots.size());
+      pending_literals_->slots.push_back({type, *value, begin});
+      return int_local_designator(builder_, type, slot, pos_ - begin);
+    }
     const auto init = pos_ = brace + 1;
     ast::NodeId value;
     if (kind() == Tk::r_brace) {
@@ -1670,7 +1693,7 @@ private:
     if (depth > max_depth) return failure_at(begin, nested_too_deeply);
     ++effects_;
     const auto slot = u32(calls_->locals.size() + pending_literals_->slots.size());
-    pending_literals_->slots.push_back(type);
+    pending_literals_->slots.push_back({type});
     const auto place = int_local_designator(builder_, type, slot);
     const ast::ExprInfo result{type, ast::ValueCategory::prvalue, 0};
     const auto store = builder_.add(ast::ScalarAssign{result, {place.node, 0}, {value, init - begin},
@@ -1840,12 +1863,17 @@ private:
           // measure_value still checks the source-point bound before decay.
           if (ast::is_array(in_, object->info.type))
             return array_identifier(builder_.add(*object, 1), object->info.type);
-          // A file-scope record can supply the same dot designator as a
-          // local. Convert only the selected member, including array decay.
-          const bool receiver = use == PrimaryUse::field_receiver && pos_ + 1 < end_ &&
-                                region_.tokens[pos_ + 1].kind == Tk::period &&
+          // N3096 §§6.3.2.1, 6.5.2.3. Keep file-scope objects
+          // as lvalues. Arrow and pointer initialization both read
+          // the pointer once, without loading the whole structure.
+          const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
+          const bool receiver = use == PrimaryUse::field_receiver && next == Tk::period &&
                                 in_.types.is<ast::TClass>(in_.canonical(object->info.type));
-          if (!receiver && !admitted_scalar_object(in_, object->info.type))
+          const bool pointer_read = record_pointer(in_, object->info.type) &&
+              ((use == PrimaryUse::field_receiver && next == Tk::arrow) ||
+               (record_operand_site_ == pos_ && pos_ + 1 == end_ &&
+                calls_->destination && record_pointer(in_, *calls_->destination)));
+          if (!receiver && !pointer_read && !admitted_scalar_object(in_, object->info.type))
             return failure(unsupported_identifier_operand);
           ++pos_;
           // Keep the lvalue until its context applies conversion (N3096 §§6.5.1/3, 6.3.2.1/2).
@@ -2294,7 +2322,11 @@ private:
     const auto begin = pos_;
     const auto saved = std::exchange(record_operand_site_, begin + receiver_offset);
     const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar || use == FieldUse::comparison;
-    auto value = primary(depth, read ? PrimaryUse::field_receiver : PrimaryUse::ordinary);
+    // N3096 §§6.5.2.3, 6.5.16.1. Even on the left of a
+    // store, arrow reads the pointer. The member is the destination.
+    const bool arrow_store = use == FieldUse::store && pos_ + 1 < end_ &&
+                             region_.tokens[pos_ + 1].kind == Tk::arrow;
+    auto value = primary(depth, read || arrow_store ? PrimaryUse::field_receiver : PrimaryUse::ordinary);
     record_operand_site_ = saved;
     if (!value && (use == FieldUse::link_value ||
                    (receiver_offset == 1 && region_.tokens[begin + 1].kind == Tk::amp))) return value;
@@ -2417,7 +2449,10 @@ private:
     const bool member_read = indexed_member == FieldUse::indexed_read;
     auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
-    if (left && kind() == Tk::period && ast::kind_of(left->node) == ast::Nodes::index_of<ast::Assign>())
+    if (left && kind() == Tk::period &&
+        (ast::kind_of(left->node) == ast::Nodes::index_of<ast::Assign>() ||
+         (region_.tokens[begin].kind == Tk::l_paren && region_.tokens[begin + 1].kind == Tk::kw_static &&
+          ast::kind_of(left->node) == ast::Nodes::index_of<ast::LocalRef>() && in_.types.is<ast::TClass>(left->type))))
       return field_suffix(left, begin, depth, FieldUse::scalar);
     // N3096 §§6.3.2.1, 6.5.2.1. A buffer field already has
     // pointer type. The subscript reads it once via pointer_binary.
@@ -4205,9 +4240,9 @@ ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder,
   return convert_int_expression(builder, value, type);
 }
 
-IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, u32 index) {
+IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, u32 index, u32 width) {
   // An ordinary identifier designating an object is an lvalue (N3096 §6.5.1/3, N3220 §6.5.2/3).
-  const auto ref = builder.add(ast::LocalRef{{int_type, ast::ValueCategory::lvalue, 0}, index}, 1);
+  const auto ref = builder.add(ast::LocalRef{{int_type, ast::ValueCategory::lvalue, 0}, index}, width);
   return {ref, int_type, ast::ValueCategory::lvalue};
 }
 

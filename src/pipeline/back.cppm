@@ -5855,6 +5855,12 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     symbol.remove_prefix(object_prefix.size());
     return symbol.starts_with("_Z") ? std::string(symbol.substr(2)) : std::format("{}{}", symbol.size(), symbol);
   };
+  // An explicit assembler label can spell a generated C static local,
+  // including the private storage for a block compound literal.
+  std::set<std::string_view> raw_labels;
+  if (!locals.empty() && tu.has_raw_linkage_names)
+    for (const auto& entity : tu.entities)
+      if (!entity.asm_label.empty()) raw_labels.emplace(entity.asm_label);
   for (const Entity* e : locals) {
     // A variable's guard: `_ZGV <encoding>`, with the variable's binding (Itanium C++ ABI §5.1.4.6).
     if (e->guarded_variable != EntityId::none) {
@@ -5877,6 +5883,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       // A nested C declaration can hide a static of the same name (N3096 §6.2.1).
       auto name = std::format("{}.{}", f->second, e->name);
       if (e->discriminator) name += std::format(".{}", e->discriminator);
+      while (raw_labels.contains(name)) name += '.';
       symbols.push_back({e->id, std::move(name), obj::binding::local});
       continue;
     }

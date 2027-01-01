@@ -305,8 +305,27 @@ struct EnumCallResult {
 using LookupEnumCall = std::function_ref<EnumCallResult(ast::NameId, ast::QualType)>;
 
 struct LiteralStorage {
-  std::function_ref<std::expected<IntExpression, IntExpressionError>(ast::u32, ast::u32)> record;
-  std::vector<ast::QualType> slots{};
+  struct Record {
+    ast::QualType type;
+    ast::NodeId node;
+    ast::ConstId constant;
+  };
+  std::function_ref<std::expected<Record, IntExpressionError>(ast::u32, ast::u32, bool)> record;
+  using StaticInteger = std::function_ref<std::expected<ast::ConstId, IntExpressionError>(ScalarInitializerRange)>;
+  std::optional<StaticInteger> static_integer;
+  struct Slot {
+    ast::QualType type;
+    ast::ConstId constant = ast::ConstId::none;
+    ast::u32 token = 0;
+  };
+  std::vector<Slot> slots{};
+};
+
+// An already checked static initializer owns this occurrence. Its
+// expression is an lvalue, with no automatic slot or runtime store.
+struct StaticLiteral {
+  ast::u32 begin, end;
+  ast::DeclRef object;
 };
 
 struct IntCallContext {
@@ -333,11 +352,12 @@ struct IntCallContext {
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;
   std::optional<LookupEnumCall> enum_call = std::nullopt;
-  // Root-block expressions draft private object slots after locals. Publish
+  // Compound statements draft private object slots after locals. Publish
   // them only after a complete statement succeeds, never during lookup.
   LiteralStorage* pending_literals = nullptr;
   // Local enumerators can themselves hide a file-scope ordinary name.
   std::optional<LookupIntEnumerator> block_enumerator = std::nullopt;
+  const StaticLiteral* static_literal = nullptr;
 };
 
 // A single pointer layer with a nominal, possibly qualified enum referent.
@@ -411,7 +431,7 @@ std::expected<ast::ConstId, sema::PredicateError> integer_constant_value(
 ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder, IntExpression value,
                                 ast::QualType destination);
 
-IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
+IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index, ast::u32 width = 1);
 
 // Convert an admitted integer expression to a prvalue of the given type, preserving its span.
 ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, ast::QualType to);

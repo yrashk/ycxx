@@ -9423,7 +9423,12 @@ void automatic_record_literals(const ast::Target& target, ast::Compatibility mod
           !warm.get<pl::Tu>({tu}).object, body);
   };
   reject("int f(void) { return (const struct Pair){}.first; }", "const");
-  reject("int f(void) { return (static struct Pair){}.first; }", "static");
+  // N3096 §6.5.2.5. Explicit static storage is permitted. The
+  // initializer must still satisfy the constraints for static objects.
+  warm.set_source(tu, file, first + "int f(void) { return (static struct Pair){}.first; }", "read.o", {}, config);
+  check(!warm.get<pl::TuFront>(tu).has_errors() && warm.get<pl::Tu>({tu}).object,
+        "read a zero-initialized member from a persistent literal");
+  reject("int f(void) { return (extern struct Pair){}.first; }", "extern");
   reject("int f(int n) { if (n) return (struct Pair){}.first; return 0; }", "(struct");
 
   // Eligibility is a property of the whole object even when the

@@ -43,6 +43,36 @@ set_tests_properties(daemon.c23_callback_storage PROPERTIES LABELS "daemon;compa
 add_test(NAME daemon.c23_block_member_alignment
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_member_alignment.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_member_alignment PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_static_file_literals
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_static_file_literals.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_static_file_literals PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_static_block_literals
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_static_block_literals.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_static_block_literals PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_static_record_literals
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_static_record_literals.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_static_record_literals PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_literal_pointer_init
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_literal_pointer_init.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_literal_pointer_init PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_nested_literal_storage
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_nested_literal_storage.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_nested_literal_storage PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_scalar_literal_init
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_scalar_literal_init.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_scalar_literal_init PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_file_literal_address
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_literal_address.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_file_literal_address PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_file_structure_literal
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_structure_literal.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_file_structure_literal PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_file_literal_reads
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_literal_reads.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_file_literal_reads PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_file_literal_stores
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_literal_stores.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_file_literal_stores PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_block_recursive_compat
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_recursive_compat.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_recursive_compat PROPERTIES LABELS "daemon;compat")

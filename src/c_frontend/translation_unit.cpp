@@ -493,13 +493,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §§6.2.1/7, 6.5.3.4, 6.6, 6.7.10/12. Scalars and array
   // elements see the completed declarator, including its type in sizeof.
   // Only the list context needs element-specific syntax diagnostics.
-  const auto file_scalar = [&](ast::QualType type, ScalarInitializerRange range, bool element)
+  const auto file_scalar = [&](ast::QualType type, ScalarInitializerRange range, bool element,
+                               const StaticLiteral* literal = nullptr)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     if (range.empty_braces()) return static_scalar_zero(in, target, type);
     auto first = range.begin;
     const auto end = range.end;
     if (end - first > ast::max_node_index / 8) return failure(first, unsupported_object_initializer);
     auto scope = file_scope;
+    scope.static_literal = literal;
     // N3096 §§6.6, 6.7.10. Scalar clauses and designator indices
     // see the same previously declared enumeration constants.
     scope.lookup_enumerator.emplace(initializer_enumerator);
@@ -2579,7 +2581,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §§6.6, 6.7.10. A designator changes the current member.
   // Check even overridden clauses, then publish one shared aggregate
   // constant in declaration order. No runtime evaluation is reordered.
-  const auto record_initializer = [&](ast::QualType type, u32& next)
+  const auto record_initializer = [&](ast::QualType type, u32& next, std::optional<u32> end = std::nullopt)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     const auto found = completed.find(types.class_of(type));
     if (found == completed.end() || kind(next) != l_brace)
@@ -2661,7 +2663,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         index = 0;
       }
       if (&owner == &record && index >= members.size()) return failure(next, excess_record_initializer_elements);
-      if (owner.union_ || owner.enclosing)
+      if (end || owner.union_ || owner.enclosing)
         result.layout_references.emplace_back(next, field.name_token);
       ++next;
       return {};
@@ -2770,7 +2772,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     };
     const auto parsed = list({Level::member});
     if (!parsed) return std::unexpected(parsed.error());
-    if (!declarator_end(next)) return failure(next, unsupported_object_initializer);
+    if (end ? next != *end : !declarator_end(next)) return failure(next, unsupported_object_initializer);
     // Materialize the final rows once. Repeated brace resets visit only
     // explicit writes, never the entire unwritten tail of the array.
     for (const auto& [index, rows] : aggregates) {
@@ -2803,6 +2805,61 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       values[index] = complete_static_array(in, target, field, elements);
     }
     return sema::Values(in, types).aggregate(type, values, union_member);
+  };
+
+  // N3096 §§6.2.4, 6.5.2.5, 6.6. Check the literal as an object
+  // definition before converting its address to the destination type.
+  // At file scope explicit static and omitted
+  // storage specify the same duration for the unnamed object.
+  const auto file_literal_type = [&](u32 open, u32 end) -> std::optional<u32> {
+    if (end - open < 5 || kind(open) != l_paren) return std::nullopt;
+    const bool explicit_static = kind(open + 1) == kw_static;
+    const auto spec = open + 1 + explicit_static;
+    const auto token = spec + (kind(spec) == kw_struct);
+    if (!explicit_static && (kind(token + 1) != r_paren || kind(token + 2) != l_brace)) return std::nullopt;
+    return token;
+  };
+  const auto file_literal = [&](ast::NameId name, u32 open, u32 token, u32 end)
+      -> std::expected<FileScopeIntObject, TranslationUnitError> {
+    if (kind(token) == kw_static) return failure(token, repeated_storage_class);
+    const bool tagged = kind(token - 1) == kw_struct;
+    auto brace = token + 2;
+    if (brace >= end || kind(token + 1) != r_paren || kind(brace) != l_brace)
+      return failure(token, unsupported_object_initializer);
+    ast::QualType type;
+    ast::ConstId initial;
+    if (!tagged && kind(token) == kw_int) {
+      const auto inner = scalar_initializer_range(tokens, brace);
+      if (!inner) return failure(inner.error(), unsupported_object_initializer);
+      if (inner->next != end) return failure(inner->next, unsupported_object_initializer);
+      type = ast::builtin(in, ast::Builtin::int_);
+      const auto value = file_scalar(type, *inner, false);
+      if (!value) return std::unexpected(value.error());
+      if (!charge_image(type)) return failure(open, unsupported_object_initializer);
+      initial = *value;
+    } else {
+      if (kind(token) != identifier) return failure(token, unsupported_object_initializer);
+      const auto record = tagged ? layout_tag(token) : lookup_typedef(token);
+      if (!record || ast::cv_of(in.canonical(*record)) != ast::Cv::none || !types.is_class(*record))
+        return failure(token, unsupported_record_use);
+      type = in.canonical(*record);
+      const auto* definition = visible_record(type);
+      if (!definition || definition->copy_limits.flexible) return failure(token, unsupported_record_use);
+      if (!tagged) layout_type(token, record);
+      const auto value = record_initializer(type, brace, end);
+      if (!value) return std::unexpected(value.error());
+      initial = *value;
+    }
+    // One direct address per declarator. Value and source offset
+    // edits must not change identity. Never enter ordinary lookup.
+    const auto domain = ast::mix(ast::seed("ycxx.c23.file_literal"), owner);
+    const auto key = ast::mix(ast::mix(domain, in.names.fp(name)), 0u);
+    const auto id = register_entity({.kind = sema::EntityKind::variable, .name = in.names.intern(""),
+        .type = type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::none,
+        .head = ast::mix(key, in.types.fp(type))});
+    const auto symbol = in.names.intern(std::format("__ycxx.compound.{}.0", in.names.spelling(name)));
+    return FileScopeIntObject{symbol, id, ast::Linkage::none, type, open, std::nullopt,
+                              FileScopeIntInitializer{open, initial}};
   };
 
   // The translation unit is a sequence of external declarations and definitions
@@ -3340,7 +3397,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
       const bool record_result = direct && (return_record_typedef || return_struct_tag);
       if (record_alias && !record_object && !record_result) {
-        const bool direct_pointer = kind(pos + 1) == identifier && kind(pos + 2) == l_paren;
+        const bool direct_pointer = kind(pos + 1) == identifier &&
+                                    (kind(pos + 2) == l_paren || kind(pos + 2) == equal);
         if (return_record_typedef && (kind(pos) != star || !struct_referent(base_type, direct_pointer)))
           return failure(declarator == first ? begin : pos, unsupported_record_use);
         if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
@@ -3378,7 +3436,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const bool extern_pointer = declarator == first && storage == ast::Storage::extern_ && kind(pos + 1) == semi &&
           kind(declarator) == star && *site == declarator + 1 &&
           (record_alias || ast::builtin_of(in, base_type).has_value());
-      if (record_alias && !record_object && !is_function && !extern_pointer) return failure(*site, unsupported_record_use);
+      const bool literal_pointer = record_alias && !record_object && kind(pos + 1) == equal &&
+                                   record_pointer(in, object_type);
+      if (record_alias && !record_object && !is_function && !extern_pointer && !literal_pointer)
+        return failure(*site, unsupported_record_use);
+      if (literal_pointer && return_struct_tag && declarator == first)
+        result.record_type_uses.emplace_back(return_struct_tag->use_token, return_struct_tag->declaration_token);
+      if (literal_pointer && return_record_typedef && declarator == first)
+        result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
       if (always_inline && !is_function)
         return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
@@ -3500,7 +3565,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto canonical = in.canonical(object_type);
       // N3096 §§6.7.8, 6.9.2. Admit callback typedef objects without
       // admitting function pointers to the object arithmetic domain.
-      if (!array && !extern_pointer && !record_object && !callback && !admitted_scalar_object(in, canonical))
+      if (!array && !extern_pointer && !literal_pointer && !record_object && !callback &&
+          !admitted_scalar_object(in, canonical))
         return failure(pos, unsupported_declarator);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
       if (prior && prior->linkage != linkage)
@@ -3563,9 +3629,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!range) return failure(range.error(), unsupported_object_initializer);
           pos = range->next;
           if (!declarator_end(pos)) return failure(pos, unsupported_object_initializer);
-          const auto value = file_scalar(canonical, *range, false);
+          const auto first = range->begin;
+          std::optional<FileScopeIntObject> backing;
+          std::optional<StaticLiteral> literal;
+          if (const auto token = ast::is_pointer(in, canonical) && kind(first) == amp
+                                     ? file_literal_type(first + 1, range->end) : std::nullopt) {
+            auto object = file_literal(name, first + 1, *token, range->end);
+            if (!object) return std::unexpected(object.error());
+            backing = std::move(*object);
+            const ast::ExprInfo info{backing->type, ast::ValueCategory::lvalue, 0};
+            literal.emplace(StaticLiteral{first + 1, range->end, {info, backing->entity}});
+          }
+          if (literal_pointer && !backing) return failure(first, unsupported_object_initializer);
+          const auto value = file_scalar(canonical, *range, false, literal ? &*literal : nullptr);
           if (!value) return std::unexpected(value.error());
           declared.initializer = FileScopeIntInitializer{name_token, *value};
+          // Appending may invalidate declared. Finish using it first.
+          if (backing) result.objects.push_back(std::move(*backing));
         }
       } else if (storage != ast::Storage::extern_) {
         if (!declared.first_tentative) declared.first_tentative = name_token;
@@ -3993,13 +4073,13 @@ std::string describe(const TranslationUnitFailure& failure) {
     switch (*problem) {
       using enum IntExpressionProblem;
       case unsupported_compound_literal_context:
-        return "C compound literal currently needs an evaluated operand in the outer function block";
+        return "C compound literal currently needs an evaluated operand in a supported compound statement";
       case unsupported_compound_literal_type:
         return "unsupported C compound literal type (expected unqualified int or a supported structure)";
       case incomplete_compound_literal_type:
         return "C compound literal requires a complete object type or an array of unknown size";
       case unsupported_compound_literal_storage:
-        return "C compound literal storage-class specifiers are not supported yet";
+        return "unsupported storage-class specifier for C compound literal";
       case unsupported_compound_literal_initializer:
         return "unsupported C compound literal initializer";
       case excess_compound_literal_initializer:
@@ -4044,7 +4124,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
-        return "C member assignment requires a complete tagged struct via a pointer parameter or automatic object";
+        return "C member assignment requires a supported complete record receiver";
       case expected_assignment_member: return "expected a C member name after '.' or '->'";
       case unknown_assignment_member: return "no such C struct member in assignment";
       case unmodifiable_assignment_member: return "C assignment requires a modifiable record member";
