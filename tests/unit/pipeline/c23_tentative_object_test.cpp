@@ -5888,6 +5888,61 @@ void static_local_storage() {
   }
 }
 
+// #4954, #4956, #4960. N3096 §§6.2.2, 6.7.2.3, 6.7.10 and 6.9.2.
+// The tag and object share a spelling but have separate source anchors.
+void inline_record_object_edits(const ast::Target& target, ast::Compatibility mode) {
+  namespace obj = ycxx::obj;
+  constexpr auto file = "/inline-record/use.c";
+  constexpr auto header = "/inline-record/cell.h";
+  const std::string include = "#include \"cell.h\"\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  const auto install = [&](pl::Session& s, const std::string& declaration, const std::string& root) {
+    s.db().set<pp::FileContent>(pp::path_id(header), declaration);
+    s.set_source(tu, file, root, "use.o", {}, config);
+  };
+  const auto verify = [&](const std::string& declaration, bool pointer, unsigned size, unsigned position) {
+    const auto root = include + (pointer ? "extern struct Cell *Cell;\n" : "extern struct Cell Cell;\n");
+    pl::Session cold;
+    const auto inspect = [&](pl::Session& s) {
+      install(s, declaration, root);
+      const auto& unit = s.get<pl::TuUnit>(tu);
+      const auto& object = s.get<pl::Tu>({tu}).object;
+      if (unit.front_failed || unit.variables.size() != 1 || !object || object->symbols.size() != 1) return false;
+      const auto& symbol = object->symbols.front();
+      if (!symbol.defined() || !symbol.section || *symbol.section >= object->sections.size() ||
+          symbol.name_view() != (target.object_format == ast::ObjectFormat::elf ? "Cell" : "_Cell") ||
+          symbol.bind != (pointer ? obj::binding::global : obj::binding::local)) return false;
+      const auto& section = object->sections[*symbol.section];
+      if (section.size() != size || !section.relocs.empty() || symbol.offset != 0) return false;
+      const auto tag = s.get<pl::DefinitionAt>({tu, pp::path_id(file), ast::u32(root.find("Cell"))});
+      if (!tag || tag->path != header || tag->offset != declaration.find("Cell")) return false;
+      if (pointer) return section.is_zerofill();
+      std::vector<std::uint8_t> bytes(size);
+      bytes[position] = 7;
+      return section.bytes == bytes;
+    };
+    check(inspect(warm) && inspect(cold) && warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          declaration);
+  };
+  const std::string original = "static struct Cell { int x; int y; } Cell = { .x = 7 };\n";
+  verify(original, false, 8, 0);
+  verify("\nstatic struct Cell { int y; int z; int x; } Cell = { .x = 7 };\n", false, 12, 8);
+  const std::string bad = "static struct Cell { int y; } Cell = { .x = 7 };\n";
+  install(warm, bad, include + "extern struct Cell Cell;\n");
+  const auto& failed = warm.get<pl::TuFront>(tu);
+  check(failed.has_errors() && !failed.messages.empty() && failed.messages.front().source &&
+        failed.messages.front().source->file == header &&
+        failed.messages.front().source->first.column == bad.find("x") + 1 &&
+        !warm.get<pl::Tu>({tu}).object, "removing the designated member invalidates the header initializer");
+  verify(original, false, 8, 0);
+  verify("struct Cell { int x; } *Cell;\n", true, 8, 0);
+  verify("\nstruct Cell { int x; int y; int z; } *Cell;\n", true, 8, 0);
+}
+
 // #4516. N3096 §§6.2.2, 6.2.7, 6.7.2.3 and 6.9.2.
 void extern_record_edits(const ast::Target& target, ast::Compatibility mode) {
   constexpr auto header = "/extern/entry.h";
@@ -11972,6 +12027,7 @@ int main() {
       static_table_initializers(*target, mode, ast::Builtin::unsigned_short);
       static_table_initializers(*target, mode, ast::Builtin::unsigned_char);
       static_block_uint_arrays(*target, mode);
+      inline_record_object_edits(*target, mode);
       extern_record_edits(*target, mode);
       static_record_edits(*target, mode);
       static_bit_field_edits(*target, mode);
