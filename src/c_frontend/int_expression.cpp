@@ -2102,6 +2102,15 @@ private:
 
   static bool step(Tk token) { return token == Tk::plusplus || token == Tk::minusminus; }
 
+  bool double_element(ast::QualType type) const {
+    return sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
+           ast::without_cv(type) == ast::builtin(in_, ast::Builtin::double_);
+  }
+
+  bool indexed_scalar(ast::QualType type) const {
+    return admitted_integer_object(in_, type) || double_element(type);
+  }
+
   bool integer_pointer_field(ast::QualType type) const {
     return ast::is_pointer(in_, type) && !sema::Types::is_volatile(type) &&
            admitted_integer_object(in_, ast::pointee_of(in_, type));
@@ -2221,7 +2230,7 @@ private:
     // element, never a fabricated array bound or the padded record size.
     const bool flexible = types.is_array(type) && types.rec(type).bound_value == ast::ConstId::none;
     if (flexible && (!(indexed_read || use == FieldUse::indexed_member) ||
-                     !admitted_integer_object(in_, types.rec(type).inner)))
+                     !indexed_scalar(types.rec(type).inner)))
       return reject(unsupported_indexed_member);
     const auto storage_type = flexible ? types.rec(type).inner : type;
     // N3096 §§6.3.1.1, 6.3.1.3, 6.5.16.1. Keep the declared width
@@ -2263,10 +2272,10 @@ private:
       if (types.is_class(element) && types.is_array(types.rec(type).inner))
         return reject(unsupported_indexed_member);
       if (!types.is_class(element)) {
-        // N3096 §§6.5.2.1, 6.5.16. The same integer family as a
+        // N3096 §§6.5.2.1, 6.5.16. Require a supported
         // scalar subscript. Preserve const for the lvalue check below.
         if (sema::Types::is_volatile(element)) return reject(unsupported_assignment_member_type);
-        if (!admitted_integer_object(in_, element) || !types.fixed_scalar_placement(storage_type))
+        if (!indexed_scalar(element) || !types.fixed_scalar_placement(storage_type))
           return reject(unsupported_indexed_member);
       }
     } else if (use == FieldUse::update) {
@@ -2569,6 +2578,12 @@ private:
         return call(depth, {begin, pos_}, {.indirect = &*left, .designator_effect = effects_ != before_designator});
       // N3096 §§6.5.2.4, 6.5.3.1. Both updates consume the same
       // element lvalue. Never reparse the index or update a decayed row.
+      if (indexed_member && double_element(left->type)) {
+        // N3096 §§6.5.2.1, 6.5.16.1. Keep the indexed lvalue and
+        // its single index evaluation. Never route it to integer update.
+        if (discarded_root_ == begin && kind() == Tk::equal) return left;
+        return failure(IntExpressionProblem::unsupported_identifier_operand);
+      }
       if (indexed_member && !record && !left->array_type) {
         if (step(kind())) continue;
         if (prefix_update) return left;
@@ -3618,6 +3633,7 @@ private:
       const bool bit_field = member && value->bit_width != 0;
       const bool simple = (discarded_root_ == start || enum_field || bit_field || buffer_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
+      const bool double_store = simple && double_element(type);
       const bool field_store = member && (simple || chained_fields);
       // Both lookups checked the compatible integer type. Keep the
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
@@ -3635,13 +3651,21 @@ private:
            (member && ast::cv_of(type) == ast::Cv::none &&
             (admitted_integer_value(in_, type) || pointer_field_step(type, start, kind()))));
       if ((value->member_declaration && !field_store && !field_compound) ||
-          (!callback_store && !link_store && !enum_store && !modifiable_scalar(in_, *value)) ||
+          (!callback_store && !link_store && !enum_store && !double_store && !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
       if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);
       if (stores.size() == max_depth) return failure_at(stores.front().operator_at, nested_too_deeply);
       stores.push_back({*value, op, start, pos_, depth});
       start = ++pos_;
+      if (double_store) {
+        depth = 1;
+        value = kind() == Tk::float_lit ? double_literal() : expression(depth);
+        if (!value) return value;
+        if ((!admitted_integer_object(in_, value->type) && !double_element(value->type)) || pos_ != end_)
+          return failure_at(start, unsupported_identifier_operand);
+        break;
+      }
       if (callback_store) {
         // N3096 §§6.3.2.3, 6.5.16.1. Check the whole operand before
         // converting it to the precise destination function pointer.
@@ -3850,7 +3874,12 @@ private:
           if (ast::is_pointer(in_, value->type)) return failure_at(rhs, unsupported_identifier_operand);
         }
         if (target.op == A::assign) {
-          converted = integer_store_value(in_, builder_, *value, type);
+          if (double_element(type)) {
+            const auto conversion = sema::arithmetic_conversion_kind(double_element(value->type), true, false);
+            converted = value->type == type ? value->node : scalar_conversion(builder_, *value, type, conversion);
+          } else {
+            converted = integer_store_value(in_, builder_, *value, type);
+          }
         } else if (pointer) {
           // The shared pointer operation scales the promoted offset.
           converted = convert_int_expression(builder_, *value, promote(*value));
