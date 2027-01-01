@@ -143,7 +143,8 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
   if (dependent(e) || types().is_dependent(to))
     return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(Types::unqualified(to)),
                           ValueCategory::prvalue, types().is_dependent(to) ? expr_flag::type_dependent : u8(0));
-  if (address_set(e)) return convert(e, to, at_);  // [over.over]: a cast supplies a target type
+  // [over.over]. The reference binding below also selects the target.
+  if (!types().is_reference(to) && address_set(e)) return convert(e, to, at_);
   QualType target = Types::unqualified(to);
   if (types().is_void(target)) {
     if (!e.glvalue() && (!require_concrete_call_result(e.type(), e.begin) || !check_destructor_access(e.type(), e.begin)))
@@ -163,11 +164,11 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
       if (auto cast = cast_base_to_derived(e, ref.inner, /*pointer=*/false, at_)) return *cast;
     }
     auto bound = bind_reference(e, to, at_, false, ReferenceInit::direct);
-    // [expr.static.cast]/1, [expr.cast]. Binding may materialize
-    // an xvalue or designate a less-qualified base subobject. The
-    // cast to T& itself is an lvalue of type T in either case.
-    if (bound.ok() && !ref.rvalue_ref &&
-        (bound.cat() != ValueCategory::lvalue || !ins().same_type(bound.type(), ref.inner)))
+    // [expr.static.cast]/1, [expr.cast]. A cast to T& or to a
+    // function reference is an lvalue even when binding materializes
+    // a temporary. Keep the cast node even for an identity conversion
+    // so decltype sees a cast rather than its operand's id-expression.
+    if (bound.ok() && (!ref.rvalue_ref || types().is_function(ref.inner)))
       return convert_node(bound, ast::ConversionKind::qualification, ref.inner, ValueCategory::lvalue);
     return bound;
   }
