@@ -200,6 +200,9 @@ struct VLvalue {
 struct VAggregate {
   QualType type;
   SeqId<ConstId> elems;
+  // As in InitList, a union stores only the selected field's value.
+  // The ordinal distinguishes equal values in distinct members.
+  u32 union_member = 0;
 };
 
 // ---------------------------------------------------------------- the dependent family

@@ -1,0 +1,10 @@
+union Slot { int count; unsigned int flags; };
+typedef union Slot Slot;
+int inspect_count(union Slot *p);
+int inspect_flags(union Slot *p);
+int inspect_local(union Slot *p);
+int inspect_copy(union Slot *p);
+int first(void);
+int second(void);
+int local(int n);
+int copy(int n);

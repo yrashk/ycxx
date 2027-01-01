@@ -40,6 +40,30 @@ set_tests_properties(daemon.c23_flexible_static PROPERTIES LABELS "daemon;compat
 add_test(NAME daemon.c23_callback_storage
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_callback_storage.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_callback_storage PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_union_parameters
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_union_parameters.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_union_parameters PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_file_promoted_initializers
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_promoted_initializers.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_file_promoted_initializers PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_promoted_initializers
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_promoted_initializers.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_promoted_initializers PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_local_union_storage
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_local_union_storage.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_local_union_storage PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_file_union_designators
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_union_designators.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_file_union_designators PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_union_designators
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_union_designators.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_union_designators PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_file_unions
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_unions.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_file_unions PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_automatic_unions
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_automatic_unions.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_automatic_unions PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_automatic_array_paths
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_automatic_array_paths.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_automatic_array_paths PROPERTIES LABELS "daemon;compat")

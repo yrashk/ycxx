@@ -3803,8 +3803,22 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
   if ((l.kind == ir::TypeKind::array || l.kind == ir::TypeKind::record) && in.values.is<ast::VAggregate>(init)) {
     // [dcl.init.aggr]: each element at its offset. A class's elements are its direct bases in
     // declaration order, then its members (/2).
-    const auto all = in.seqs.elements(in.values.get<ast::VAggregate>(init).elems);
+    const auto aggregate = in.values.get<ast::VAggregate>(init);
+    const auto all = in.seqs.elements(aggregate.elems);
     std::span<const ConstId> elems = all;
+    // N3096 §6.7.10. Write only the selected member into the
+    // complete image, using its own width even when offset is zero.
+    if (aggregate.union_member) {
+      if (l.kind != ir::TypeKind::record || !layout.is_union(type) || elems.size() != 1 ||
+          ast::without_cv(in.canonical(type)) != aggregate.type)
+        return std::unexpected("an invalid union constant");
+      const auto fields = layout.fields(type);
+      if (aggregate.union_member >= fields.size()) return std::unexpected("a missing union member");
+      const auto& field = fields[aggregate.union_member];
+      if (!in.values.is<ast::VInt>(elems.front()) ||
+          ast::without_cv(in.canonical(field.type)) != in.values.get<ast::VInt>(elems.front()).type)
+        return std::unexpected("a union constant with a different member type");
+    }
     std::vector<ir::SubObject> bases;
     if (l.kind == ir::TypeKind::record) bases = layout.direct_bases(type);
     if (elems.size() < bases.size()) return std::unexpected("a class value without its base subobjects");
@@ -3813,7 +3827,7 @@ std::expected<void, std::string> place_value(const ast::Interners& in, const Que
     elems = elems.subspan(bases.size());
     ir::Step step = l.kind == ir::TypeKind::array ? ir::Step::elem : ir::Step::field;
     for (std::uint32_t i = 0; i < elems.size(); ++i) {
-      ir::SubObject s = layout.step(type, {step, i});
+      ir::SubObject s = layout.step(type, {step, aggregate.union_member + i});
       if (s.bit_field) {
         if (!in.values.is<ast::VInt>(elems[i])) return std::unexpected("a bit-field initializer is not an integer");
         const auto bits = s.bit_field;

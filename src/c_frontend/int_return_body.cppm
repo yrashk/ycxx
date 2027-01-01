@@ -95,6 +95,9 @@ enum class IntReturnBodyProblem {
   too_many_comma_operands,
   missing_assignment_value,
   unsupported_compound_assignment_operand,
+  unknown_local_union_tag,
+  incomplete_local_union,
+  excess_union_initializer,
 };
 
 struct ImplicitTag {
@@ -117,6 +120,7 @@ struct LocalStructBinding {
   ast::u64 align;  // Zero for an incomplete tag.
   std::span<const RecordMember> members{};
   bool flexible = false;
+  bool union_ = false;
 };
 // An ordinary typedef has already passed block-scope lookup. A tag
 // instead uses the separate tag namespace at the written token.

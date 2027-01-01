@@ -2052,6 +2052,17 @@ class Gen {
     if (!in_.values.is<ast::VAggregate>(value)) throw Unsupported{"an aggregate constant of the wrong kind"};
     const auto aggregate = in_.values.get<ast::VAggregate>(value);
     const auto elements = in_.seqs.elements(aggregate.elems);
+    if (aggregate.union_member) {
+      if (kind != TypeClass::record || !same_type(ast::without_cv(p.type), aggregate.type) || elements.size() != 1)
+        throw Unsupported{"an invalid union constant"};
+      const auto owner = facts_.class_entity(p.type);
+      const auto type = facts_.field_type(owner, aggregate.union_member);
+      if (!facts_.is_union(owner) || !type || !in_.values.is<ast::VInt>(elements.front()) ||
+          !same_type(ast::without_cv(*type), in_.values.get<ast::VInt>(elements.front()).type))
+        throw Unsupported{"a union constant with a different member type"};
+      initialize_constant(subobject(p, ir::Step::field, aggregate.union_member, *type), elements.front());
+      return;
+    }
     if (kind == TypeClass::array) {
       if (elements.size() != facts_.bound(p.type)) throw Unsupported{"an array constant with the wrong bound"};
       const ast::QualType type = facts_.element(p.type);
@@ -2207,7 +2218,17 @@ class Gen {
       // A class's elements are its direct bases, then its members ([dcl.init.aggr]/2).
       ast::EntityId owner = array ? ast::EntityId::none : facts_.class_entity(p.type);
       std::vector<ast::EntityId> bases = array ? std::vector<ast::EntityId>{} : facts_.bases_of(owner);
-      const auto children = ast_.children(get<ast::InitList>(e).elems);
+      const auto& list = get<ast::InitList>(e);
+      const auto children = ast_.children(list.elems);
+      // [dcl.init.aggr], N3096 §6.7.10. The selected variant is the
+      // sole child. Use its physical index for every layout query.
+      if (list.union_member) {
+        if (array || !bases.empty() || children.size() != 1 || !facts_.is_union(owner))
+          unsupported(e, "with an invalid union initializer");
+        const auto field = facts_.field_type(owner, list.union_member);
+        if (!field || !same_type(*field, info(child(e, children.front())).type))
+          unsupported(e, "with an incompatible union member initializer");
+      }
       for (uint32_t i = 0; i < uint32_t(children.size());) {
         At x = child(e, children[i]);
         if (i < bases.size()) {
@@ -2217,7 +2238,7 @@ class Gen {
           ++i;
           continue;
         }
-        uint32_t index = i - uint32_t(bases.size());
+        uint32_t index = list.union_member + i - uint32_t(bases.size());
         ast::QualType type = info(x).type;
         // A reference initializer is a glvalue of the referent's type. The destination
         // field's reference type tells initialize to store its address ([dcl.init.ref]).

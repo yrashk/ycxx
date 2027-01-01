@@ -1278,8 +1278,21 @@ void nested_record_initializers() {
   check(!s.get<pl::TuFront>(tu).has_errors() && s.get<pl::Tu>({tu}).object,
         "the first scalar union member accepts an integer call");
   source(s, file, first + "int f(void) { struct Expr x = {literal, {.other = 5}}; return 0; }");
-  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
-        "designation of a different arm is still unsupported");
+  const auto selected_other = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 1 || !tree.is<ast::LocalVar>(slots[0].decl)) return false;
+    const auto init = tree.get<ast::LocalVar>(slots[0].decl).init;
+    if (!tree.is<ast::InitList>(init.id)) return false;
+    const auto fields = tree.children(tree.get<ast::InitList>(init.id).elems);
+    return fields.size() == 3 && tree.is<ast::InitList>(fields[1].id) &&
+           tree.get<ast::InitList>(fields[1].id).union_member == 1;
+  };
+  check(selected_other() && s.get<pl::Tu>({tu}).object,
+        "a nested union keeps the selected arm even when both fields have the same type");
 }
 
 // #4669. N3096 §§6.3.2.1, 6.5.16.1 and 6.7.10.

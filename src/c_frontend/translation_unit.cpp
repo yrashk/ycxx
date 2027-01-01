@@ -767,12 +767,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // leaf ordinal belongs to that child's own completed definition.
     std::unordered_map<ast::NameId, MemberBinding> ordinals;
     std::vector<ast::u64> offsets;
+    // The index of an inline definition is relative to its owner.
+    // Indices survive growth of the translation unit's record vector.
+    std::optional<std::size_t> enclosing{};
+  };
+  const auto record_source = [&](const CompleteRecord& definition) -> const FileScopeRecord& {
+    if (definition.enclosing)
+      return result.records[*definition.enclosing].inline_records[definition.index];
+    return result.records[definition.index];
   };
   // N3096 §§6.7.2.1/20, 6.7.10. The declared record retains its
   // flexible member and padded extent. Only the fixed prefix supplies
   // initializer slots. A union containing such a record has no tail itself.
   const auto initializer_fields = [&](const CompleteRecord& definition) {
-    auto fields = std::span<const RecordMember>(result.records[definition.index].members);
+    auto fields = std::span<const RecordMember>(record_source(definition).members);
     if (definition.copy_limits.flexible && !definition.union_) fields = fields.first(fields.size() - 1);
     return sema::positional_fields(fields, definition.union_);
   };
@@ -1458,6 +1466,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     else if (binding->first == name_token) declaration = name_token;
     records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
                        std::move(children), std::move(padding)});
+    if (!parent) {
+      for (const auto& child : records.back().inline_records) {
+        auto& layout = completed.at(types.class_of(child.type));
+        if (!layout.enclosing) layout.enclosing = records.size() - 1;
+      }
+    }
     completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union,
                                               limits, std::move(names), std::move(layout.offsets)});
     return {};
@@ -1525,12 +1539,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §§6.2.3, 6.5.2.3. Resolve only a currently visible complete
   // record. Its member namespace already indexes the published
   // fields, including fields preceding the requested one in layout order.
-  const auto visible_record = [&](ast::QualType record, bool allow_union = false) -> const CompleteRecord* {
+  const auto visible_record = [&](ast::QualType record, bool allow_union = false, bool allow_inline = false)
+      -> const CompleteRecord* {
     if (!types.is_class(record)) return nullptr;
     const auto found = completed.find(types.class_of(record));
     if (found == completed.end() || (!allow_union && found->second.union_)) return nullptr;
-    // An inline definition indexes its parent's children, not the file
-    // list. Only a file-scope definition can supply this receiver.
+    // An inline definition is available only after its enclosing
+    // definition publishes the path to the stored declaration.
+    if (found->second.enclosing)
+      return allow_inline && record_source(found->second).type == in.canonical(record) ? &found->second : nullptr;
     const auto index = found->second.index;
     if (index >= result.records.size() || types.class_of(result.records[index].type) != found->first)
       return nullptr;
@@ -1558,9 +1575,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool allow_union)
       -> std::expected<StructMember, IntExpressionProblem> {
     using enum IntExpressionProblem;
-    const auto* visible = visible_record(record, allow_union);
+    const auto* visible = visible_record(record, allow_union, true);
     if (!visible) return std::unexpected(unsupported_member_assignment_base);
-    return member_in(result.records[visible->index], *visible, name);
+    return member_in(record_source(*visible), *visible, name);
   };
   // N3096 §§6.2.1, 6.5.3.4. The nominal type survives a forward
   // declaration but only a visible definition supplies its padded size.
@@ -1770,7 +1787,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (alias == typedefs.end()) return std::nullopt;
       const auto type = alias->second.type;
       const auto base = record_pointer(in, type) ? ast::pointee_of(in, type) : type;
-      if (!enum_integer(type) && !struct_referent(base, allow_grouped_callback)) return std::nullopt;
+      // N3096 §§6.7.6.3 and 6.7.8. In direct declarations a named
+      // union alias and its tag designate the same parameter type.
+      if (!enum_integer(type) && !struct_referent(base, allow_grouped_callback) &&
+          !(allow_grouped_callback && named_record_kind(type) == kw_union))
+        return std::nullopt;
       return alias->second.at.offset;
     };
     const auto parameter_tag = [&](u32 token) {
@@ -1817,8 +1838,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (parameter.array || !allow_grouped_callback || !struct_referent(leaf, true))
           return failure(parameter.begin, PrototypeError{parameter.begin, PrototypeProblem::unsupported_parameter_type, {}});
       }
+      if (const auto alias = parameter.record_typedef; alias && parameter.callback &&
+          named_record_kind(typedefs.at(name_at(alias->use_token)).type) == kw_union) {
+        // Match the explicit tag's restriction on grouped callback results.
+        const auto token = parameter.callback->open;
+        return failure(token, PrototypeError{token, PrototypeProblem::unsupported_parameter_declarator,
+                       alias->declaration_token}, ast::Loc{source_item, alias->declaration_token});
+      }
       if (const auto alias = parameter.record_typedef; alias && types.is_class(parameter.object_type) &&
-          named_record_kind(parameter.object_type) != kw_struct) {
+          !named_record_kind(parameter.object_type)) {
         const auto token = parameter.name.value_or(parameter.end);
         return failure(token, PrototypeError{token, PrototypeProblem::unsupported_parameter_declarator,
                        alias->declaration_token}, ast::Loc{source_item, alias->declaration_token});
@@ -2251,10 +2279,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto positional_record = [&](ast::QualType type, const CompleteRecord& definition) {
         return LocalStructBinding{type, definition.placement.size, definition.placement.align,
                                   initializer_fields(definition),
-                                  definition.copy_limits.flexible};
+                                  definition.copy_limits.flexible, definition.union_};
       };
       const auto nested_record = [&](ast::QualType type) -> std::optional<LocalStructBinding> {
-        const auto* definition = visible_record(type, true);
+        const auto* definition = visible_record(type, true, true);
         if (!definition || definition->copy_limits.flexible || definition->copy_limits.volatile_member) return std::nullopt;
         return positional_record(type, *definition);
       };
@@ -2265,18 +2293,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ast::QualType type;
         if (alias) {
           const auto binding = typedefs.find(name_at(token));
-          if (binding == typedefs.end() || binding->second.type != *alias || !struct_referent(*alias, true))
+          if (binding == typedefs.end() || binding->second.type != *alias ||
+              (!struct_referent(*alias, true) && named_record_kind(*alias) != kw_union))
             return std::nullopt;
           result.local_record_typedefs.push_back({token, binding->second.at.offset});
           type = in.canonical(*alias);
         } else {
-          const auto tag = prototype_struct(token);
+          const auto tag = prototype_struct(token, kind(token - 1));
           if (!tag) return std::nullopt;
           result.local_struct_tags.emplace_back(token, tag->declaration_token);
           type = tag->type;
         }
-        const auto* definition = visible_record(type);
-        if (!definition) return LocalStructBinding{type, 0, 0};
+        const auto* definition = visible_record(type, true);
+        if (!definition) return LocalStructBinding{.type = type, .size = 0, .align = 0,
+                                                   .union_ = named_record_kind(type) == kw_union};
         return positional_record(type, *definition);
       };
       // N3096 §§6.2.1, 6.7.2.3. Each definition is distinct, even
@@ -2331,7 +2361,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (record_error) return std::unexpected(*record_error);
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
-            problem && (*problem == IntReturnBodyProblem::unknown_local_struct_tag ||
+            problem && (*problem == IntReturnBodyProblem::unknown_local_union_tag ||
+                        *problem == IntReturnBodyProblem::unknown_local_struct_tag ||
                         *problem == IntReturnBodyProblem::unknown_local_enum_tag)) {
           if (const auto prior = conflicting_tag(sema.error().token - 1))
             return failure(sema.error().token, conflicting_tag_kind, prior);
@@ -2372,6 +2403,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::u64 count;
     std::vector<ast::ConstId> zero;
     std::map<ast::u64, ast::ConstId> writes;
+    // Only single record members may be unions here. The positional
+    // slot stays zero independently of which variant occupies it.
+    u32 union_member = 0;
   };
   const auto prepare_aggregate_member = [&](ast::QualType type, u32 at, u32 declaration,
                                         std::map<std::size_t, RecordRows>& aggregates, std::size_t index)
@@ -2387,12 +2421,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       aggregates.emplace(index, RecordRows{nullptr, count, {}, {}});
       return ast::ConstId::none;
     }
-    if (named_record_kind(element) != kw_struct)
-      return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    const auto* found = visible_record(element);
+    const auto* found = visible_record(element, !array, !array);
     if (!found || found->copy_limits.flexible)
       return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    const auto& fields = result.records[found->index].members;
+    const auto fields = initializer_fields(*found);
+    if (found->union_ && (fields.size() != 1 || fields.front().bit_width ||
+                          !admitted_integer_object(in, in.canonical(fields.front().type))))
+      return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
     if (!ast::array_size_fits(fields.size(), count, remaining_table_bytes) ||
         !charge_dense_initializer(remaining_table_bytes, fields.size() * count, 0))
       return failure(at, static_record_budget_exceeded);
@@ -2425,18 +2460,29 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto record_initializer = [&](ast::QualType type, u32& next)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     const auto found = completed.find(types.class_of(type));
-    if (found == completed.end() || found->second.union_ || kind(next) != l_brace)
+    if (found == completed.end() || kind(next) != l_brace)
       return failure(next, unsupported_object_initializer);
     const auto& record = found->second;
     const auto members = initializer_fields(record);
+    const auto ordinary_integer = [&](const sema::FieldRec& field) {
+      return !field.bit_width && admitted_integer_object(in, in.canonical(field.type));
+    };
+    const bool starts_designated = record.union_ && kind(next + 1) == period;
+    if (record.union_ && (members.size() != 1 || (!starts_designated && !ordinary_integer(members.front()))))
+      return failure(next, unsupported_object_initializer);
+    u32 union_member = 0;
     if (!charge_dense_initializer(remaining_table_bytes, members.size(), 0) ||
         record.placement.size > remaining_table_bytes)
-      return failure(next, static_record_budget_exceeded);
+      return failure(next, record.union_ ? static_union_budget_exceeded : static_record_budget_exceeded);
     remaining_table_bytes -= record.placement.size;
     std::vector<ast::ConstId> values;
     values.reserve(members.size());
     std::map<std::size_t, RecordRows> aggregates;
     for (const auto& member : members) {
+      if (starts_designated) {
+        values.push_back(ast::ConstId::none);
+        continue;
+      }
       const auto field = in.canonical(member.type);
       if (types.is_array(field) || types.is_class(field)) {
         const auto zero = prepare_aggregate_member(field, next, member.name_token, aggregates, values.size());
@@ -2471,14 +2517,30 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ast::u64 element = 0;
       std::size_t field = 0;
     };
-    const auto select_member = [&](const CompleteRecord& owner, std::size_t& index)
+    const auto select_member = [&](const CompleteRecord& owner, std::size_t& index, u32& variant)
         -> std::expected<void, TranslationUnitError> {
       if (kind(++next) != identifier) return failure(next, expected_initializer_member);
       const auto selected = owner.ordinals.find(name_at(next));
-      if (selected == owner.ordinals.end()) return failure(next, unknown_initializer_member);
+      if (selected == owner.ordinals.end())
+        return failure(next, owner.union_ ? unknown_union_initializer_member : unknown_initializer_member);
       index = selected->second.ordinal;
-      if (&owner == &record && index >= members.size())
-        return failure(next, excess_record_initializer_elements);
+      const auto& field = record_source(owner).members[index];
+      // A promoted name is looked up twice. The enclosing slot
+      // redirects the cursor, then the child consumes the spelling.
+      if (field.name != name_at(next)) {
+        if (&owner != &record || owner.union_ || !field.inline_record || index >= members.size())
+          return failure(next, unsupported_object_initializer);
+        --next;
+        return {};
+      }
+      if (owner.union_) {
+        if (!ordinary_integer(field)) return failure(next, unsupported_object_initializer);
+        variant = u32(index);
+        index = 0;
+      }
+      if (&owner == &record && index >= members.size()) return failure(next, excess_record_initializer_elements);
+      if (owner.union_ || owner.enclosing)
+        result.layout_references.emplace_back(next, field.name_token);
       ++next;
       return {};
     };
@@ -2491,12 +2553,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           cursor = start;
           if (cursor.level == Level::member) {
             if (kind(next) != period) return failure(next, expected_initializer_member);
-            const auto named = select_member(record, cursor.member);
+            const auto named = select_member(record, cursor.member, union_member);
             if (!named) return named;
           }
         }
-        if (cursor.member >= members.size()) return failure(next, excess_record_initializer_elements);
-        const auto field = in.canonical(members[cursor.member].type);
+        if (cursor.member >= members.size())
+          return failure(next, record.union_ ? excess_union_initializer_elements : excess_record_initializer_elements);
+        const auto& member = record.union_ ? result.records[record.index].members[union_member] : members[cursor.member];
+        const auto field = in.canonical(member.type);
         const auto found_group = aggregates.find(cursor.member);
         auto* rows = found_group == aggregates.end() ? nullptr : &found_group->second;
         const bool single_record = rows && types.is_class(field);
@@ -2516,7 +2580,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (cursor.level == Level::field) {
             if (!rows->record) return failure(next, unsupported_object_initializer);
             if (kind(next) != period) return failure(next, expected_initializer_member);
-            const auto named = select_member(*rows->record, cursor.field);
+            const auto named = select_member(*rows->record, cursor.field, rows->union_member);
             if (!named) return named;
           }
           if (needs_equal) {
@@ -2526,11 +2590,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
         if (rows && cursor.level == Level::member && kind(next) == l_brace) {
           rows->writes.clear();
+          rows->union_member = 0;
           const auto nested = parse({single_record ? Level::field : Level::element, cursor.member});
           if (!nested) return nested;
           ++cursor.member;
         } else if (rows) {
-          if (cursor.level == Level::member) cursor.level = Level::element;
+          if (cursor.level == Level::member) {
+            // N3096 §6.7.10. A clause for the whole child starts
+            // at its first field, even after a different variant
+            // was selected by a previous designator.
+            rows->union_member = 0;
+            cursor.level = Level::element;
+          }
           if (cursor.element >= rows->count) return failure(next, excess_array_initializer_elements);
           const auto width = rows->zero.size();
           const auto first = cursor.element * width;
@@ -2548,8 +2619,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             ++cursor.element;
           } else {
             cursor.level = Level::field;
-            if (cursor.field >= width) return failure(next, excess_record_initializer_elements);
-            const auto& leaf = result.records[rows->record->index].members[cursor.field];
+            if (cursor.field >= width)
+              return failure(next, rows->record->union_ ? excess_union_initializer_elements : excess_record_initializer_elements);
+            const auto& leaf = record_source(*rows->record).members[rows->union_member + cursor.field];
             const auto value = leaf_value(in.canonical(leaf.type), rows->zero[cursor.field]);
             if (!value) return std::unexpected(value.error());
             rows->writes[first + cursor.field] = static_member_value(in, target, leaf, *value);
@@ -2564,7 +2636,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } else {
           const auto value = leaf_value(field, values[cursor.member]);
           if (!value) return std::unexpected(value.error());
-          values[cursor.member] = static_member_value(in, target, members[cursor.member], *value);
+          values[cursor.member] = static_member_value(in, target, member, *value);
           ++cursor.member;
         }
         if (kind(next) == r_brace) break;
@@ -2584,7 +2656,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (types.is_class(field)) {
         auto cells = rows.zero;
         for (const auto& [at, value] : rows.writes) cells[at] = value;
-        values[index] = sema::Values(in, types).aggregate(ast::without_cv(field), cells);
+        values[index] = sema::Values(in, types).aggregate(ast::without_cv(field), cells, rows.union_member);
         continue;
       }
       const auto element = ast::without_cv(in.canonical(types.rec(field).inner));
@@ -2608,7 +2680,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       values[index] = complete_static_array(in, target, field, elements);
     }
-    return sema::Values(in, types).aggregate(type, values);
+    return sema::Values(in, types).aggregate(type, values, union_member);
   };
 
   // The translation unit is a sequence of external declarations and definitions
@@ -2819,7 +2891,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
       } else if ((token == kw_struct || (token == kw_union &&
-                  (is_typedef || (kind(pos + 2) == identifier && kind(pos + 3) == l_paren))) ||
+                  (is_typedef || kind(pos + 2) == kw_const || (kind(pos + 2) == identifier &&
+                   (kind(pos + 3) == l_paren || kind(pos + 3) == equal)))) ||
                   (!is_typedef && token == kw_enum)) && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_register) {
@@ -3141,7 +3214,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       // N3096 §6.7.8/3. A typedef preserves structure identity, even
       // without a tag. Only definitions require the visible layout.
-      const bool record_object = record_alias && struct_referent(base_type, true) &&
+      const bool initialized_union = record_kind == kw_union && kind(pos + 1) == equal;
+      const bool record_object = record_alias && (initialized_union || struct_referent(base_type, true)) &&
                                  record_object_name(pos, declarator == first, base_type);
       if (record_object && declarator == first && return_record_typedef)
         result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
@@ -3166,7 +3240,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // The request changes storage placement only, never the tag.
         u32 natural = 0;
         if (record_object) {
-          const auto* definition = visible_record(canonical);
+          const auto* definition = visible_record(canonical, initialized_union);
           if (!definition || definition->copy_limits.flexible)
             return failure(alignment->token, unsupported_aligned_object);
           natural = definition->placement.align;
@@ -3610,8 +3684,11 @@ std::string describe(const TranslationUnitFailure& failure) {
       case static_array_budget_exceeded: return "C static array exceeds the remaining translation-unit storage budget";
       case invalid_object_array_bound: return "a C array bound must be positive";
       case object_array_bound_too_large: return "C array exceeds the target object-size limit";
+      case static_union_budget_exceeded: return "C union initializer exceeds the remaining translation-unit storage budget";
       case static_record_budget_exceeded: return "C struct initializer exceeds the remaining translation-unit storage budget";
       case expected_initializer_member: return "expected a C member name after '.' in initializer";
+      case unknown_union_initializer_member: return "no such C union member in initializer";
+      case excess_union_initializer_elements: return "excess elements in C union initializer";
       case unknown_initializer_member: return "no such C struct member in initializer";
       case expected_designator_equal: return "expected '=' after C member designator";
       case excess_record_initializer_elements: return "excess elements in C struct initializer";
@@ -3701,6 +3778,9 @@ std::string describe(const TranslationUnitFailure& failure) {
     using enum IntReturnBodyProblem;
     switch (*problem) {
       case unknown_local_enum_tag: return "C local declaration requires a prior visible enum tag";
+      case unknown_local_union_tag: return "C local declaration requires a prior visible union tag";
+      case incomplete_local_union: return "C block-scope union object requires a complete type";
+      case excess_union_initializer: return "excess initializer for C union";
       case unknown_local_struct_tag: return "C local declaration requires a prior visible struct tag";
       case incomplete_local_struct: return "C automatic struct object requires a complete type";
       case local_struct_storage_limit: return "C automatic struct storage exceeds the 1 MiB function limit";

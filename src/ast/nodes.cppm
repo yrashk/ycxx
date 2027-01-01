@@ -514,6 +514,10 @@ struct AssignmentCall {
 struct InitList {
   ExprInfo info;
   [[=sequenced]] ChildList elems;
+  // A union has at most one initializer. Its physical field index
+  // participates in identity even when two variants have the same type.
+  // Zero for positional initialization and all non-union lists.
+  u32 union_member = 0;
 };
 
 // A lambda-expression ([expr.prim.lambda]): a prvalue of its closure type, whose captures are

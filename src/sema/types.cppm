@@ -650,8 +650,8 @@ public:
   // A declared object or function as the base of an address (§5.5).
   ConstId entity(EntityId e) { return ins_->intern_value(ast::VEntity{e}); }
   // An array or class object, from its elements' values in order ([dcl.init.aggr]).
-  ConstId aggregate(QualType t, std::span<const ConstId> elems) {
-    return ins_->intern_value(ast::VAggregate{ast::without_cv(ins_->canonical(t)), ins_->intern_seq(elems)});
+  ConstId aggregate(QualType t, std::span<const ConstId> elems, ast::u32 union_member = 0) {
+    return ins_->intern_value(ast::VAggregate{ast::without_cv(ins_->canonical(t)), ins_->intern_seq(elems), union_member});
   }
 
   ValueRec rec(ConstId c) const {
