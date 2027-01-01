@@ -3,4 +3,6 @@
 int *bad = &(static extern int){5};
 //! error[ycxx]@3:21
 //! error[gcc]@3:21
+//! error[gcc]@3:32
+//! error[gcc]@3:35
 //! error[clang]@3:14
