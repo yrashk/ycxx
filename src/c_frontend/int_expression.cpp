@@ -1899,8 +1899,10 @@ private:
           const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
           const bool receiver = use == PrimaryUse::field_receiver && next == Tk::period &&
                                 in_.types.is<ast::TClass>(in_.canonical(object->info.type));
+          // N3096 §§6.3.2.1, 6.5.9. The same comparison path as
+          // for a local can test the stored pointer without a layout.
           const bool pointer_read = record_pointer(in_, object->info.type) &&
-              ((use == PrimaryUse::field_receiver && next == Tk::arrow) ||
+              (comparison_site_ == pos_ || (use == PrimaryUse::field_receiver && next == Tk::arrow) ||
                (record_operand_site_ == pos_ && pos_ + 1 == end_ &&
                 calls_->destination && record_pointer(in_, *calls_->destination)));
           if (!receiver && !pointer_read && !admitted_scalar_object(in_, object->info.type))

@@ -3285,7 +3285,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ++pos;
         continue;
       }
-      if (!record_object_name(pos, base)) return failure(pos, unsupported_record_use);
+      if (!record_object_name(pos, base) && !(kind(pos) == star && kind(pos + 1) == identifier &&
+                                              kind(pos + 2) == semi && kind(keyword) == kw_struct))
+        return failure(pos, unsupported_record_use);
       *type = in.qualified(base, specifiers.qualifiers());
     } else if (enum_tag) {
       // N3096 §§6.2.3, 6.7.2.3, 6.7.6.3. A result tag uses the
@@ -3607,14 +3609,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §§6.7.6.1, 6.9.2. A declaration alone needs neither a
       // pointee layout nor a supported load. Keep the ordinary object
       // group and its checks for type, linkage and name conflicts.
-      const bool extern_pointer = declarator == first && storage == ast::Storage::extern_ && kind(pos + 1) == semi &&
+      // N3096 §§6.7.6.1, 6.9.2. A tentative structure pointer
+      // uses the same zero-fill path as an ordinary scalar object.
+      const bool bare_pointer = declarator == first && kind(pos + 1) == semi &&
           kind(declarator) == star && *site == declarator + 1 &&
-          (record_alias || ast::builtin_of(in, base_type).has_value());
+          ((storage == ast::Storage::extern_ && (record_alias || ast::builtin_of(in, base_type).has_value())) ||
+           (record_kind == kw_struct && visible_record(base_type)));
       const bool literal_pointer = record_alias && !record_object && kind(pos + 1) == equal &&
                                    record_pointer(in, object_type);
-      if (record_alias && !record_object && !is_function && !extern_pointer && !literal_pointer)
+      if (record_alias && !record_object && !is_function && !bare_pointer && !literal_pointer)
         return failure(*site, unsupported_record_use);
-      if ((record_object || literal_pointer) && return_struct_tag && declarator == first)
+      if ((record_object || literal_pointer || bare_pointer) && return_struct_tag && declarator == first)
         result.record_type_uses.emplace_back(return_struct_tag->use_token, return_struct_tag->declaration_token);
       if (literal_pointer && return_record_typedef && declarator == first)
         result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
@@ -3750,7 +3755,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto canonical = in.canonical(object_type);
       // N3096 §§6.7.8, 6.9.2. Admit callback typedef objects without
       // admitting function pointers to the object arithmetic domain.
-      if (!array && !extern_pointer && !literal_pointer && !record_object && !callback &&
+      if (!array && !bare_pointer && !literal_pointer && !record_object && !callback &&
           !admitted_scalar_object(in, canonical))
         return failure(pos, unsupported_declarator);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).

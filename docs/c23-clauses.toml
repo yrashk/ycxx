@@ -7285,6 +7285,10 @@ title = "Pointer declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "inline-record-pointer/compatible.run.c",
+  "inline-record-pointer/conflict.reject.c",
+  "inline-record-pointer/ordered-pointer/opaque.run.c",
+  "inline-record-pointer/pointer.run.c",
   "alias-parameters/callback-const.reject.c",
   "alias-parameters/const.reject.c",
   "alias-parameters/qualified.accept.c",
