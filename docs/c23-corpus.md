@@ -79,6 +79,16 @@ translation units. The driver checks each compilation, links the two objects
 in order and checks the program's exit status. The clause map uses the
 manifest name so a single execution contributes one result.
 
+The [ordered enum cases](../tests/own/c23/ordered-enums) put the enum on
+one side of the call and its compatible signed integer on the other.
+[Tag lookup](../tests/own/c23/enum-tag-formals) is separate from ordinary
+names. The [parameter](../tests/own/c23/enum-parameter-definitions) and
+[result](../tests/own/c23/enum-result-definitions) cases change declaration
+order around a definition. The provider retains its written parameter
+objects, and each caller sees the composite available at that point.
+The third-tag cases distinguish the Clang profile from spec and GCC
+when an intervening declaration uses the compatible integer (#4511).
+
 The [ordered record cases](../tests/own/c23/ordered-records) declare each
 type independently. They pass a tagged structure by value, relay an opaque
 pointer back to its defining unit and access compatible tagless structures

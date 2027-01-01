@@ -48,6 +48,8 @@ title = "Program structure"
 scope = "leaf"
 owner = 3419
 tests = [
+  "ordered-enums/enum-provider/echo.run.c",
+  "ordered-enums/int-provider/echo.run.c",
   "first-native/link/c-to-c/increment.run.c",
   "ordered-records/opaque/relay.run.c",
   "ordered-records/tagged/roundtrip.run.c",
@@ -1150,6 +1152,8 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "ordered-enums/enum-provider/echo.run.c",
+  "ordered-enums/int-provider/echo.run.c",
   "enum-result-definitions/after.run.c",
   "enum-result-definitions/before.run.c",
   "enum-result-definitions/bridge-clang.accept.c",
@@ -2962,6 +2966,8 @@ scope = "leaf"
 owner = 3419
 related = [3421, 3424]
 tests = [
+  "ordered-enums/enum-provider/echo.run.c",
+  "ordered-enums/int-provider/echo.run.c",
   "byte-range/discard-byte-const.reject.c",
   "byte-strings/inferred.run.c",
   "byte-strings/pointer.reject.c",
