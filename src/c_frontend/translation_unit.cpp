@@ -2397,13 +2397,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto spelling = name_at(token);
         const auto key = kind(keyword);
         const auto prior = file_tags.find(spelling);
-        const bool implicit = kind(token + 1) == star;
+        // Only a standalone forward or definition hides an outer tag.
+        const bool implicit = kind(token + 1) != semi && kind(token + 1) != l_brace;
         if (prior != file_tags.end() && (implicit || prior->second.first >= first)) {
           if (prior->second.key != key) {
             record_error = failure(token, conflicting_tag_kind, ast::Loc{source_item, prior->second.first}).error();
             return false;
           }
-          // A pointer declarator records its use in local_struct.
+          // An implicit declaration records its use in local_struct.
           if (!implicit) result.local_struct_tags.emplace_back(token, prior->second.first);
           return true;
         }

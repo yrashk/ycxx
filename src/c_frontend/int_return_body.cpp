@@ -1603,9 +1603,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         }
       } else {
         if (!alias && kind(++pos) != identifier) return failure(unsupported_local_declarator, pos);
-        // N3096 §6.7.2.3. A pointer declarator can introduce a missing
-        // tag, but it cannot hide a visible declaration of another kind.
-        if (!alias && local_types && kind(pos + 1) == star &&
+        // N3096 §6.7.2.3. Pointer declarators
+        // can introduce a tag even when qualifiers follow its name.
+        auto after = pos + 1;
+        while (kind(after) == kw_const || kind(after) == kw_volatile) ++after;
+        if (!alias && local_types && kind(after) == star &&
             !local_types->declare_tag(begin + pos - 1, begin + scope.first))
           return failure(unsupported_local_declarator, pos);
         const auto found = named_record(begin + pos, alias);
