@@ -73,7 +73,7 @@ auto Sema::float_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
     emit_diagnostic(std::move(diagnostic));
   };
   if (suffix == l && overflow) report_range_warning(Diag::float_literal_out_of_range, Diag::float_overflow_help);
-  if (lit.nonzero_float_spelling && bits.lo == 0 && bits.hi == 0) {
+  if (lit.rounded_to_zero(bits.lo, bits.hi)) {
     if (compatibility() == ast::Compatibility::gcc)
       report_range_warning(Diag::float_literal_underflow_gcc, Diag::float_underflow_help);
     if (compatibility() == ast::Compatibility::clang)
@@ -143,7 +143,8 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
   if (dependent(e) || types().is_dependent(to))
     return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(Types::unqualified(to)),
                           ValueCategory::prvalue, types().is_dependent(to) ? expr_flag::type_dependent : u8(0));
-  if (address_set(e)) return convert(e, to, at_);  // [over.over]: a cast supplies a target type
+  // [over.over]. The reference binding below also selects the target.
+  if (!types().is_reference(to) && address_set(e)) return convert(e, to, at_);
   QualType target = Types::unqualified(to);
   if (types().is_void(target)) {
     if (!e.glvalue() && (!require_concrete_call_result(e.type(), e.begin) || !check_destructor_access(e.type(), e.begin)))
@@ -162,7 +163,14 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
     if (named_static_cast && e.cat() == downcast_category) {
       if (auto cast = cast_base_to_derived(e, ref.inner, /*pointer=*/false, at_)) return *cast;
     }
-    return bind_reference(e, to, at_, false, ReferenceInit::direct);
+    auto bound = bind_reference(e, to, at_, false, ReferenceInit::direct);
+    // [expr.static.cast]/1, [expr.cast]. A cast to T& or to a
+    // function reference is an lvalue even when binding materializes
+    // a temporary. Keep the cast node even for an identity conversion
+    // so decltype sees a cast rather than its operand's id-expression.
+    if (bound.ok() && (!ref.rvalue_ref || types().is_function(ref.inner)))
+      return convert_node(bound, ast::ConversionKind::qualification, ref.inner, ValueCategory::lvalue);
+    return bound;
   }
   // [expr.static.cast]: a cast to a class can directly initialize it with an explicit constructor.
   if (types().is_class(target) && has_user_ctors(target)) return construct(target, {e}, e.begin, e.end);
@@ -2731,6 +2739,13 @@ auto Sema::unary(ast::UnaryOp op, Ex e, u32 begin, u32 end, u32 op_at) -> Ex {
     return make(o, types().pointee(o.type()), ValueCategory::lvalue);
   }
   case address_of:
+    // [expr.unary.op]. The source operator requires an lvalue.
+    // Internal address formation for a materialized temporary still
+    // accepts an xvalue. Preserve the specific bit-field diagnostic.
+    if (e.info.category == ValueCategory::xvalue && !e.info.bit_width) {
+      diag(op_at, Diag::not_lvalue_address, e.type());
+      return {NodeId::none, begin, end};
+    }
     return builtin_address_of(e, begin, end, op_at);
   case pre_inc:
   case pre_dec:

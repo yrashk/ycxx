@@ -5738,6 +5738,52 @@ void file_scope_record_value_prototypes(const ast::Target& target) {
       const auto unit = analyze(words.region);
       check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.rfind(site), text);
     };
+    // #5004. N3096 §6.5.2.3 example 1, §§6.5.3.2 and 6.5.16.
+    // The result supplies storage for a read, never a modifiable C lvalue.
+    for (const std::string prefix : {
+             "struct Result { int pad; int x; }; struct Result f(void); ",
+             "struct Pad { int a; int b; int c; int d; }; "
+             "struct Result { struct Pad pad; int x; }; struct Result f(void); ",
+             "union Result { int pad; int x; }; union Result f(void); "}) {
+      const auto text = prefix + "int read(void) { return f().x; }";
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      const auto inspect = [&] {
+        if (!words.diags.empty() || !unit || unit->records.empty() || unit->functions.size() != 2 ||
+            unit->functions.front().definition || !unit->functions.back().definition) return false;
+        const auto& fn = *unit->functions.back().definition;
+        const auto& tree = in.ast;
+        const auto result_tag = std::ranges::find_if(unit->records, [&](const auto& tag) {
+          return words.region.site(tag.name_token).offset == text.find("Result");
+        });
+        if (result_tag == unit->records.end()) return false;
+        const auto record = result_tag->type;
+        const auto integer = ast::builtin(in, ast::Builtin::int_);
+        if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+        const auto result = returned_expression(in, fn);
+        if (!tree.is<ast::ImplicitConversion>(result)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(result);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != integer ||
+            read.info.category != ast::ValueCategory::prvalue || !tree.is<ast::Member>(read.operand.id)) return false;
+        const auto member = tree.get<ast::Member>(read.operand.id);
+        if (member.arrow || member.field != 1 || member.member == ast::EntityId::none || member.info.type != integer ||
+            member.info.category != ast::ValueCategory::xvalue || !tree.is<ast::Materialize>(member.object.id))
+          return false;
+        const auto temporary = tree.get<ast::Materialize>(member.object.id);
+        if (temporary.info.category != ast::ValueCategory::xvalue || temporary.info.type != record ||
+            !tree.is<ast::Call>(temporary.operand.id)) return false;
+        const auto call = tree.get<ast::Call>(temporary.operand.id);
+        return call.function == unit->functions.front().declaration.entity && call.info.type == record &&
+               call.info.category == ast::ValueCategory::prvalue && tree.children(call.args).empty();
+      };
+      check(inspect(), text);
+      reject_result(prefix + "int read(void) { return &f().x != 0; }", "f().x");
+      reject_result(prefix + "int read(void) { f().x = 1; return 0; }", "=");
+      reject_result(prefix + "int read(void) { return f().absent; }", "absent");
+    }
+
     // #4861. ABI eligibility alone cannot enable initialization
     // of a compound literal containing an array of structures.
     reject_result("struct Item { int x; int y; }; struct Pair { struct Item elements[2]; }; "

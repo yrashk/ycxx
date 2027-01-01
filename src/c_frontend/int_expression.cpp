@@ -246,13 +246,13 @@ bool supported_ordinary_character_spelling(std::string_view spelling) {
 
 using Expression = std::expected<IntExpression, IntExpressionError>;
 
-// Read an lvalue at its own type before converting. A written cast also
+// Read a glvalue at its own type before converting. A written cast also
 // retains its type-name span when the source and destination types agree.
 ast::NodeId scalar_conversion(ast::Builder& builder, IntExpression from, ast::QualType to,
                               ast::ConversionKind conversion, u32 prefix = 0) {
   auto value = from.node;
   const auto width = builder.width(value);
-  if (from.category == ast::ValueCategory::lvalue) {
+  if (from.category != ast::ValueCategory::prvalue) {
     // The read drops top-level qualifiers (both drafts §6.3.2.1/2).
     from.type = ast::without_cv(from.type);
     value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type,
@@ -529,13 +529,13 @@ private:
     return {builder_.add(literal, width), literal.info.type};
   }
 
-  // N3096 §6.4.4.2. Limit this path to finite, unsuffixed binary64
-  // constants. Preserve unsupported suffix and range diagnostics.
+  // N3096 §6.4.4.2. Phase 7 has already checked the spelling and
+  // reported range diagnostics. Keep the rounded value, including
+  // infinity and zero, for both stores and comparisons.
   Expression double_literal() {
     const auto& lit = region_.literal(region_.tokens[pos_]);
     const auto format = target_[ast::Builtin::double_].format;
-    if (lit.float_suffix != lex::FloatSuffix::none || lit.overflow ||
-        (lit.nonzero_float_spelling && !lit.value) || format != ast::FloatFormat::binary64)
+    if (lit.float_suffix != lex::FloatSuffix::none || lit.bad || format != ast::FloatFormat::binary64)
       return failure(IntExpressionProblem::unsupported_literal_type);
     const auto type = ast::builtin(in_, ast::Builtin::double_);
     const auto value = ast::float_value(in_, target_, type, sema::floating_literal_bits(lit, format));
@@ -1013,12 +1013,13 @@ private:
           ? (*calls_->lookup_enum_integer)(fn.ret) : result.argument_integer;
       if (integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
-    // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
-    // this store can return a record pointer. Argument calls have
-    // different sites and still check their own prototypes.
-    const bool record_result = !indirect && record_result_site_ == begin && begin == designator.token &&
-                               record_pointer(in_, fn.ret);
-    const bool forwards_records = record_result || enum_call || admits_record_forwarding(in_, fn.ret);
+    // N3096 §§6.5.2.2–3, 6.5.16.1. A direct record pointer
+    // result must supply either an arrow or the designated store.
+    const bool record_result = !indirect && begin == designator.token && record_pointer(in_, fn.ret);
+    // N3096 §6.5.2.3 example 1. An ordinary direct record call can
+    // supply the object of a dot. Check the suffix after the arguments.
+    const bool projection = !indirect && !record_value && in_.types.is<ast::TClass>(fn.ret);
+    const bool forwards_records = record_result || projection || enum_call || admits_record_forwarding(in_, fn.ret);
     // N3096 §6.5.2.2. A direct call can supply the designator
     // of a second call. Check each prototype at its own argument list.
     const bool factory = !indirect && callback_pointer(fn.ret);
@@ -1029,7 +1030,7 @@ private:
     };
     // N3096 §6.5.2.2/1. Only the outer call supplies the structure.
     // Check layout here and nominal compatibility at the use site.
-    if (record_value && (!in_.types.is<ast::TClass>(fn.ret) || !supported_record(fn.ret)))
+    if ((projection || record_value) && (!in_.types.is<ast::TClass>(fn.ret) || !supported_record(fn.ret)))
       return fail(designator.token, unsupported_prototype);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
@@ -1039,7 +1040,7 @@ private:
                  record_pointer(in_, p) ||
                  (in_.types.is<ast::TClass>(parameter) && supported_record(parameter));
         }))) ||
-        (!discarded_void && !enum_call && !record_result && !factory && !record_value &&
+        (!discarded_void && !enum_call && !record_result && !factory && !record_value && !projection &&
          !admitted_integer_value(in_, fn.ret) && !admitted_call_pointer(in_, fn.ret))) {
       if (indirect)
         return Expression(std::unexpect, designator.token, IntExpressionProblem::unsupported_nested_call,
@@ -1340,6 +1341,9 @@ private:
     ++pos_;
     depth = std::max(depth, designator.token - begin);
     if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
+    if (record_result && record_result_site_ != begin && kind() != Tk::arrow)
+      return fail(designator.token, unsupported_prototype);
+    if (projection && kind() != Tk::period) return fail(designator.token, unsupported_prototype);
     if (factory && kind() != Tk::l_paren) return fail(designator.token, unsupported_prototype);
     if (discarded_void && !void_operand(begin)) {
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
@@ -1386,6 +1390,14 @@ private:
     // Preserve the nominal result at the ABI boundary. Only the
     // consuming expression promotes it (N3096 §§6.3.1.1, 6.3.1.8).
     const IntExpression call{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
+    if (projection) {
+      // Give the shared member lowering a place exactly once. This
+      // internal xvalue never becomes an addressable C expression.
+      if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
+      const auto object = ast::materialized_object(fn.ret, {call.node, 0}, ast::EntityId::none, false, false);
+      const IntExpression receiver{builder_.add(object, pos_ - begin), fn.ret, object.info.category};
+      return field_suffix(receiver, begin, depth, FieldUse::scalar);
+    }
     if (factory) return this->call(depth, {designator.token, pos_}, {.indirect = &call});
     return enum_call && (enum_guard || integer_operand) ? integer_object_value(call, int_type) : call;
   }
@@ -1936,8 +1948,12 @@ private:
             const bool destination = discarded_root_ == pos_ && next == Tk::equal;
             const bool record = (member_or_address || destination || measured_name_ == pos_) &&
                                 bound_record_object(in_, local);
-            if (record || address || (unevaluated_ &&
-                            (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type)))) {
+            // N3096 §6.5.1.1/3. Like sizeof, the controller needs
+            // only the local designator, even for an uninitialized int.
+            // A selected arm still undergoes the constant operand check.
+            const bool inspect_integer = (unevaluated_ || (constant_ && generic_controller_)) &&
+                                         sema::Types(in_, target_).is_integral(type);
+            if (record || address || inspect_integer || (unevaluated_ && ast::is_pointer(in_, type))) {
               ++pos_;
               return int_local_designator(builder_, type, *slot);
             }
@@ -2238,10 +2254,11 @@ private:
     const auto base = nested ? pos_ : begin;
     const auto bad_base = member_base_problem(use);
     bool arrow = kind() == Tk::arrow;
+    const auto category = arrow ? ast::ValueCategory::lvalue : receiver.category;
     if (!calls_ || !calls_->lookup_member) return failure_at(base, bad_base);
     if (arrow) {
       if (!record_pointer(in_, receiver.type)) return failure_at(base, bad_base);
-    } else if (receiver.category != ast::ValueCategory::lvalue ||
+    } else if (category == ast::ValueCategory::prvalue ||
                !in_.types.is<ast::TClass>(in_.canonical(receiver.type))) {
       return failure_at(base, bad_base);
     }
@@ -2270,7 +2287,7 @@ private:
     for (const auto& hop : member->enclosing) {
       if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
       record = in_.canonical(sema::field_access_type(types, hop.field, record));
-      const ast::ExprInfo info{record, ast::ValueCategory::lvalue, 0};
+      const ast::ExprInfo info{record, category, 0};
       const auto node = sema::field_access_node(info, hop.field, hop.ordinal, arrow, false,
                                                 {arrow ? pointer_value(receiver).node : receiver.node, 0});
       receiver = IntExpression{builder_.add(node, member_at - 1 - begin), record, info.category};
@@ -2301,6 +2318,8 @@ private:
     const bool payload = (kind() == Tk::period || address_name_ == begin) &&
                          in_.types.is<ast::TClass>(type) &&
                          (use == FieldUse::scalar || use == FieldUse::link_value || use == FieldUse::store || guard);
+    if (category == ast::ValueCategory::xvalue && !payload && !integer)
+      return reject(unsupported_scalar_member_type);
     const bool scalar = (use == FieldUse::scalar && !payload) ||
                         (guard && integer && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
@@ -2388,7 +2407,7 @@ private:
         return reject(unsupported_assignment_member_type);
     }
     if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
-    const ast::ExprInfo info{type, ast::ValueCategory::lvalue, 0, member->field.bit_width};
+    const ast::ExprInfo info{type, category, 0, member->field.bit_width};
     const auto node = sema::field_access_node(info, member->field, member->ordinal, arrow, false,
                                               {arrow ? pointer_value(receiver).node : receiver.node, 0});
     const IntExpression field{builder_.add(node, pos_ - begin), type, info.category, {}, {},
@@ -2405,6 +2424,10 @@ private:
     // Unevaluated arithmetic needs the same promoted operand type.
     // N3096 §§6.3.2.1, 6.5.8. Keep a pointer designator for
     // pointer_value and the same operand checks as a named pointer.
+    // N3096 §6.5.2.3/3. Preserve the temporary through nested dots
+    // only. Even under & or an assignment, the leaf is a C value.
+    if (category == ast::ValueCategory::xvalue && !payload)
+      return integer_object_value(field, member->enum_integer);
     if (scalar && info.bit_width && assignment_site_ == begin && kind() == Tk::equal) {
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       return field;
@@ -2587,6 +2610,16 @@ private:
     const bool member_read = indexed_member == FieldUse::indexed_read;
     auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
+    // N3096 §6.5.2.3/4. The pointer is a value, but its pointee
+    // designates storage. Evaluate the call once as the arrow base.
+    if (left && left->direct_call() && kind() == Tk::arrow && record_pointer(in_, left->type)) {
+      const auto saved = address_name_;
+      if (context == PostfixUse::address) address_name_ = begin;
+      const bool store = end_ - pos_ >= 3 && sema::assignment_operator(region_.tokens[pos_ + 2].kind);
+      auto field = field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
+      address_name_ = saved;
+      return field;
+    }
     if (left && kind() == Tk::period &&
         (ast::kind_of(left->node) == ast::Nodes::index_of<ast::Assign>() ||
          (region_.tokens[begin].kind == Tk::l_paren && region_.tokens[begin + 1].kind == Tk::kw_static &&

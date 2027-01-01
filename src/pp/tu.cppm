@@ -423,6 +423,8 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     return [&, i](u32 offset, lex::LexDiag d, u64 a, u64 b) {
       const PTok& token = pp[i];
       const TokLoc loc = token.loc;
+      if (c_language && d == lex::LexDiag::float_out_of_range && a == std::to_underlying(Tk::kw_double))
+        d = lex::LexDiag::c_double_overflow;
       Diag at{loc.file, loc.offset + offset, d, {a, b}, 0, std::nullopt};
       if (c_language && offset != 0 && (token.tok.kind == Tk::pp_number || token.tok.kind == Tk::string_lit)) {
         const std::string_view spelling = s.spellings.literal(token.tok.payload).spelling;
@@ -567,6 +569,18 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     case Tk::pp_number:
       tok.payload = literal(tok.payload);
       tok.kind = lex::classify_number(tables.literals[tok.payload], tables, report_at(i), language);
+      // N3096 §6.4.4.2. Report once per expanded C token. Do not
+      // diagnose an exact zero or a retained subnormal as underflow.
+      if (c_language && tok.kind == Tk::float_lit) {
+        const auto& number = tables.literals[tok.payload];
+        if (!number.bad && number.float_suffix == lex::FloatSuffix::none &&
+            number.rounded_to_zero(number.value, 0)) {
+          if (s.config.compatibility == ast::Compatibility::gcc)
+            report_at(i)(0, lex::LexDiag::c_double_underflow_gcc, 0, 0);
+          if (s.config.compatibility == ast::Compatibility::clang)
+            report_at(i)(0, lex::LexDiag::c_double_underflow_clang, 0, 0);
+        }
+      }
       emit(tok, i);
       break;
     case Tk::char_lit:

@@ -15,9 +15,10 @@ finally:
 
 PEERS = ('gcc', 'clang')
 PROFILES = ('spec', 'gcc', 'clang')
-CALLBACKS = ('callback-storage', 'linked-callbacks', 'callback-parameter-bounds')
+CALLBACKS = ('callback-storage', 'linked-callbacks', 'callback-parameter-bounds', 'wide-record-callbacks')
 RECORDS = ('value_bit_fields', 'array_transport', 'pointer_transport', 'nested_transport',
-           'union_transport', 'union_bit_fields', 'record_factory_callback')
+           'union_transport', 'union_bit_fields', 'record_factory_callback', 'bool_bit_fields',
+           'record_call_init', 'record_call_assign', 'record_call_arg', 'record_call_return')
 LEGACY = ('list', 'tree', 'hash', 'ring', 'evaluator', 'machine', 'sort', 'mixed')
 
 
@@ -51,10 +52,10 @@ class NativePeerCases(unittest.TestCase):
                     self.assertEqual(rows[index + 1], (*key, 'resident'))
 
     def test_callbacks(self):
-        self.check_suite(CALLBACKS, [(name, False) for name in CALLBACKS], 12, 156, 12, callbacks=True)
+        self.check_suite(CALLBACKS, [(name, False) for name in CALLBACKS], 16, 208, 16, callbacks=True)
 
     def test_records(self):
-        self.check_suite(RECORDS, [(name, False) for name in RECORDS], 28, 364, 28, records=True)
+        self.check_suite(RECORDS, [(name, False) for name in RECORDS], 48, 624, 48, records=True)
 
     def test_legacy(self):
         self.check_suite(LEGACY, [('mixed', False), ('mixed', True)], 36, 132, 8)

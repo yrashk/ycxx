@@ -5,8 +5,8 @@
 Require 32 peer workloads, four additional wide mixed controls and 96 ABI
 runs. The ABI runs use both directions and both header variants, with the
 consumer's linker. Pass --peers-only for just the 36 independent controls.
-Use --record-abi to run a separate set of 28 peer controls and 336 ABI runs.
-Use --callback-abi for 12 peer controls and 144 callback ABI runs.
+Use --record-abi to run a separate set of 48 peer controls and 576 ABI runs.
+Use --callback-abi for 16 peer controls and 192 callback ABI runs.
 """
 
 import argparse
@@ -33,12 +33,18 @@ RECORDS = {
     'nested_transport': ('transport.run.c', 'provider.h'),
     'union_transport': ('transport.run.c', 'provider.h'),
     'union_bit_fields': ('union.run.c', 'access.h'),
+    'bool_bit_fields': ('bool.run.c', 'access.h'),
     'record_factory_callback': ('factory.run.c', 'factory.h'),
+    'record_call_init': ('read.run.c', 'read.h'),
+    'record_call_assign': ('assign.run.c', 'assign.h'),
+    'record_call_arg': ('dispatch.run.c', 'dispatch.h'),
+    'record_call_return': ('forward.run.c', 'forward.h'),
 }
 CALLBACKS = {
     name: ('mixed.run.c', 'provider.h', 'checks.h')
     for name in ('callback-storage', 'linked-callbacks', 'callback-parameter-bounds')
 }
+CALLBACKS['wide-record-callbacks'] = ('dispatch.run.c', 'dispatch.h', 'caller.h', 'handlers.h')
 NATIVE = RECORDS | CALLBACKS
 
 
@@ -178,7 +184,7 @@ def matrix(world, scope, peers_only, records=False, callbacks=False):
     if not unique:
         return False
     if native:
-        controls, mixed = (12, 144) if callbacks else (28, 336)
+        controls, mixed = (16, 192) if callbacks else (48, 576)
         abi = 0 if peers_only else mixed
         return (len(seen) == controls + abi
                 and passed == dict(peer=controls, wide=0, abi=abi)

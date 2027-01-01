@@ -1,0 +1,7 @@
+// N3096 6.5.2.3p7, 6.5.3.2 and 6.5.16.
+union Value { int x; int y; };
+union Value f(void);
+int bad(void) { return f().z; }
+//! error[ycxx]@4:28
+//! error[clang]@4:28
+//! error[gcc]@4:27
