@@ -40,6 +40,27 @@ set_tests_properties(daemon.c23_flexible_static PROPERTIES LABELS "daemon;compat
 add_test(NAME daemon.c23_callback_storage
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_callback_storage.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_callback_storage PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_automatic_array_paths
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_automatic_array_paths.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_automatic_array_paths PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_automatic_array_members
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_automatic_array_members.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_automatic_array_members PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_record_integer_clauses
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_record_integer_clauses.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_record_integer_clauses PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_static_local_records
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_static_local_records.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_static_local_records PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_nested_record_members
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_nested_record_members.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_nested_record_members PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_scalar_array_members
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_scalar_array_members.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_scalar_array_members PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_record_object_aliases
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_record_object_aliases.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_record_object_aliases PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_callback_parameter_bounds
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_callback_parameter_bounds.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_callback_parameter_bounds PROPERTIES LABELS "daemon;compat")

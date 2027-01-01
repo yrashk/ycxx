@@ -477,12 +477,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §§6.2.1, 6.7.10. Scalar initializers and returns
   // resolve names before conversion to the destination type.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
-  const auto call_context = [&](bool body_enumerators = false) {
+  // N3096 §§6.2.1, 6.6, 6.7.10. A designator index uses the
+  // same visible enumerators as an array bound or initializer.
+  const auto call_context = [&]() {
     IntCallContext calls{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
-                          !body_enumerators, va_list_parameter, lookup_enum_integer, lookup_tag,
+                          false, va_list_parameter, lookup_enum_integer, lookup_tag,
                           local_types ? std::optional{local_types->enum_tag} : std::nullopt};
     calls.block_enumerator.emplace(block_enumerator);
     return calls;
@@ -600,7 +602,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // objects share extent checks. Only an object consumes storage.
   const auto block_extent = [&](u32& pos, ast::u64 bytes) -> std::expected<ast::u64, IntReturnBodyError> {
     const auto at = pos;
-    const auto bound = constant_prefix(pos, call_context(true), unsupported_local_declarator,
+    const auto bound = constant_prefix(pos, call_context(), unsupported_local_declarator,
                                        unsupported_local_declarator);
     if (!bound) return std::unexpected(bound.error());
     const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
@@ -658,7 +660,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     };
     // N3096 §§6.2.1/7, 6.3.1.3, 6.7.10/12. Resolve a visible
     // enumerator at its own type before the assignment conversion.
-    auto calls = call_context(true);
+    auto calls = call_context();
     if (enum_call && in.types.is<ast::TEnum>(type)) calls.enum_call.emplace(*enum_call);
     calls.pending_literals = literals;
     calls.destination = type;
@@ -677,11 +679,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
     return Initializer{type, value->node, init};
   };
-  const auto array_initializer = [&](u32 index, u32 name_token, u32& pos, bool is_static,
-                                     std::optional<ast::u64> alias_bound)
+  // N3096 §§6.2.1, 6.7.10. A standalone array publishes its bound
+  // after the declarator. A member uses the containing object's name
+  // for self-reference checks and needs no separate local slot.
+  const auto array_initializer = [&](ast::NameId name, ast::QualType& array_type, std::optional<u32> index,
+                                     u32 name_token, u32& pos, bool is_static,
+                                     std::optional<ast::u64> alias_bound, const Initializer* member = nullptr)
       -> std::expected<Initializer, IntReturnBodyError> {
-    auto& local = locals[index];
-    const auto element = local.type;
+    const auto element = array_type;
     // N3096 §§6.7.6.2, 6.7.10. Check the target and expansion budget
     // before materializing elements, including a large unwritten tail.
     if (!alias_bound) ++pos;
@@ -733,7 +738,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (width > remaining_elements / scalars) return failure(unsupported_local_declarator, bound_at);
       scalars *= u32(width);
     }
-    if (kind(pos) == l_square) {
+    if (index && kind(pos) == l_square) {
       if (!admitted_integer_object(in, types.innermost_array_element(element)))
         return failure(unsupported_local_declarator, pos);
       const auto span = row_layout->size * (count ? count : 1);
@@ -748,12 +753,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         return failure(expected_static_array_bound, bound_at);
     }
     // The bound sees any outer typedef until the declarator ends.
-    slots.insert_or_assign(local.name, Binding{name_token, index});
+    if (index) slots.insert_or_assign(name, Binding{name_token, *index});
     // N3096 §§6.2.1/7, 6.7.10. Within a designator sizeof sees
     // the newly declared array. An inferred bound remains incomplete
     // until the closing brace, even after an earlier designator.
-    local.type = count ? types.array(array_element, count) : types.array_unknown(array_element);
-    if (is_static && count && !charge_static_array(in, target, statics->remaining_table_bytes, local.type, bytes))
+    array_type = count ? types.array(array_element, count) : types.array_unknown(array_element);
+    if (is_static && count && !charge_static_array(in, target, statics->remaining_table_bytes, array_type, bytes))
       return failure(dense_static_array_initializer_too_large, bound_at);
     // N3096 §§6.2.4/3, 6.7.10/11. A static array without an
     // initializer has the same constant image as an empty list. The
@@ -762,17 +767,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{.type = type, .constant = complete_static_array(in, target, type, constants)};
     };
     if (kind(pos) == semi || kind(pos) == comma) {
+      if (!index) return failure(unsupported_local_initializer, pos);
       if (!count || callback_object(element)) return failure(missing_local_initializer, pos);
       if (is_static) {
         std::vector<ast::ConstId> empty;
-        return static_image(local.type, empty);
+        return static_image(array_type, empty);
       }
       remaining_elements -= scalar_count;
-      return Initializer{local.type};
+      return Initializer{array_type};
     }
     if (kind(pos) == eof || kind(pos) == r_brace) return failure(expected_semicolon, pos);
-    if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
-    ++pos;
+    if (index) {
+      if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
+      ++pos;
+    }
     // Preserve row types and brace-relative offsets in the shared
     // InitList. An omitted row gets one row-typed ValueInit.
     const auto list_initializer = [&](this auto&& parse, ast::QualType type, bool nested, Initializer prior)
@@ -789,22 +797,24 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto value_type = ast::without_cv(element);
       std::vector<ast::Child> elements;
       const bool braced = kind(pos) == l_brace;
+      // N3096 §6.7.10. Both rows and fields may borrow the outer
+      // braces. A field still pays its full expansion cost here.
+      const bool elided = !braced && (nested || member);
       std::vector<ast::ConstId> constants;
       const auto finish = [&](u32 tail_at) -> std::expected<Initializer, IntReturnBodyError> {
         if (is_static) {
-          if (!count) type = local.type = types.array(element, constants.size());
+          if (!count) type = array_type = types.array(element, constants.size());
           if (braced) ++pos;
           return static_image(type, constants);
         }
         if (!count) {
           if (elements.empty()) return failure(unsupported_local_initializer, pos);
           count = u32(elements.size());
-          type = local.type = types.array(element, count);
+          type = array_type = types.array(element, count);
         }
         if (!nested) remaining_elements -= scalar_count ? scalar_count : count * inferred_stride;
         elements.resize(count);
         const bool partial = std::ranges::find(elements, ast::Child{}) != elements.end();
-        const bool elided = nested && !braced;
         if (elided) {
           const auto nodes = 1u + unsigned(partial);
           if (nodes > remaining_expansion_nodes) return failure(body_too_large, init);
@@ -834,7 +844,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto string_end = ordinary_string_end(region, begin + pos);
       const auto after = string_end ? kind(*string_end - begin) : eof;
       if (!rows && kind(pos) == string_lit && !ast::is_pointer(in, element) &&
-          (!string_end || is_static || (!braced && !nested) ||
+          (!string_end || is_static || (!braced && !elided) ||
            (character && (after == r_brace || after == comma)))) {
         // N3096 §6.7.10. Initialize independent elements from the decoded
         // run, including embedded zeros. An exact fit omits only the final
@@ -849,7 +859,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             return failure(static_array_bound_too_large, pos);
           if (!charge_dense_initializer(statics->remaining_table_bytes, extent, 1))
             return failure(dense_static_array_initializer_too_large, pos);
-          type = local.type = types.array(element, extent);
+          type = array_type = types.array(element, extent);
         } else if (!count && !fits(length + 1)) {
           return failure(unsupported_local_declarator, pos);
         }
@@ -876,7 +886,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (braced && kind(pos) == comma) ++pos;
         return finish(start - init);
       }
-      if (!braced && !nested)
+      if (!braced && !elided)
         return failure(is_static ? expected_static_array_initializer : unsupported_local_initializer, pos);
       // A string replaces a whole row, even without braces. Only
       // positional and designated cells can retain earlier values.
@@ -962,7 +972,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                                                          value.error().detail});
             constants[next++] = *value;
           } else {
-            const auto value = automatic_initializer(local.name, value_type, *range);
+            const auto value = automatic_initializer(name, value_type, *range);
             if (!value) return std::unexpected(value.error());
             // Check every clause before replacing the slot. C permits
             // omitting the entire evaluation of an overridden initializer.
@@ -970,13 +980,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             elements[next++] = {value->node, value->at - init};
           }
         }
-        if (array_list_end(kind(pos), kind(pos + 1), braced, next, count)) break;
+        if (array_list_end(kind(pos), kind(pos + 1), braced, next, count) ||
+            (elided && kind(pos) == comma && kind(pos + 1) == period)) break;
         if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
         ++pos;
       }
       return finish(pos - init);
     };
-    return list_initializer(local.type, false, Initializer{local.type});
+    return list_initializer(array_type, false, member ? *member : Initializer{array_type});
   };
   const auto scalar_initializer = [&](ast::NameId name, ast::QualType type, u32& pos, bool is_static,
                                       LiteralStorage* literals)
@@ -1011,12 +1022,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
 
     return automatic_initializer(name, type, *range, literals);
   };
-  const auto simple_integer_record = [&](this auto&& check, const LocalStructBinding& record, bool nested = false) -> bool {
+  const auto simple_integer_record = [&](this auto&& check, const LocalStructBinding& record, bool nested = false, bool arrays = false) -> bool {
     // N3096 §§6.3.1.1–3, 6.7.10. The ordinary automatic initializer
     // converts each value to its own field type before aggregate storage.
     return std::ranges::all_of(record.members, [&](const auto& field) {
       const auto type = in.canonical(field.type);
       if (ast::cv_of(type) != ast::Cv::none) return false;
+      if (arrays && ast::is_array(in, type)) {
+        const auto shape = sema::Types(in, target).rec(type);
+        return shape.bound && admitted_integer_object(in, in.canonical(shape.inner));
+      }
       if (nested && local_types && in.types.is<ast::TClass>(type)) {
         const auto child = local_types->nested(type);
         return child && check(*child, false);
@@ -1025,8 +1040,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     });
   };
   // N3096 §6.7.10. Each brace pair owns its child offsets. Positional
-  // union lists expose only the first member. Restrict scalar clauses to
-  // effect-free values so declaration order is a permitted evaluation.
+  // union lists expose only the first member. As for automatic arrays,
+  // choose declaration order for the indeterminately sequenced surviving
+  // expressions. The shared InitList records that choice after C analysis.
   const auto record_initializer = [&](this auto&& parse, ast::NameId name, const LocalStructBinding& record, u32& pos,
                                       bool is_static = false, const Initializer* partial = nullptr)
       -> std::expected<Initializer, IntReturnBodyError> {
@@ -1054,14 +1070,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     // N3096 §6.7.10. A designator selects a physical slot, including
     // after the last positional field. Validate overwritten clauses
-    // before replacing them. Only effect-free integer values may move.
+    // before replacing them. An overridden expression need not run.
     bool designated = false;
     for (std::size_t i = 0; i < record.members.size() || kind(pos) == period; ++i) {
       bool chained = false;
+      bool indexed = false;
       if (kind(pos) == period) {
         if (!lookup_member || !local_types) return failure(unsupported_local_initializer, pos);
         if (!designated) {
-          if (!simple_integer_record(record, !is_static)) return failure(unsupported_local_initializer, pos);
+          if (!simple_integer_record(record, !is_static, !is_static)) return failure(unsupported_local_initializer, pos);
           designated = true;
         }
         if (kind(++pos) != identifier) return failure(unsupported_local_initializer, pos);
@@ -1071,7 +1088,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         i = field->ordinal;
         local_types->note_designator(begin + pos, field->declaration_token);
         chained = kind(++pos) == period;
-        if (!chained) {
+        indexed = kind(pos) == l_square;
+        if (!chained && !indexed) {
           if (kind(pos) != equal) return failure(unsupported_local_initializer, pos);
           if (kind(++pos) == r_brace) return failure(unsupported_local_initializer, pos);
         }
@@ -1087,6 +1105,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool enumeration = in.types.is<ast::TEnum>(type);
       std::optional<LocalStructBinding> child;
       const bool array = ast::is_array(in, type);
+      if (indexed && !array) return failure(unsupported_local_initializer, pos);
       if (array) {
         // N3096 §§6.7.2.1, 6.7.10. The completed containing record
         // already accounts for the padded extent. A single ValueInit
@@ -1132,11 +1151,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         constants[i] = static_member_value(in, target, member, *value);
         pos = range->next;
       } else if (array || child) {
-        if (kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
         const auto open = pos;
-        if (kind(pos + 1) == r_brace) {
+        if (kind(pos) == l_brace && kind(pos + 1) == r_brace) {
           elements[i] = {empty_initializer(type, open).node, open - init};
           pos += 2;
+        } else if (array) {
+          const auto shape = sema::Types(in, target).rec(type);
+          auto element = in.canonical(shape.inner);
+          if (!shape.bound || !admitted_integer_object(in, element))
+            return failure(unsupported_local_initializer, open);
+          if (!indexed && kind(pos) == l_square) return failure(unsupported_local_initializer, pos);
+          const Initializer prior{type, elements[i].id, init + elements[i].at};
+          const auto field = array_initializer(name, element, std::nullopt, open, pos, false, shape.bound, &prior);
+          if (!field) return std::unexpected(field.error());
+          elements[i] = {field->node, field->at - init};
         } else {
           if (!child) return failure(unsupported_local_initializer, open);
           const auto field = parse(name, *child, pos);
@@ -1146,7 +1174,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       } else {
         const auto range = scalar_initializer_range(tokens, pos);
         if (!range) return failure(unsupported_local_initializer, range.error());
-        if (!range->empty_braces()) {
+        if (!range->empty_braces() && !admitted_integer_value(in, type)) {
           auto token = range->begin;
           if (kind(token) == plus || kind(token) == minus) ++token;
           const bool literal = kind(token) == int_lit;
@@ -1201,6 +1229,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const ast::ExprInfo info{record.type, ast::ValueCategory::prvalue, 0};
     return Initializer{record.type, builder.add(ast::InitList{info, builder.list(elements)}, pos - init), init};
   };
+  // N3096 §§6.2.4, 6.7.10. Both static structures and array rows keep
+  // a complete padded image and dense handles for their scalar members.
+  const auto charge_static_records = [&](const LocalStructBinding& record, ast::u64 count) {
+    auto& bytes = statics->remaining_table_bytes;
+    return charge_dense_initializer(bytes, count, record.size) &&
+           ast::array_size_fits(record.members.size(), count, bytes) &&
+           charge_dense_initializer(bytes, count * record.members.size(), 0);
+  };
+  const auto supported_static_record_field = [&](ast::QualType type) {
+    return ast::cv_of(type) == ast::Cv::none && admitted_scalar_object(in, type);
+  };
   // N3096 §§6.2.1/7, 6.7.6.2, 6.7.10. The bound sees the outer
   // name. An unknown bound remains incomplete through the last row.
   const auto record_array_initializer = [&](u32 index, u32 name_token, u32& pos, const LocalStructBinding& record,
@@ -1214,10 +1253,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // inferred bounds one padded row at a time, before expansion.
     const auto charge = [&](ast::u64 extent) -> std::expected<void, IntReturnBodyError> {
       if (is_static) {
-        auto& bytes = statics->remaining_table_bytes;
-        if (!charge_dense_initializer(bytes, extent, record.size) ||
-            !ast::array_size_fits(record.members.size(), extent, bytes) ||
-            !charge_dense_initializer(bytes, extent * record.members.size(), 0))
+        if (!charge_static_records(record, extent))
           return failure(dense_static_array_initializer_too_large, bound_at);
       } else {
         if (extent > remaining_elements) return failure(unsupported_local_declarator, bound_at);
@@ -1242,8 +1278,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (record.members.empty()) return failure(unsupported_local_declarator, bound_at);
       for (const auto& field : record.members) {
         const auto type = in.canonical(field.type);
-        if (ast::cv_of(type) != ast::Cv::none || !admitted_scalar_object(in, type))
-          return failure(unsupported_local_initializer, name_token);
+        if (!supported_static_record_field(type)) return failure(unsupported_local_initializer, name_token);
         zero_fields.push_back(static_scalar_zero(in, target, type));
       }
     }
@@ -1433,7 +1468,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         slots.insert_or_assign(name, Binding{token - begin, value});
       };
       auto cursor = begin + at;
-      if (!local_types->define_enumerators(cursor, call_context(true), previous, publish))
+      if (!local_types->define_enumerators(cursor, call_context(), previous, publish))
         return failure(unsupported_local_declarator, at);
       const auto next = cursor - begin;
       return success(std::pair{builder.add(ast::DeclStmt{builder.list({})}, next - at), next});
@@ -1477,13 +1512,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §6.7.8. Once an ordinary name resolves to a structure
     // synonym, both spellings share automatic objects, pointers and arrays.
     const auto alias = *resolved ? std::nullopt : record_alias(pos);
+    const bool inline_static_record = is_static && kind(pos) == kw_struct && kind(pos + 1) == l_brace && local_types;
     if (alias || kind(pos) == kw_struct) {
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
       // the same saved bindings and slot lifetimes as scalar locals.
       // Keep switch entry out until bypassed pointer initialization is modeled.
       if (*resolved || (storage != eof && !is_static) || scope.switch_entry || (returns_record && is_static))
         return failure(unsupported_local_declarator, pos);
-      if (!alias && is_static && kind(pos + 1) == l_brace && local_types) {
+      if (inline_static_record) {
         auto cursor = begin + pos;
         const auto found = local_types->define(cursor, visible_typedef);
         if (!found) return failure(unsupported_local_declarator, pos);
@@ -1595,14 +1631,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (tagged && kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7, 6.7.6. In struct S *p, a, *q only a needs a
       // complete type and consumes space in the aggregate storage budget.
-      // N3096 §§6.2.4, 6.7.10. Copy and list initializers run on each
-      // entry, using the block's saved bindings and LocalVar lifetime.
+      // N3096 §§6.2.4, 6.7.10. Automatic copy and list initializers run
+      // on each entry. A static list supplies the image before startup.
       const bool record_array = tagged && type == base && kind(pos + 1) == l_square;
-      if (tagged && is_static && !record_array) return failure(unsupported_local_declarator, pos);
       const bool record_init = tagged && type == base && kind(pos + 1) == equal;
       const bool literal_copy = record_init && !scope.nested && kind(pos + 2) == l_paren;
       const bool record_copy = literal_copy || (record_init && (kind(pos + 2) == identifier || kind(pos + 2) == star));
       const bool record_list = record_init && kind(pos + 2) == l_brace;
+      if (tagged && is_static && !record_array && (!record_list || inline_static_record))
+        return failure(unsupported_local_declarator, pos);
       if (tagged && type == base) {
         const bool initialized = record_copy || record_list || record_array;
         // N3096 §§6.2.4, 6.7.10. Both spellings use the same
@@ -1611,10 +1648,21 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
             (ast::cv_of(base) != ast::Cv::none && !(initialized && ast::cv_of(base) == ast::Cv::const_)))
           return failure(unsupported_local_declarator, alias ? first : pos);
         if (!tagged->align) return failure(incomplete_local_struct, pos);
-        if (tagged->flexible && (record_array || (record_list && !simple_integer_record(*tagged))))
+        if (tagged->flexible && (record_array || (record_list && (is_static || !simple_integer_record(*tagged)))))
           return failure(unsupported_local_declarator, pos);
-        if (!record_array && !charge_records(*tagged, 1))
-          return failure(local_struct_storage_limit, pos);
+        if (!record_array) {
+          if (is_static) {
+            if (tagged->members.empty()) return failure(unsupported_local_declarator, pos);
+            const auto ordinary_field = [&](const auto& field) {
+              const auto type = in.canonical(field.type);
+              return !field.bit_width && !ast::is_pointer(in, type) && supported_static_record_field(type);
+            };
+            if (!std::ranges::all_of(tagged->members, ordinary_field) || !charge_static_records(*tagged, 1))
+              return failure(unsupported_local_initializer, pos);
+          } else if (!charge_records(*tagged, 1)) {
+            return failure(local_struct_storage_limit, pos);
+          }
+        }
       }
       const auto outer = type;
       const auto site = group ? group->name : object_name(in, type, tokens, pos);
@@ -1783,9 +1831,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
       if (record_list) ++pos;  // Skip the assignment token.
       LiteralStorage pending{literal_record};
-      const auto init = record_list ? record_initializer(name, *tagged, pos)
+      const auto init = record_list ? record_initializer(name, *tagged, pos, is_static)
                       : record_array ? record_array_initializer(index, name_token, pos, *tagged, is_static)
-                      : array ? array_initializer(index, name_token, pos, is_static, alias_bound)
+                      : array ? array_initializer(name, locals[index].type, index, name_token, pos, is_static, alias_bound)
                               : scalar_initializer(name, type, pos, is_static, literal_copy ? &pending : nullptr);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
@@ -1888,7 +1936,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.5.16.1, 6.8.6.4. A return converts as for
       // initialization. In particular the referent may gain const
       // after the slot read. Keep the return-specific error site.
-      auto calls = call_context(true);
+      auto calls = call_context();
       calls.destination = function.ret;
       const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at,
                                                 begin + semicolon_at, ResolveIntLocal{resolve}, &calls);
@@ -1901,7 +1949,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // A matching pointer call is already a prvalue of the destination type.
     // N3096 §§6.3.1.3, 6.8.6.4. Enumerator lookup yields the integer
     // operand. Convert to the nominal result as for an enum field store.
-    auto calls = call_context(true);
+    auto calls = call_context();
     calls.pending_literals = literals;
     if (allow_assigned_reads) calls.assigned_slot.emplace(assigned_slot);
     // A returned direct call checks enum formals against the same
@@ -1953,7 +2001,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return failure(expected_for_step_target, target_at);
     // N3096 §§6.2.1, 6.5.1, 6.8.3. Discarding the value does
     // not change lookup in a statement or a for clause.
-    auto calls = call_context(true);
+    auto calls = call_context();
     calls.pending_literals = literals;
     // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
     // the nominal enum result. Check this independently of the
@@ -2078,7 +2126,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       -> std::expected<ast::NodeId, IntReturnBodyError> {
     // N3096 §§6.8.4.1, 6.8.5. Scalar conditions use ordinary names
     // regardless of the enclosing function's return type.
-    auto calls = call_context(true);
+    auto calls = call_context();
     // N3096 §§6.3.2.1, 6.5.2.3. Field reads use the same proof
     // as stores, independently of what the controlled statement does.
     if (allow_assigned_reads) calls.assigned_slot.emplace(assigned_slot);
@@ -2209,7 +2257,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         remaining_bypasses -= crossed;
         if (is_case) {
           // N3096 §6.8.4.2. Convert to the promoted controlling type.
-          const auto converted = constant_prefix(pos, call_context(true), unsupported_case_value,
+          const auto converted = constant_prefix(pos, call_context(), unsupported_case_value,
                                                  expected_case_colon, selection->type);
           if (!converted) return std::unexpected(converted.error());
           value = *converted;
@@ -2284,7 +2332,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(at + 1) != l_paren) return failure(expected_switch_open_paren, at + 1);
       const auto close = clause_end(at + 2);
       if (kind(close) != r_paren) return failure(expected_switch_close_paren, close);
-      const auto calls = call_context(true);
+      const auto calls = call_context();
       const auto test = analyze_int_expression(in, builder, target, region, begin + at + 2, begin + close,
                                                ResolveIntLocal{resolve}, &calls);
       if (!test) return std::unexpected(expression_error(test.error()));
