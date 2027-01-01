@@ -1978,7 +1978,8 @@ private:
           if ((next == Tk::plus || next == Tk::minus) && record_pointer(in_, object->info.type) &&
               calls_->lookup_member && !calls_->lookup_member->complete(ast::pointee_of(in_, object->info.type)))
             return failure_at(pos_ + 1, incomplete_pointer_arithmetic);
-          if (!receiver && !pointer_read && !admitted_scalar_object(in_, object->info.type))
+          if (!receiver && !pointer_read && !admitted_scalar_object(in_, object->info.type) &&
+              !enum_pointee(in_, object->info.type))
             return failure(unsupported_identifier_operand);
           ++pos_;
           // Keep the lvalue until its context applies conversion (N3096 §§6.5.1/3, 6.3.2.1/2).
@@ -2133,7 +2134,8 @@ private:
     // Both *p and p[i] can consume a member address in a controller.
     // Retain the nominal type for selection, but feed only integers
     // into promotions and the usual arithmetic conversions.
-    if (generic_controller_ && in_.types.is<ast::TEnum>(ast::without_cv(element)))
+    if (in_.types.is<ast::TEnum>(ast::without_cv(element)) &&
+        !(assignment_site_ == begin && kind() == Tk::equal) && address_name_ != begin && measured_name_ != begin)
       if (const auto identity = generic_identity(ast::without_cv(element)))
         return integer_object_value(object, identity->integer);
     return object;
@@ -2413,7 +2415,8 @@ private:
   Expression enum_designator(IntExpression object) {
     if (calls_ && calls_->lookup_enum_integer)
       if (const auto integer = (*calls_->lookup_enum_integer)(ast::without_cv(object.type))) {
-        if (assignment_site_ == pos_ - 1 && kind() == Tk::equal) return object;
+        if (address_name_ == pos_ - 1 || measured_name_ == pos_ - 1 ||
+            (assignment_site_ == pos_ - 1 && kind() == Tk::equal)) return object;
         return integer_object_value(object, integer);
       }
     return failure_at(pos_ - 1, IntExpressionProblem::unsupported_identifier_operand);
@@ -3212,7 +3215,7 @@ private:
         const bool record = (saved_site == at || ast::kind_of(operand->node) == ast::Nodes::index_of<ast::DeclRef>()) &&
                             in_.types.is<ast::TClass>(in_.canonical(operand->type));
         const bool allowed = slot_address != SlotAddress::none ? record_pointer(in_, operand->type)
-            : fixed || record || double_element(operand->type) || (generic_controller_ && in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
+            : fixed || record || double_element(operand->type) || (in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
                                     generic_identity(ast::without_cv(operand->type))) ||
               (admitted_scalar_object(in_, operand->type) &&
                                   pointer_depth(in_, operand->type) < max_pointer_depth);
@@ -3716,7 +3719,8 @@ private:
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
       const bool global = ast::kind_of(value->node) == ast::Nodes::index_of<ast::DeclRef>();
-      const bool enum_store = simple && (member || local || global) && in_.types.is<ast::TEnum>(type);
+      const bool enum_store = simple && (in_.types.is<ast::TEnum>(type) ||
+                                          (global && enum_pointee(in_, type)));
       const bool callback_store = callback_pointer(type) &&
                                   (field_store || (simple && (local || dereferenced_slot(*value))));
       const bool link_store = simple && record_pointer(in_, type) &&

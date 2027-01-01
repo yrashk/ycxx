@@ -3675,8 +3675,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
       // N3096 §§6.7.2.2, 6.9.2. A visible enum is also an object
       // specifier. Retain its nominal type through tentative storage.
-      const bool enum_object = enum_alias && !direct && kind(pos) == identifier &&
-                               declarator_end(pos + 1) && ast::cv_of(in.canonical(base_type)) == ast::Cv::none;
+      const bool enum_object = enum_alias && !direct && ast::cv_of(in.canonical(base_type)) == ast::Cv::none &&
+                               ((kind(pos) == identifier && declarator_end(pos + 1)) || pointer_object(pos));
       if (enum_alias && !direct && !enum_object) return failure(pos, unsupported_enum_declarator);
       if (enum_object && return_enum_typedef && declarator == first)
         result.record_type_uses.emplace_back(return_enum_typedef->use_token, return_enum_typedef->declaration_token);
