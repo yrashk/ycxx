@@ -3,6 +3,6 @@ struct Node;
 int bad(void) {
     return _Generic(((struct Node *)0)->prev, struct Node *: 1);
 }
-//! error[ycxx]@4:39
+//! error[ycxx]@4:21
 //! error[gcc]@4:39
 //! error[clang]@4:39
