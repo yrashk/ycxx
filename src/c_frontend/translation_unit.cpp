@@ -3105,7 +3105,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
       } else if ((token == kw_struct || (token == kw_union &&
-                  (is_typedef || (kind(pos + 2) == identifier &&
+                  (is_typedef || kind(pos + 2) == kw_const || (kind(pos + 2) == identifier &&
                    (kind(pos + 3) == l_paren || kind(pos + 3) == equal)))) ||
                   (!is_typedef && token == kw_enum)) && kind(pos + 1) == identifier) {
         break;
