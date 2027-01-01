@@ -2641,8 +2641,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto ordinary_integer = [&](const sema::FieldRec& field) {
       return !field.bit_width && admitted_integer_object(in, in.canonical(field.type));
     };
+    const auto supported_variant = [&](const sema::FieldRec& field) {
+      const auto type = in.canonical(field.type);
+      return ordinary_integer(field) || (types.is_class(type) && visible_record(type, false, true));
+    };
     const bool starts_designated = record.union_ && kind(next + 1) == period;
-    if (record.union_ && (members.size() != 1 || (!starts_designated && !ordinary_integer(members.front()))))
+    if (record.union_ && (members.size() != 1 || (!starts_designated && !supported_variant(members.front()))))
       return failure(next, unsupported_object_initializer);
     u32 union_member = 0;
     if (!charge_dense_initializer(remaining_table_bytes, members.size(), 0) ||
@@ -2715,12 +2719,28 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return {};
       }
       if (owner.union_) {
-        if (!ordinary_integer(field)) return failure(next, unsupported_object_initializer);
+        if (&owner == &record) {
+          // The native writer currently validates a non-first union
+          // member as an integer. Keep other selections diagnosed here.
+          if (!(index == 0 ? supported_variant(field) : ordinary_integer(field)))
+            return failure(next, unsupported_object_initializer);
+          // N3096 §6.7.10/18–21. A new variant replaces all writes
+          // to the previous member. Repeated paths within one variant
+          // instead keep siblings until a whole braced replacement.
+          if (variant != index) aggregates.erase(0);
+          const auto type = in.canonical(field.type);
+          if (types.is_class(type) && !aggregates.contains(0)) {
+            const auto zero = prepare_aggregate_member(type, next, field.name_token, aggregates, 0);
+            if (!zero) return std::unexpected(zero.error());
+          }
+        } else if (!ordinary_integer(field)) {
+          return failure(next, unsupported_object_initializer);
+        }
         variant = u32(index);
         index = 0;
       }
       if (&owner == &record && index >= members.size()) return failure(next, excess_record_initializer_elements);
-      if (end || owner.union_ || owner.enclosing)
+      if (end || record.union_ || owner.union_ || owner.enclosing)
         result.layout_references.emplace_back(next, field.name_token);
       ++next;
       return {};
@@ -2836,7 +2856,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Materialize the final rows once. Repeated brace resets visit only
     // explicit writes, never the entire unwritten tail of the array.
     for (const auto& [index, rows] : aggregates) {
-      const auto field = in.canonical(members[index].type);
+      const auto& member = record.union_ ? record_source(record).members[union_member] : members[index];
+      const auto field = in.canonical(member.type);
       if (types.is_class(field)) {
         auto cells = rows.zero;
         for (const auto& [at, value] : rows.writes) cells[at] = value;
