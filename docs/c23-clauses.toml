@@ -8521,6 +8521,11 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "enum-redefinitions-alias/ordinary.run.c",
+  "enum-redefinitions-alias/fixed.run.c",
+  "enum-redefinitions-alias/distinct.reject.c",
+  "enum-redefinitions-alias/conflict.reject.c",
+  "enum-redefinitions-alias/wrong-kind.reject.c",
   "alias-objects/designated.run.c",
   "alias-objects/hidden.run.c",
   "alias-objects/qualified.reject.c",

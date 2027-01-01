@@ -1942,8 +1942,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto type = alias->second.type;
       const auto base = record_pointer(in, type) ? ast::pointee_of(in, type) : type;
       // N3096 §§6.7.6.3 and 6.7.8. In direct declarations a named
-      // union alias and its tag designate the same parameter type.
-      if (!enum_integer(type) && !struct_referent(base, allow_grouped_callback) &&
+      // union or enum alias and its tag designate the same parameter type.
+      if (!signature_integer(type) && !struct_referent(base, allow_grouped_callback) &&
           !(allow_grouped_callback && named_record_kind(type) == kw_union))
         return std::nullopt;
       return alias->second.at.offset;
@@ -3292,7 +3292,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       } else if ((token == kw_struct || (token == kw_union &&
                   (is_typedef || kind(pos + 2) == kw_const || (kind(pos + 2) == identifier &&
                    (kind(pos + 3) == l_paren || kind(pos + 3) == equal || declarator_end(pos + 3))))) ||
-                  (!is_typedef && token == kw_enum)) && kind(pos + 1) == identifier) {
+                  token == kw_enum) && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_register) {
         if (alignment) return failure(alignment->token, invalid_alignment_declaration);
@@ -3364,7 +3364,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(pos, unsupported_record_use);
       *type = in.qualified(base, specifiers.qualifiers());
     } else if (enum_tag) {
-      // N3096 §§6.2.3, 6.7.2.3, 6.7.6.3. A result tag uses the
+      // N3096 §§6.2.3, 6.7.2.3, 6.7.6.3. A result or typedef tag uses the
       // tag namespace. As for a field, retain the reference separately
       // from the ordinary typedef namespace and the canonical type.
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
@@ -3449,7 +3449,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(begin, unsupported_typedef_declarator);
     std::optional<PrototypeTypedefUse> return_enum_typedef;
     if (enum_alias && !is_typedef && !enum_tag) {
-      if (!alias_specifier || !enum_integer(**type)) return failure(pos, unsupported_enum_declarator);
+      if (!alias_specifier || !signature_integer(**type)) return failure(pos, unsupported_enum_declarator);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
       return_enum_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
     }
