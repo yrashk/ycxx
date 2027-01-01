@@ -44,6 +44,7 @@ CALLBACKS = {
     name: ('mixed.run.c', 'provider.h', 'checks.h')
     for name in ('callback-storage', 'linked-callbacks', 'callback-parameter-bounds')
 }
+CALLBACKS['wide-record-callbacks'] = ('dispatch.run.c', 'dispatch.h', 'caller.h', 'handlers.h')
 NATIVE = RECORDS | CALLBACKS
 
 
@@ -183,7 +184,7 @@ def matrix(world, scope, peers_only, records=False, callbacks=False):
     if not unique:
         return False
     if native:
-        controls, mixed = (12, 144) if callbacks else (48, 576)
+        controls, mixed = (16, 192) if callbacks else (48, 576)
         abi = 0 if peers_only else mixed
         return (len(seen) == controls + abi
                 and passed == dict(peer=controls, wide=0, abi=abi)
