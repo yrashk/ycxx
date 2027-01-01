@@ -37,15 +37,26 @@ def require(ok):
 
 
 def inventory(repo):
+    return _inventory(repo, C23_ROOTS, '*.c')
+
+
+def control_inventory(repo):
+    return _inventory(repo, (Path('own/c23'),), '*.cpp')
+
+
+def _inventory(repo, roots, pattern):
     tests = (repo / 'tests').resolve()
     expected = {}
-    for root in C23_ROOTS:
-        for path in (tests / root).rglob('*.c'):
+    for root in roots:
+        for path in (tests / root).rglob(pattern):
             kind = kind_of(path)
             if not kind or not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(tests / root):
                 continue
             # Derive the build steps from the checkout using the driver's sibling checks.
             directives = directives_of(path.read_text(encoding='utf-8', errors='replace'))
+            if path.suffix == '.cpp':
+                # Only standalone controls use the same sibling peer and build contract.
+                require(kind != 'diff' and 'DRAFT-UNIT' not in directives)
             names = c23_peers(path, kind, directives)
             compiler = directives.get('PEER-WITH', ['clang'])[0]
             units = c23_ordered_inputs(path, directives)
@@ -63,7 +74,11 @@ def verify_steps(host, name, kind, commands, code, steps):
     require(isinstance(steps, list) and all(isinstance(s, str) for s in steps))
     if code not in ('PASS', 'XPASS'):
         return
-    if kind == 'preprocess':
+    if name.endswith('.cpp') and kind != 'run':
+        command = f'ycxx -E {Path(name).name}' if kind == 'preprocess' else 'syntax'
+        status = 1 if kind == 'reject' else 0
+        require(len(steps) == 1 and re.fullmatch(re.escape(command) + rf' exit {status} [0-9]+\.[0-9]{{2}}s', steps[0]))
+    elif kind == 'preprocess':
         require(any(s.startswith(f'ycxx -E {Path(name).name} exit 0 ') for s in steps))
     elif kind == 'run':
         # The driver's verdict checks the expected exit status (which can be nonzero).
@@ -78,11 +93,22 @@ def verify_steps(host, name, kind, commands, code, steps):
 
 
 def collect(expected, revision, reports):
+    return _collect(expected, revision, reports, controls=False)
+
+
+def collect_controls(expected, revision, reports):
+    return _collect(expected, revision, reports, controls=True)
+
+
+def _collect(expected, revision, reports, *, controls):
     """Reject partial or overlapping shards. Keep only checkout names and enumerated verdicts."""
     require(re.fullmatch('[0-9a-f]{40}', revision) and reports.keys() == HOSTS.keys() and expected)
+    standard = 'c++26' if controls else 'c23'
+    root, suffix = ('own', 'cpp') if controls else ('(?:own|wg14)', 'c')
+    component = r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]*'
     for name, (kind, _) in expected.items():
-        require(re.fullmatch(r'(?:own|wg14)/c23/(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.c', name)
-                and kind_of(Path(name)) == kind)
+        require(re.fullmatch(rf'{root}/c23/(?:{component}/)*{component}\.{suffix}', name)
+                and kind in ('accept', 'reject', 'run', 'preprocess') and kind_of(Path(name)) == kind)
     results = {host: {} for host in HOSTS.values()}
     for artifact, host in HOSTS.items():
         report = reports[artifact]
@@ -95,10 +121,18 @@ def collect(expected, revision, reports):
         rows = results[host]
         before = len(rows)
         for test in report['tests']:
-            name = test['name']
-            if test.get('standard') != 'c23' and not name.endswith('.c'):
+            name = test.get('name')
+            if not isinstance(name, str):
+                require(not controls and test.get('standard') == 'c++26')
                 continue
-            require(name in expected and name not in rows and test.get('standard') == 'c23')
+            # Route colocated controls by path before validating the reported
+            # standard. A mislabeled control cannot invalidate the C evidence.
+            control = name.startswith('own/c23/') and name.endswith('.cpp')
+            if control != controls:
+                continue
+            if not controls and test.get('standard') != 'c23' and not name.endswith('.c'):
+                continue
+            require(name in expected and name not in rows and test.get('standard') == standard)
             kind, commands = expected[name]
             require(test.get('kind') == kind and test.get('code') in VERDICTS)
             verify_steps(host, name, kind, commands, test['code'], test.get('steps'))
@@ -169,8 +203,13 @@ def measure(repo, revision):
         if key in HOSTS:
             require(key not in reports)
             reports[key] = read_report(artifact, run)
-    return dict(revision=revision, run=run['id'], date=run['updated_at'],
-                results=collect(inventory(repo), revision, reports))
+    current = dict(revision=revision, run=run['id'], date=run['updated_at'],
+                   results=collect(inventory(repo), revision, reports))
+    try:
+        current['controls'] = collect_controls(control_inventory(repo), revision, reports)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+        print('site: no complete verified C++26 controls for this checkout', file=sys.stderr)
+    return current
 
 
 def fetch(repo, revision):

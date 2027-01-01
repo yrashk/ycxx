@@ -172,6 +172,17 @@ def page(checkout, current=None):
                 table.append(f'| [`{name}`]({url}) | ' + ' | '.join(codes) + ' |')
             html.append('</tbody></table></details>')
             md.append('\n'.join(table))
+    heading('C++26 controls', 'controls')
+    controls = current.get('controls') if current else None
+    if controls:
+        paragraph('These C++26 tests in tests/own/c23 are counted separately from C23 cases. '
+                  'Peer source files compiled as helpers have no separate verdict.')
+        for host, host_name in HOSTS.items():
+            totals = Counter(controls[host].values())
+            counts = ', '.join(f'{count} {code}' for code, count in sorted(totals.items()))
+            paragraph(f'{host_name} · {len(controls[host])} controls · {counts}')
+    else:
+        paragraph('Complete verified control results are unavailable for this site revision.')
     heading('First native build on x86-64 Linux', 'native')
     paragraph('Three focused tests passed outside the regular corpus. Native execution on other targets, '
               'the full hosted library and freestanding support remain unmeasured here.')

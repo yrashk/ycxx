@@ -3,6 +3,7 @@
 
 from collections import Counter
 from contextlib import redirect_stderr
+from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO, StringIO
 import json
@@ -255,7 +256,7 @@ with TemporaryDirectory() as directory:
 
 # Exercise the network boundary with synthetic GitHub responses. An unrelated
 # run, a swapped archive or a corrupt member leaves the historical page intact.
-def refresh(run_change=None, artifact_change=None, bad_zip=False, nul_suffix=False):
+def refresh(run_change=None, artifact_change=None, bad_zip=False, nul_suffix=False, *, repo=None, reports=None):
     repository = dict(id=7, full_name='yrashk/ycxx')
     run = dict(id=1234, head_branch='main', event='push', path='.github/workflows/ci.yml',
                head_sha=checkout, repository=repository, head_repository=repository,
@@ -263,7 +264,9 @@ def refresh(run_change=None, artifact_change=None, bad_zip=False, nul_suffix=Fal
     run.update(run_change or {})
     origin = dict(id=1234, head_branch='main', head_sha=checkout, repository_id=7, head_repository_id=7)
     listing, blobs = [], {}
-    for i, (key, report_data) in enumerate(fixtures().items(), 1):
+    if reports is None:
+        reports = fixtures()
+    for i, (key, report_data) in enumerate(reports.items(), 1):
         buf = BytesIO()
         with zipfile.ZipFile(buf, 'w') as z:
             z.writestr('report.jsonX' if nul_suffix else 'report.json', json.dumps(report_data))
@@ -282,9 +285,11 @@ def refresh(run_change=None, artifact_change=None, bad_zip=False, nul_suffix=Fal
             return json.dumps(dict(artifacts=listing, total_count=4))
         return blobs[path]
 
-    with patch.object(c23_reports, 'api', response), patch.object(c23_reports, 'inventory', return_value=expected), \
-            redirect_stderr(StringIO()):
-        return c23_reports.fetch(Path.cwd(), checkout)
+    with patch.object(c23_reports, 'api', response), redirect_stderr(StringIO()):
+        if repo is not None:
+            return c23_reports.measure(repo, checkout)
+        with patch.object(c23_reports, 'inventory', return_value=expected):
+            return c23_reports.fetch(Path.cwd(), checkout)
 
 
 assert refresh() == current
@@ -314,6 +319,74 @@ with patch.object(zipfile.ZipExtFile, 'read', bounded):
     assert refresh() == current
 with patch.object(zipfile.ZipExtFile, 'read', lambda member, n: bounded(member, n).replace(b': ', b':', 1)):
     assert refresh() is None
+
+
+# C++ controls are a separate, complete checkout inventory (#4927). The
+# C driver's provider.cpp is a peer input, never an independent observation.
+def check_controls(repo):
+    accept = 'own/c23/types/same.accept.cpp'
+    negative = 'own/c23/types/same.reject.cpp'
+    macro = 'own/c23/word.pp.cpp'
+    program = 'own/c23/new.run.cpp'
+    for name in (*expected, accept, negative, macro, program, 'own/c23/observer.c', 'own/c23/provider.cpp'):
+        path = repo / 'tests' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    (repo / 'tests' / run).write_text('// PEER: provider.cpp\n')
+    (repo / 'tests' / program).write_text('// PEER: observer.c\n')
+    reports = fixtures()
+    reports[x86]['tests'][2]['steps'].insert(0, 'clang -c provider.cpp exit 0 0.01s')
+    assert refresh(repo=repo, reports=reports) == current
+
+    def control(name, kind, *steps, code='PASS'):
+        return dict(name=name, kind=kind, standard='c++26', code=code, steps=list(steps), output=unsafe)
+
+    yes = control(accept, 'accept', 'syntax exit 0 0.01s')
+    no = control(negative, 'reject', 'syntax exit 1 0.01s')
+    word = control(macro, 'preprocess', 'ycxx -E word.pp.cpp exit 0 0.01s')
+    executed = control(program, 'run', 'clang -c observer.c exit 0 0.01s', 'build exit 0 0.01s', 'run exit 0 0.01s')
+    reports[x86]['tests'].extend([yes, no, word, executed])
+    reports[arm]['tests'].extend([yes, no, word, control(program, 'run', 'build exit 1 0.01s', code='FAIL')])
+    reports[mac1]['tests'].extend([yes, no])
+    reports[mac2]['tests'].extend([word, control(program, 'run', code='UNSUPPORTED')])
+    controls = {host: {accept: 'PASS', negative: 'PASS', macro: 'PASS', program: code}
+                for host, code in [('linux-x86_64', 'PASS'), ('linux-arm64', 'FAIL'), ('darwin-arm64', 'UNSUPPORTED')]}
+    measured = refresh(repo=repo, reports=reports)
+    assert measured == current | {'controls': controls}, measured
+    rendered, payload = c23.page(checkout, measured)
+    assert payload['current'] == measured and payload['clause_map'] == combined['clause_map']
+    assert c23.page(checkout, measured | {'revision': revision}) == (page, data)
+    for text in (rendered.body, rendered.markdown):
+        assert 'C++26 controls' in text and '4 controls · 3 PASS, 1 UNSUPPORTED' in text
+        assert 'provider.cpp' not in text and unsafe not in text
+    for text in (fresh.body, fresh.markdown):
+        assert 'verified control results are unavailable' in text
+
+    # A single missing, overlapping or inconsistent control invalidates
+    # the whole control matrix, preserving all three measured C hosts.
+    bad = deepcopy(reports)
+    bad[arm]['tests'].pop()
+    assert refresh(repo=repo, reports=bad) == current
+    bad = deepcopy(reports)
+    bad[mac2]['tests'].append(yes)
+    assert refresh(repo=repo, reports=bad) == current
+    for changes in (dict(kind='accept'), dict(standard='c23'), dict(name='own/c23/missing.run.cpp'),
+                    dict(code='MAYBE'), dict(steps=executed['steps'][1:]),
+                    dict(steps=['clang -c provider.cpp exit 0 0.01s', *executed['steps'][1:]]),
+                    dict(code='XPASS', steps=executed['steps'][:-1])):
+        bad = deepcopy(reports)
+        bad[x86]['tests'][-1].update(changes)
+        assert refresh(repo=repo, reports=bad) == current, changes
+    for row, step in ((yes, 'syntax exit 0 0.01s extra'), (no, 'syntax exit 0 0.01s'),
+                      (word, 'ycxx -E other.pp.cpp exit 0 0.01s')):
+        bad = deepcopy(reports)
+        tests = bad[x86]['tests']
+        tests[tests.index(row)]['steps'] = [step]
+        assert refresh(repo=repo, reports=bad) == current, step
+
+
+with TemporaryDirectory() as directory:
+    check_controls(Path(directory))
 
 
 def check_clause_map():
