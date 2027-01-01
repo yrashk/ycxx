@@ -4114,7 +4114,7 @@ private:
           const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality &&
                                 matching_pointees(element, ast::pointee_of(in_, right->type));
           if (!equality && op->precedence == BinaryPrecedence::equality && record_pointer(in_, left->type))
-            return failure_at(right_at - 1, IntExpressionProblem::incompatible_record_pointer_types);
+            return failure_at(right_at, IntExpressionProblem::incompatible_record_pointer_types);
           const bool offset = lp != rp && (token == Tk::plus || (lp && token == Tk::minus));
           const bool difference = compatible && token == Tk::minus;
           if (!equality && (!(offset || difference) || ast::is_void(in_, element)))
