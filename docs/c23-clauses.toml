@@ -1164,6 +1164,7 @@ tests = [
   "enum-result-definitions/crossed.run.c",
   "enum-result-definitions/distinct.reject.c",
   "enum-result-definitions/integer-first.run.c",
+  "enum-parameter-definitions/recursive.run.c",
   "enum-parameter-definitions/after.run.c",
   "enum-parameter-definitions/before.run.c",
   "enum-parameter-definitions/bridge-clang.accept.c",

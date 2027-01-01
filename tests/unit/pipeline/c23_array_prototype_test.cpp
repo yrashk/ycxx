@@ -758,7 +758,7 @@ void enum_pointer_prototype_fences(ast::Compatibility mode) {
   set(type + scalar + call);
   check(session.get<pl::Tu>({tu}).object.has_value(), "the same null call to the ordinary unsigned pointer emits an object");
   rejects(type + scalar + call + enumeration,
-          "C prototypes with an enum parameter or result are currently unsupported after a use of the function",
+          "unsupported change to a C enum signature after a use of the function",
           4, 12, 3, call.find("consume") + 1);
   set(type + enumeration);
   const auto declarations = session.get<pl::Tu>({tu}).object;
@@ -773,14 +773,14 @@ void enum_pointer_prototype_fences(ast::Compatibility mode) {
   rejects(type + body, "C functions with a pointer to an enum parameter are currently supported only in prototypes",
           2, body.find("TaskStatus") + 1, 1, type.find("TaskStatus") + 1);
   rejects(type + enumeration + "int consume(unsigned int *status) { return 7; }\n",
-          "C definitions with mixed integer and enum prototypes are unsupported", 3, 5, 2, 12);
+          "mixed C enum definitions require an int-compatible result and at most one int-compatible parameter", 3, 5, 2, 12);
   // #4852. Even when the visible type is an integer pointer, a written
   // enum pointer in either position keeps the group declaration-only.
   for (const auto& pair : {scalar + enumeration, enumeration + scalar}) {
     rejects(type + pair + call, "calls to C functions with a pointer to an enum parameter are unsupported",
             4, call.find("consume") + 1);
     rejects(type + pair + "int consume(unsigned int *status) { return 7; }\n",
-            "C definitions with mixed integer and enum prototypes are unsupported", 4, 5, 2, 12);
+            "mixed C enum definitions require an int-compatible result and at most one int-compatible parameter", 4, 5, 2, 12);
     set(type + pair);
     check(declarations && session.get<pl::Tu>({tu}).object == declarations,
           "removing the definition recovers the mixed prototype object");
