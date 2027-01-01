@@ -3,5 +3,6 @@ enum Delta : short { Down = -9 };
 enum Delta relay(enum Delta);
 int observe(enum Delta);
 int test(int relay) { return observe(relay(Down)); }
-//! error@5:38
+//! error[ycxx]@5:38
+//! error[gcc]@5:38
 //! error[clang]@5:43
