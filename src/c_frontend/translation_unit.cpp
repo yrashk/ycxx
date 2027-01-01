@@ -500,16 +500,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto end = range.end;
     if (end - first > ast::max_node_index / 8) return failure(first, unsupported_object_initializer);
     auto scope = file_scope;
+    // N3096 §§6.6, 6.7.10. Scalar clauses and designator indices
+    // see the same previously declared enumeration constants.
+    scope.lookup_enumerator.emplace(initializer_enumerator);
     if (callback_object(type)) {
       // N3096 §§6.3.2.1/4, 6.5.3.2, 6.6. For a single function
       // designator, &f and decay of f denote the same address. Check
       // the signature and record the use at f through callback_designator.
       // N3096 §6.3.2.3/3. A zero-valued enumerator is a null
       // pointer constant. Taking its address is never equivalent.
-      if (end - first == 2 && kind(first) == amp && kind(first + 1) == identifier)
+      if (end - first == 2 && kind(first) == amp && kind(first + 1) == identifier) {
+        scope.lookup_enumerator.reset();
         ++first;
-      else
-        scope.lookup_enumerator.emplace(initializer_enumerator);
+      }
       if (end - first == 1 && kind(first) == identifier) {
         scope.lookup = prior_function;
         scope.note_use = note_function_use;
@@ -563,7 +566,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto file_designator = [&](u32& next, ast::u64 count, ast::u64 limit, lex::Tk continuation)
       -> std::expected<ArrayDesignator, TranslationUnitError> {
     auto scope = file_scope;
-    if (continuation == period) scope.lookup_enumerator.emplace(initializer_enumerator);
+    scope.lookup_enumerator.emplace(initializer_enumerator);
     const auto selected = array_designator(in, target, region, source_item, next, u32(tokens.size() - 1),
         std::nullopt, scope, count, limit, continuation, IntReturnBodyProblem::dense_static_array_initializer_too_large);
     if (selected) return *selected;

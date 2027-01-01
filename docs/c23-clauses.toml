@@ -8754,6 +8754,8 @@ tests = [
   "expressions/record_return_local/local.run.c",
   "expressions/scalar-array-members/arrays.run.c",
   "expressions/scalar-array-members/chain.reject.c",
+  "expressions/scalar-array-members/enum-index.run.c",
+  "expressions/scalar-array-members/enum-outside.reject.c",
   "expressions/scalar-array-members/excess.reject.c",
   "expressions/scalar-array-members/mixed.run.c",
   "expressions/scalar-array-members/negative.reject.c",
