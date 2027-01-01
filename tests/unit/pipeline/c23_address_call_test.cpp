@@ -19326,6 +19326,88 @@ void automatic_callback_dispatch() {
         front.messages.front().offset == drop.rfind("p, 1"), "the callback argument cannot discard pointee const");
 }
 
+// N3096 §§6.3.2.1, 6.5.2.2–3 and [conv.lval], [expr.ref], [expr.call].
+// Compare field ordinals and value flow, ignoring nominal class identities
+// and the language linkage of the two function pointer types.
+void paired_record_reads() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  using Standard = ycxx::lex::SourceStandard;
+  const std::string layout =
+      "typedef int (*Action)(int);\n"
+      "struct Entry { int tag; int value; Action apply; };\n";
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const bool invoke : {false, true}) {
+      const auto text = layout + (invoke ? "int use(struct Entry *p, int n) { return p->apply(n); }"
+                                        : "int use(struct Entry *p) { return p->value; }");
+      const auto inspect = [&](Standard standard) -> std::optional<ast::u32> {
+        pp::Config config;
+        config.standard = standard;
+        config.target = target;
+        pl::Session s;
+        s.set_source(tu, standard == Standard::c23 ? "read.c" : "read.cpp", text, "read.o", {}, config);
+        const auto& unit = s.get<pl::TuUnit>(tu);
+        if (unit.front_failed || unit.functions.size() != 1) return std::nullopt;
+        const auto& fn = unit.functions.front();
+        auto& in = s.interners();
+        const auto integer = ast::builtin(in, ast::Builtin::int_);
+        const auto& tree = in.ast;
+        if (!tree.is<ast::Compound>(fn.body.tree)) return std::nullopt;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return std::nullopt;
+        auto read = tree.get<ast::Return>(stmts.front().id).value.id;
+        if (invoke) {
+          if (!tree.is<ast::Call>(read)) return std::nullopt;
+          const auto call = tree.get<ast::Call>(read);
+          if (call.function != ast::EntityId::none || call.info.type != integer || tree.children(call.args).size() != 1)
+            return std::nullopt;
+          read = call.callee.id;
+        }
+        if (!tree.is<ast::ImplicitConversion>(read)) return std::nullopt;
+        const auto load = tree.get<ast::ImplicitConversion>(read);
+        if (load.conversion != ast::ConversionKind::lvalue_to_rvalue || !tree.is<ast::Member>(load.operand.id))
+          return std::nullopt;
+        const auto member = tree.get<ast::Member>(load.operand.id);
+        if (!member.arrow || member.info.category != ast::ValueCategory::lvalue) return std::nullopt;
+
+        // Trace the returned integer back through the indirect call, if any,
+        // to the actual load. An unrelated access to the right field cannot pass.
+        const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+        if (!lowered.body || !ir::verify(*lowered.body)) return std::nullopt;
+        const auto& body = *lowered.body;
+        const auto term = body.terminator(ir::BlockId{0});
+        const auto result = body.operands_of(term);
+        if (body.node(term).op != ir::Op::ret || result.size() != 2 || body.value(result[1]).type != ir::Ty::of(integer))
+          return std::nullopt;
+        auto value = result[1];
+        if (invoke) {
+          if (body.value(value).param) return std::nullopt;
+          const auto call = ir::NodeId(body.value(value).def);
+          const auto inputs = body.operands_of(call);
+          if (body.node(call).op != ir::Op::call_ind || inputs.size() != 3 ||
+              body.value(inputs[2]).type != ir::Ty::of(integer)) return std::nullopt;
+          value = inputs[1];
+        }
+        if (body.value(value).param || body.value(value).type != ir::Ty::of(in.canonical(load.info.type)))
+          return std::nullopt;
+        const auto fetch = ir::NodeId(body.value(value).def);
+        const auto operands = body.operands_of(fetch);
+        if (body.node(fetch).op != ir::Op::load || operands.size() != 2 || body.value(operands[1]).param)
+          return std::nullopt;
+        const auto address = ir::NodeId(body.value(operands[1]).def);
+        if (body.node(address).op != ir::Op::ptr_member) return std::nullopt;
+        const auto path = body.imms_of(address);
+        if (path.size() != 3 || path[1] != 1 || path[2] != ir::encode({ir::Step::field, member.field}))
+          return std::nullopt;
+        return member.field;
+      };
+      const auto c = inspect(Standard::c23);
+      const auto cpp = inspect(Standard::cxx26);
+      check(c == (invoke ? 2u : 1u) && cpp == c, text);
+    }
+  }
+}
+
 // #4029. N3096 §6.5.2.2. Adapt 6edb33aa8 for three profiles and use a
 // macro literal here so enumerator expression support is independent.
 void callback_member_calls() {
@@ -23289,6 +23371,7 @@ int main(int argc, char** argv) {
     callback_parameter_calls();
     callback_element_addresses();
     automatic_callback_dispatch();
+    paired_record_reads();
     callback_member_calls();
     pointer_member_arguments();
     integer_pointer_member_steps();
