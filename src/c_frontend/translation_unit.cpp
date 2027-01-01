@@ -1098,6 +1098,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // A previously unseen tag enters file scope at this specifier.
           const auto& pointee = bind_tag(tag_token);
           if (pointee.first == tag_token) introduced_tag = ImplicitTag{pointee.entity, tag_token};
+          else result.record_type_uses.emplace_back(tag_token, pointee.first);
           member_type = in.qualified(types.class_type(pointee.entity), specs.qualifiers());
         } else {
           if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
@@ -2431,8 +2432,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return std::nullopt;
         }
         // A compatible repeated definition need not append a record.
-        if (kind(keyword + 1) == identifier)
-          return nested_record(types.class_type(file_tags.at(name_at(keyword + 1)).entity));
+        if (kind(keyword + 1) == identifier) {
+          const auto type = types.class_type(file_tags.at(name_at(keyword + 1)).entity);
+          // N3096 §6.7.2.1. Standalone definitions require no object
+          // initialization or copy, even with a volatile or flexible field.
+          if (kind(cursor) == semi) {
+            if (const auto* record = visible_record(type, true)) return positional_record(type, *record);
+            return std::nullopt;
+          }
+          return nested_record(type);
+        }
         return nested_record(result.records.back().type);
       };
       const auto note_designator = [&](u32 use, u32 declaration) {
