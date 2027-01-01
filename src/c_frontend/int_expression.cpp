@@ -1948,8 +1948,12 @@ private:
             const bool destination = discarded_root_ == pos_ && next == Tk::equal;
             const bool record = (member_or_address || destination || measured_name_ == pos_) &&
                                 bound_record_object(in_, local);
-            if (record || address || (unevaluated_ &&
-                            (ast::is_pointer(in_, type) || sema::Types(in_, target_).is_integral(type)))) {
+            // N3096 §6.5.1.1/3. Like sizeof, the controller needs
+            // only the local designator, even for an uninitialized int.
+            // A selected arm still undergoes the constant operand check.
+            const bool inspect_integer = (unevaluated_ || (constant_ && generic_controller_)) &&
+                                         sema::Types(in_, target_).is_integral(type);
+            if (record || address || inspect_integer || (unevaluated_ && ast::is_pointer(in_, type))) {
               ++pos_;
               return int_local_designator(builder_, type, *slot);
             }
@@ -4316,7 +4320,7 @@ private:
           const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality &&
                                 matching_pointees(element, ast::pointee_of(in_, right->type));
           if (!equality && op->precedence == BinaryPrecedence::equality && record_pointer(in_, left->type))
-            return failure_at(right_at - 1, IntExpressionProblem::incompatible_record_pointer_types);
+            return failure_at(right_at, IntExpressionProblem::incompatible_record_pointer_types);
           const bool offset = lp != rp && (token == Tk::plus || (lp && token == Tk::minus));
           const bool difference = compatible && token == Tk::minus;
           if (!equality && (!(offset || difference) || ast::is_void(in_, element)))

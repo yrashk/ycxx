@@ -782,8 +782,8 @@ struct EntityRec {
   std::vector<ast::TemplateParamSema> closure_head{};
   // An unnamed type in a class has a lexical ordinal in that scope (Itanium ABI §5.1.5.5).
   std::optional<u32> unnamed_type_ordinal{};
-  // An unnamed class has this spelling for linkage. It introduces no class tag.
-  bool typedef_class_name = false;
+  // An unnamed class or enum has this typedef spelling for linkage. It introduces no tag.
+  bool typedef_linkage_name = false;
   // An unnamed enumeration's first enumerator and canonical underlying `type` denote it for
   // linkage purposes ([dcl.enum]/12). Neither binds the type's name in source lookup.
   std::optional<NameId> enum_linkage_name{};
@@ -807,7 +807,7 @@ struct EntityRec {
   bool static_closure = false;
   std::optional<NameId> named_module{};
 
-  bool has_class_tag(NameId expected) const { return !typedef_class_name && name == expected; }
+  bool has_class_tag(NameId expected) const { return !typedef_linkage_name && name == expected; }
 };
 
 // A static local has no linkage. C supplies an origin to distinguish translation
@@ -882,7 +882,9 @@ public:
     if (r.kind == EntityKind::enum_ && r.head != Fp128{}) f = ast::mix(f, r.head);
     if (r.unnamed_type_ordinal)
       f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.unnamed-type-in-class")), *r.unnamed_type_ordinal);
-    if (r.typedef_class_name) f = ast::mix(f, ast::seed("ycxx.sema.typedef-class-name"));
+    if (r.typedef_linkage_name)
+      f = ast::mix(f, r.kind == EntityKind::enum_ ? ast::seed("ycxx.sema.typedef-enum-name")
+                                                 : ast::seed("ycxx.sema.typedef-class-name"));
     if (r.enum_linkage_name) {
       f = ast::mix(f, ins_->names.fp(*r.enum_linkage_name));
       f = ast::mix(f, types_->fp(r.type));

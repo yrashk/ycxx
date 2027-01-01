@@ -4,6 +4,4 @@ unsigned long bad(struct Pending *p) {
     return sizeof(*p);
 }
 struct Pending { int code; };
-//! error[ycxx]@4:20
-//! error[gcc]@4:18
-//! error[clang]@4:18
+//! error@4:18

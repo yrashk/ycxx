@@ -672,7 +672,7 @@ public:
     r.head = ast::mix(ast::seed("ycxx.sema.local-class"), u64(ordinal));
     r.ordinal = ordinal;
     r.local_class = true;
-    r.typedef_class_name = typedef_name;
+    r.typedef_linkage_name = typedef_name;
     // In a template's definition the class is a templated entity: a dependent type, which each
     // specialization's own class replaces ([temp.dep.type]/9).
     r.closure_pattern = pattern;
@@ -6753,7 +6753,7 @@ Program::ClassContent Program::class_content(u32 item, const std::function<const
         nested.push_back({w_->entities.rec(d.entity).name, d.type, d.entity});
       // A member class ([class.nest]), once however often it is declared. An unnamed class is
       // reached through its declarators only.
-      else if (d.kind == ast::DeclKind::class_ && !w_->entities.rec(d.entity).typedef_class_name &&
+      else if (d.kind == ast::DeclKind::class_ && !w_->entities.rec(d.entity).typedef_linkage_name &&
                !w_->ins.names.spelling(w_->entities.rec(d.entity).name).empty() &&
                !std::ranges::contains(nested, d.entity, &sema::NestedType::entity))
         nested.push_back({w_->entities.rec(d.entity).name, d.type, d.entity});

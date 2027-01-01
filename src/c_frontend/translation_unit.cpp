@@ -3126,7 +3126,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7.2.2–3. Tag identity is independent of the
     // representation selected from the enumerator values in this revision.
     const bool named_enum = kind(pos) == kw_enum && kind(pos + 1) == identifier;
-    const bool ordinary_definition = named_enum && kind(pos + 2) == l_brace;
+    // N3096 §§6.7.2.3, 6.7.8. A leading typedef changes only
+    // the trailing declarator, not the tag or its enumerators.
+    const bool ordinary_definition = key == kw_enum && kind(type_keyword + 1) == identifier &&
+                                     kind(type_keyword + 2) == l_brace;
     const auto declare_enum_tag = [&](u32 token) {
       const auto tag = name_at(token);
       const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.enum_tag"), owner), in.names.fp(tag));
@@ -3139,10 +3142,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return failure(pos + 1, unsupported_enum_declarator);
     const FileScopeEnum* repeated = nullptr;
     if (ordinary_definition) {
-      if (const auto prior = file_tags.find(name_at(pos + 1)); prior != file_tags.end()) {
+      if (const auto prior = file_tags.find(name_at(type_keyword + 1)); prior != file_tags.end()) {
         repeated = &result.enums[*prior->second.enum_index];
         if (repeated->record.fixed)
-          return failure(pos + 1, incompatible_fixed_enum_base, ast::Loc{source_item, prior->second.first});
+          return failure(type_keyword + 1, incompatible_fixed_enum_base, ast::Loc{source_item, prior->second.first});
       }
     }
     FileScopeEnum* fixed = nullptr;
@@ -3240,6 +3243,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!matches || pending.size() != repeated->record.enumerators.size())
           return failure(enum_token + 1, incompatible_enum_definition, ast::Loc{source_item, *repeated->definition_token});
         result.enum_tag_uses.emplace_back(enum_token + 1, *repeated->tag_token);
+        if (alias_token) {
+          const auto bound = declare_alias(*alias_token, repeated->type);
+          if (!bound) return std::unexpected(bound.error());
+        }
         continue;
       }
       if (!fixed) {
@@ -3277,7 +3284,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §§6.2.1/7, 6.7.2.3/9, 6.7.8/3. Only the completed
       // declarator introduces a synonym for this fresh nominal type.
       if (alias_token) {
-        const auto bound = declare_alias(*alias_token, enumeration.type, true);
+        const auto bound = declare_alias(*alias_token, enumeration.type, !ordinary_definition);
         if (!bound) return std::unexpected(bound.error());
       }
       continue;
@@ -3285,6 +3292,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (kind(pos) == kw_static_assert) {
       auto scope = file_scope;
       scope.lookup_enumerator = LookupIntEnumerator{assertion_enumerator};
+      // N3096 §§6.5.1.1, 6.7.2.2/15. An unevaluated controller
+      // can use the compatible integer of a fixed enum at file scope,
+      // just as it can in a function body.
+      scope.lookup_enum_integer = signature_integer;
       const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region, begin, arena,
                                                       scope);
       if (!assertion) return std::unexpected(assertion.error());

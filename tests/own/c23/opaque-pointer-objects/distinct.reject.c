@@ -5,4 +5,6 @@ struct Other;
 struct Node *p;
 struct Other *q;
 int bad(void) { return p == q; }
-//! error@7:26
+//! error[gcc]@7:26
+//! error[clang]@7:26
+//! error[ycxx]@7:29

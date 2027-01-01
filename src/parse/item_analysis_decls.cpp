@@ -2778,7 +2778,7 @@ auto ItemAnalysis::class_definition() -> void {
     if (!has_tag) {
       sema::EntityRec entity{.kind = sema::EntityKind::class_, .name = name,
                              .scope = member_class ? owner : ns_entity()};
-      entity.typedef_class_name = has_linkage_name;
+      entity.typedef_linkage_name = has_linkage_name;
       if (!has_linkage_name) {
         entity.unnamed_type_ordinal = it_->unnamed_type_ordinal;
         entity.linkage = ast::Linkage::none;
@@ -3135,7 +3135,7 @@ auto ItemAnalysis::member_class_qualifier(NameId& name, u32& name_at) -> EntityI
 }
 
 auto ItemAnalysis::member_class_definition(Tk key, NameId name, u32 name_at, EntityId entity, EntityId owner, bool is_final, std::vector<sema::BaseRec>& bases, std::function_ref<bool()> read_bases, std::vector<ast::AnnotationSema>& annotations, std::vector<ast::AnnotationSema>& leading_annotations, u32 at, bool td) -> void {
-  const bool has_tag = !s_.world().entities.rec(entity).typedef_class_name;
+  const bool has_tag = !s_.world().entities.rec(entity).typedef_linkage_name;
   if (s_.declared_template_param(name)) {
     s_.diag(name_at, Diag::redeclared_local, name);
     return bad();
@@ -3665,6 +3665,7 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
       has_typedef_name = true;
     }
   }
+  const bool linkage_only = !ps_.is(Tk::identifier) && has_typedef_name;
   const bool unnamed = !ps_.is(Tk::identifier) && !has_typedef_name;
   NameId name = s_.no_name();
   u32 name_at = at;
@@ -3745,6 +3746,7 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
       }
     }
     sema::EntityRec entity{.kind = sema::EntityKind::enum_, .name = name, .scope = scope};
+    entity.typedef_linkage_name = linkage_only;
     if (local_definition) {
       // Local to its function, one entity per definition ([basic.link]/2, [dcl.enum]).
       entity.linkage = ast::Linkage::none;

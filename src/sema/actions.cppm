@@ -2633,23 +2633,35 @@ public:
     return class_body_type(naming, cls ? *cls : incomplete, name, at, ClassBodyLookup::qualified_class, /*type_only=*/true).type;
   }
 
-  // [dcl.typedef], [basic.lookup.elab]: typedef struct S S; repeats
-  // the class name in the same scope. When the typedef is the last
-  // declaration found, retain the actual tag for type-only lookup.
-  // A name used solely for linkage does not introduce a tag.
-  void prefer_class_tag(ast::DeclSema& found, NameId name) {
-    if (found.kind != ast::DeclKind::type_alias || found.entity == EntityId::none ||
-        (found.flags & decl_flag::template_) || !types().is_class(found.type))
+  // [dcl.typedef], [basic.lookup.elab]. A same-scope typedef
+  // can repeat a class or enum name. Recover the tag itself for
+  // type-only lookup, never a name introduced solely for linkage.
+  void prefer_type_tag(ast::DeclSema& found, NameId name) {
+    if (found.entity == EntityId::none || (found.flags & decl_flag::template_)) return;
+    // An unnamed enum publishes its head for the trailing declarator.
+    // Its typedef spelling cannot be recovered as a source tag.
+    if (found.kind == ast::DeclKind::enum_ && w_->entities.rec(found.entity).typedef_linkage_name) {
+      found.kind = ast::DeclKind::type_alias;
       return;
-    const EntityId id = types().class_of(found.type);
+    }
+    if (found.kind != ast::DeclKind::type_alias) return;
+    const bool enumeration = types().is_enum(found.type);
+    if (!enumeration && !types().is_class(found.type)) return;
+    const EntityId id = enumeration ? types().enum_of(found.type) : types().class_of(found.type);
     const EntityRec& tag = w_->entities.rec(id);
     const EntityRec& alias = w_->entities.rec(found.entity);
-    if (tag.kind != EntityKind::class_ || tag.templ != EntityId::none || !tag.has_class_tag(name) ||
-        alias.kind != EntityKind::type_alias || alias.scope != tag.scope)
+    if (tag.templ != EntityId::none || alias.kind != EntityKind::type_alias || alias.scope != tag.scope)
       return;
+    if (enumeration) {
+      if (tag.kind != EntityKind::enum_ || tag.typedef_linkage_name || tag.enum_linkage_name || tag.name != name) return;
+      found.kind = ast::DeclKind::enum_;
+      found.type = types().enum_type(id);
+    } else {
+      if (tag.kind != EntityKind::class_ || !tag.has_class_tag(name)) return;
+      found.kind = ast::DeclKind::class_;
+      found.type = types().class_type(id);
+    }
     found.entity = id;
-    found.kind = ast::DeclKind::class_;
-    found.type = types().class_type(id);
   }
 
   // Qualified namespace lookup for an elaborated type specifier skips non-types.
@@ -2660,7 +2672,7 @@ public:
       return member_introduction->sema.type;
     std::optional<ast::DeclSema> result;
     for (auto d : q_->namespace_members(ns, name, /*type_only=*/true)) {
-      if (kind == ast::DeclKind::class_) prefer_class_tag(d, name);
+      prefer_type_tag(d, name);
       if (result && result->entity != d.entity) {
         if (kind == ast::DeclKind::enum_ && types().canonical(result->type) == types().canonical(d.type)) {
           if (d.kind == kind) result = d;
