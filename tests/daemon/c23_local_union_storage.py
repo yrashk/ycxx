@@ -37,6 +37,7 @@ def check_storage(world):
                     assert len(matches) == 1, (options, data, objects)
                     obj = matches[0]
                     assert not obj.external and obj.alignment >= width and obj.offset % width == 0, obj
+                    # PARITY: by design: Mach-O reports the extent to the next symbol, including padding.
                     if target == 'arm64-apple-darwin':
                         assert obj.size >= width, obj
                     else:
