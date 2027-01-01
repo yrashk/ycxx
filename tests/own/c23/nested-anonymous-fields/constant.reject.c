@@ -4,4 +4,6 @@ void set(const struct View *p)
 {
     p->i = 7;
 }
-//! error@5:10
+//! error[gcc]@5:10
+//! error[clang]@5:10
+//! error[ycxx]@5:8
