@@ -16,6 +16,9 @@ add_test(NAME daemon.constant_diagnostics
 add_test(NAME daemon.c23_row_fields
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_row_fields.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_row_fields PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_returned_members
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_returned_members.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_returned_members PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_record_pointer_groups
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_record_pointer_groups.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_record_pointer_groups PROPERTIES LABELS "daemon;compat")

@@ -1013,11 +1013,9 @@ private:
           ? (*calls_->lookup_enum_integer)(fn.ret) : result.argument_integer;
       if (integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
-    // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
-    // this store can return a record pointer. Argument calls have
-    // different sites and still check their own prototypes.
-    const bool record_result = !indirect && record_result_site_ == begin && begin == designator.token &&
-                               record_pointer(in_, fn.ret);
+    // N3096 §§6.5.2.2–3, 6.5.16.1. A direct record pointer
+    // result must supply either an arrow or the designated store.
+    const bool record_result = !indirect && begin == designator.token && record_pointer(in_, fn.ret);
     // N3096 §6.5.2.3 example 1. An ordinary direct record call can
     // supply the object of a dot. Check the suffix after the arguments.
     const bool projection = !indirect && !record_value && in_.types.is<ast::TClass>(fn.ret);
@@ -1343,6 +1341,8 @@ private:
     ++pos_;
     depth = std::max(depth, designator.token - begin);
     if (++depth > max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
+    if (record_result && record_result_site_ != begin && kind() != Tk::arrow)
+      return fail(designator.token, unsupported_prototype);
     if (projection && kind() != Tk::period) return fail(designator.token, unsupported_prototype);
     if (factory && kind() != Tk::l_paren) return fail(designator.token, unsupported_prototype);
     if (discarded_void && !void_operand(begin)) {
@@ -2606,6 +2606,16 @@ private:
     const bool member_read = indexed_member == FieldUse::indexed_read;
     auto left = indexed_member ? field_path(depth, *indexed_member)
               : update_receiver ? field_path(depth, FieldUse::update, *update_receiver) : primary(depth);
+    // N3096 §6.5.2.3/4. The pointer is a value, but its pointee
+    // designates storage. Evaluate the call once as the arrow base.
+    if (left && left->direct_call() && kind() == Tk::arrow && record_pointer(in_, left->type)) {
+      const auto saved = address_name_;
+      if (context == PostfixUse::address) address_name_ = begin;
+      const bool store = end_ - pos_ >= 3 && sema::assignment_operator(region_.tokens[pos_ + 2].kind);
+      auto field = field_suffix(left, begin, depth, store ? FieldUse::store : FieldUse::scalar);
+      address_name_ = saved;
+      return field;
+    }
     if (left && kind() == Tk::period &&
         (ast::kind_of(left->node) == ast::Nodes::index_of<ast::Assign>() ||
          (region_.tokens[begin].kind == Tk::l_paren && region_.tokens[begin + 1].kind == Tk::kw_static &&
