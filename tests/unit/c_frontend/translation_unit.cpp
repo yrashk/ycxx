@@ -4592,11 +4592,47 @@ void file_scope_extern_pointer_objects() {
              null.conversion == ast::ConversionKind::null_pointer && in.canonical(null.info.type) == pointer;
     };
     check(inspect_read(), comparison);
+    // #4963. N3096 §§6.2.5 and 6.9.2. The pointer object has a
+    // complete type even when its referent has no member list.
+    for (const std::string_view text : {
+             "struct A; struct A *handle;",
+             "typedef struct Tag T; T *object;",
+             "typedef struct End Handle; Handle *slot;",
+             "typedef struct End Handle; static Handle *slot; extern struct End *slot;",
+             "struct End; extern struct End *slot; struct End *slot;"}) {
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      const auto inspect_pointer = [&] {
+        if (!words.diags.empty() || !unit || unit->objects.size() != 1 || unit->records.empty()) return false;
+        const auto& object = unit->objects.front();
+        const auto& record = unit->records.front();
+        const auto linkage = text.contains("static") ? ast::Linkage::internal : ast::Linkage::external;
+        const auto tentative = text.starts_with("struct End; extern") ? text.rfind('*') : text.find('*');
+        return record.members.empty() && in.canonical(object.type) == ast::pointer_to(in, record.type) &&
+               object.linkage == linkage && !object.initializer && object.first_tentative &&
+               words.region.site(object.first_token).offset == text.find('*') + 1 &&
+               words.region.site(*object.first_tentative).offset == tentative + 1;
+      };
+      check(inspect_pointer(), text);
+    }
+    for (const auto body : {"if (slot) return 1; return 0;", "return !slot;",
+                            "return nullptr == slot;", "return 0 != slot;"}) {
+      const auto text = std::format("typedef struct End Handle; Handle *slot; int value(void) {{ {} }}", body);
+      const auto words = pp::preprocess(session, text, file);
+      check(words.diags.empty() && analyze(words.region).has_value(), text);
+    }
+    for (const std::string_view op : {"==", "!=", "+", "-"}) {
+      const auto text = std::format("struct A; struct B; struct A *p; struct B *q; "
+                                    "int f(void) {{ return p {} {}; }}", op, op.ends_with('=') ? "q" : "1");
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.find(op), text);
+    }
     for (const std::string_view deferred : {
              "struct End; struct End slot = {};",
              "struct End; extern struct End slot[2];",
              "extern struct End *slot;", "typedef struct End Handle; extern Handle * const slot;",
-             "typedef struct End Handle; extern Handle **slot;", "typedef struct End Handle; Handle *slot;",
+             "typedef struct End Handle; extern Handle **slot;",
              "typedef struct End Handle; extern Handle *slot = nullptr;",
              "typedef struct End Handle; extern Handle *slot[2];",
              "typedef struct End Handle; typedef Handle *HandlePtr; extern HandlePtr slot;",
@@ -17232,10 +17268,6 @@ int main() {
       return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
     });
   }
-  reject.operator()<c23::TranslationUnitProblem, true>(
-      "typedef struct Tag T; T *object;", "object", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_record_use;
-      }, 7);
   for (const auto& [text, token] : std::array{
            std::pair{"typedef struct Tag T; T **give(void);", "*"},
            std::pair{"typedef struct Tag T; T *const give(void);", "const"}}) {
@@ -17264,10 +17296,6 @@ int main() {
   reject.operator()<c23::TranslationUnitProblem, true>(
       "struct A; struct A *const lookup(void);", "const", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_declarator;
-      });
-  reject.operator()<c23::TranslationUnitProblem, true>(
-      "struct A; struct A *handle;", "handle", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_record_use;
       });
   reject.operator()<c23::IntReturnBodyError, true>(
       "struct A; struct A *lookup(void) { return 1; }", "1", {}, [](auto error) {

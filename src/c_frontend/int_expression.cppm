@@ -149,6 +149,7 @@ enum class IntExpressionProblem {
   expected_enum_guard_equality,
   expected_guard_enumerator,
   trailing_enum_guard_operand,
+  incomplete_pointer_arithmetic,
 };
 
 enum class DirectIntCallProblem {

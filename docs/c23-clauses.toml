@@ -48,6 +48,7 @@ title = "Program structure"
 scope = "leaf"
 owner = 3419
 tests = [
+  "opaque-pointer-objects/ordered/extern.run.c",
   "ordered-enums/enum-provider/echo.run.c",
   "ordered-enums/int-provider/echo.run.c",
   "first-native/link/c-to-c/increment.run.c",
@@ -4028,6 +4029,7 @@ title = "Unary arithmetic operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "opaque-pointer-objects/negate.run.c",
   "bit-precise/promotions-and-conversions.run.c",
   "callback-negation/guards.run.c",
   "enum-constants/signed.accept.c",
@@ -4427,6 +4429,7 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "opaque-pointer-objects/arithmetic.reject.c",
   "address-offsets/array.run.c",
   "address-offsets/imported.run.c",
   "address-offsets/scalar.run.c",
@@ -4586,6 +4589,11 @@ title = "Equality operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "opaque-pointer-objects/distinct.reject.c",
+  "opaque-pointer-objects/equal.run.c",
+  "opaque-pointer-objects/nonzero.reject.c",
+  "opaque-pointer-objects/ordered/extern.run.c",
+  "opaque-pointer-objects/reversed.run.c",
   "array-address/conditional.run.c",
   "array-address/effects.run.c",
   "array-address/qualified.run.c",
@@ -9956,6 +9964,7 @@ title = "The if statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "opaque-pointer-objects/condition.run.c",
   "expressions/assigned-record-index/count.run.c",
   "expressions/assigned_buffer_field/guard.run.c",
   "expressions/assigned_field_condition/poll.run.c",
@@ -10462,6 +10471,9 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "opaque-pointer-objects/condition.run.c",
+  "opaque-pointer-objects/equal.run.c",
+  "opaque-pointer-objects/ordered/extern.run.c",
   "union-object-grouping/alias-zero.run.c",
   "union-object-grouping/duplicate.reject.c",
   "union-object-grouping/group.run.c",

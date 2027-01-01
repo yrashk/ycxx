@@ -4,6 +4,4 @@ int bad(void) {
     struct Chain chain = {};
     return chain.entries[1].next == &chain;
 }
-//! error[ycxx]@5:37
-//! error[gcc]@5:34
-//! error[clang]@5:34
+//! error@5:34

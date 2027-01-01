@@ -3610,15 +3610,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (alignment->bytes && alignment->bytes < natural)
           return failure(alignment->token, alignment_below_natural);
       }
-      // N3096 §§6.7.6.1, 6.9.2. A declaration alone needs neither a
-      // pointee layout nor a supported load. Keep the ordinary object
-      // group and its checks for type, linkage and name conflicts.
-      // N3096 §§6.7.6.1, 6.9.2. A tentative structure pointer
-      // uses the same zero-fill path as an ordinary scalar object.
+      // N3096 §§6.2.5, 6.7.6.1, 6.9.2. A pointer is complete even
+      // before its referent. Tentative pointers use scalar zero-fill.
       const bool bare_pointer = declarator == first && kind(pos + 1) == semi &&
           kind(declarator) == star && *site == declarator + 1 &&
           ((storage == ast::Storage::extern_ && (record_alias || ast::builtin_of(in, base_type).has_value())) ||
-           (record_kind == kw_struct && visible_record(base_type)));
+           record_kind == kw_struct);
       const bool literal_pointer = record_alias && !record_object && kind(pos + 1) == equal &&
                                    record_pointer(in, object_type);
       if (record_alias && !record_object && !is_function && !bare_pointer && !literal_pointer)
@@ -4303,6 +4300,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_callback_null_cast:
         return "C typed callback null needs a visible unqualified function pointer typedef";
       case nonzero_callback_null_cast: return "C callback null cast currently requires a zero integer literal";
+      case incomplete_pointer_arithmetic: return "C pointer arithmetic requires a complete pointed-to object type";
       case incompatible_record_pointer_types: return "C equality compares pointers to incompatible record types";
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
       case incomplete_structure_destination: return "C structure assignment requires a complete destination type";

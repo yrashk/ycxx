@@ -1902,9 +1902,15 @@ private:
           // N3096 §§6.3.2.1, 6.5.9. The same comparison path as
           // for a local can test the stored pointer without a layout.
           const bool pointer_read = record_pointer(in_, object->info.type) &&
-              (comparison_site_ == pos_ || (use == PrimaryUse::field_receiver && next == Tk::arrow) ||
+              (comparison_site_ == pos_ || negated_name_ == pos_ ||
+               (use == PrimaryUse::field_receiver && next == Tk::arrow) ||
                (record_operand_site_ == pos_ && pos_ + 1 == end_ &&
                 calls_->destination && record_pointer(in_, *calls_->destination)));
+          // N3096 §6.5.6. Even when the pointer itself is complete,
+          // stepping it needs a stride at this point of declaration.
+          if ((next == Tk::plus || next == Tk::minus) && record_pointer(in_, object->info.type) &&
+              calls_->lookup_member && !calls_->lookup_member->complete(ast::pointee_of(in_, object->info.type)))
+            return failure_at(pos_ + 1, incomplete_pointer_arithmetic);
           if (!receiver && !pointer_read && !admitted_scalar_object(in_, object->info.type))
             return failure(unsupported_identifier_operand);
           ++pos_;
@@ -4108,7 +4114,7 @@ private:
           const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality &&
                                 matching_pointees(element, ast::pointee_of(in_, right->type));
           if (!equality && op->precedence == BinaryPrecedence::equality && record_pointer(in_, left->type))
-            return failure_at(right_at, IntExpressionProblem::incompatible_record_pointer_types);
+            return failure_at(right_at - 1, IntExpressionProblem::incompatible_record_pointer_types);
           const bool offset = lp != rp && (token == Tk::plus || (lp && token == Tk::minus));
           const bool difference = compatible && token == Tk::minus;
           if (!equality && (!(offset || difference) || ast::is_void(in_, element)))
