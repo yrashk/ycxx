@@ -2731,6 +2731,13 @@ auto Sema::unary(ast::UnaryOp op, Ex e, u32 begin, u32 end, u32 op_at) -> Ex {
     return make(o, types().pointee(o.type()), ValueCategory::lvalue);
   }
   case address_of:
+    // [expr.unary.op]. The source operator requires an lvalue.
+    // Internal address formation for a materialized temporary still
+    // accepts an xvalue. Preserve the specific bit-field diagnostic.
+    if (e.info.category == ValueCategory::xvalue && !e.info.bit_width) {
+      diag(op_at, Diag::not_lvalue_address, e.type());
+      return {NodeId::none, begin, end};
+    }
     return builtin_address_of(e, begin, end, op_at);
   case pre_inc:
   case pre_dec:
