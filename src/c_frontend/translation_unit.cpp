@@ -787,11 +787,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::vector<ast::u64> offsets;
     // The index of an inline definition is relative to its owner.
     // Indices survive growth of the translation unit's record vector.
-    std::optional<std::size_t> enclosing{};
+    std::optional<ast::EntityId> enclosing{};
   };
-  const auto record_source = [&](const CompleteRecord& definition) -> const FileScopeRecord& {
+  // Completion belongs to this revision and source position. Tags and
+  // typedefs name the same nominal entity, including after a forward.
+  std::unordered_map<ast::EntityId, CompleteRecord> completed;
+  const auto record_source = [&](this auto&& source, const CompleteRecord& definition) -> const FileScopeRecord& {
     if (definition.enclosing)
-      return result.records[*definition.enclosing].inline_records[definition.index];
+      return source(completed.at(*definition.enclosing)).inline_records[definition.index];
     return result.records[definition.index];
   };
   // N3096 §§6.7.2.1/20, 6.7.10. The declared record retains its
@@ -819,9 +822,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (prior == file_tags.end() || key == prior->second.key) return std::nullopt;
     return ast::Loc{source_item, prior->second.first};
   };
-  // Completion belongs to this revision and source position. Tags and
-  // typedefs name the same nominal entity, including after a forward.
-  std::unordered_map<ast::EntityId, CompleteRecord> completed;
   const auto record_key = [&](ast::NameId name, bool tagged, bool is_union, ast::Fp128 scope) {
     // A layout edit preserves nominal identity. Changing the record
     // kind does not, even if the same spelling still names the tag.
@@ -1014,7 +1014,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
                                      const auto& function_type, const IntCallContext* block = nullptr,
-                                     ast::QualType* object_base = nullptr)
+                                     ast::QualType* object_base = nullptr, u32 inline_depth = 1)
       -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
@@ -1079,8 +1079,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // N3096 §§6.7.2.1/2–3,15, 6.7.2.3/9. A named field owns a
         // distinct tagless type. Anchor its scope at the enclosing tag
         // or, for a tagless typedef, look ahead once for the alias.
-        if (parent || (tagged ? is_union : !has_alias)) return failure(pos, unsupported_record_member);
-        if (tagged && !child_scope) child_scope = record_key(name_at(keyword + 1), true, false, owner);
+        // The layout depth check runs after children. Bound parser
+        // recursion separately before descending into another body.
+        if (inline_depth >= 16) return failure(pos, record_nesting_too_deep);
+        if (block || (!parent && !tagged && !has_alias)) return failure(pos, unsupported_record_member);
+        if (tagged && !child_scope) child_scope = record_key(name_at(keyword + 1), true, is_union, owner);
         if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
         if (!child_scope) {
           u32 after = pos;
@@ -1089,11 +1092,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             if (kind(after) == l_brace) ++braces;
             if (kind(after) == r_brace) --braces;
           }
-          if (kind(after) != identifier) return failure(after, expected_typedef_name);
-          child_scope = record_key(name_at(after), false, is_union, owner);
+          while (kind(after) == kw_const || kind(after) == kw_volatile) ++after;
+          if (parent && kind(after) == semi) {
+            child_scope = record_key(in.names.intern(""), false, is_union, ast::mix(*parent, u32(records.size())));
+          } else {
+            if (kind(after) != identifier)
+              return failure(after, parent ? unsupported_member_declarator : expected_typedef_name);
+            child_scope = record_key(name_at(after), false, is_union, parent.value_or(owner));
+          }
         }
         type_site = pos;
-        if (auto child = parse(pos, pos, children, child_scope, function_type); !child) return std::unexpected(child.error());
+        if (auto child = parse(pos, pos, children, child_scope, function_type, nullptr, nullptr, inline_depth + 1);
+            !child) return std::unexpected(child.error());
         inline_record = static_cast<u32>(children.size() - 1);
         while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
           specs.add(kind(pos), pos);
@@ -1224,11 +1234,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §6.7.8/3. A pointer typedef supplies the same complete
       // pointer type to every direct declarator, including its qualifiers.
       const bool record_links = kind(pos) == star && !record_declaration && struct_referent(member_type, true);
-      const bool ordinary_list = !is_union && !parent &&
+      const bool ordinary_list = !is_union && (!parent || (!block && scalar_base)) &&
                                  (scalar_base || ast::is_pointer(in, member_type) || record_links);
       // N3096 §6.7.2.1. Only the specifiers are shared. Derive each
       // field's pointer, width and plain-int signedness independently.
-      const bool bit_field_list = ordinary_list && !block;
+      const bool bit_field_list = ordinary_list && !parent && !block;
       for (bool after_comma = false; ; after_comma = true) {
         auto field_type = member_type;
         const auto declarator = pos;
@@ -1242,7 +1252,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (restrict_qualifier(kind(pos)) && ast::is_function(in, member_type))
           return failure(pos, restricted_function_pointer);
         const bool unnamed = kind(pos) == colon;
-        const bool anonymous = tagged && inline_record && kind(pos) == semi;
+        const bool anonymous = inline_record && kind(pos) == semi;
         // The name inside (*name) belongs to the record. The prototype
         // has its own parameter scope (N3096 §§6.2.1, 6.2.3, 6.7.2.1).
         u32 token = pos;
@@ -1384,8 +1394,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return {};
         };
         if (anonymous) {
-          for (const auto& leaf : children[*inline_record].members)
-            if (auto added = bind(leaf.name, leaf.name_token); !added) return added;
+          // A named child contributes only its own name. Traverse
+          // anonymous children in declaration order for prior sites.
+          const auto promote = [&](this auto&& visit, const FileScopeRecord& child)
+              -> std::expected<void, TranslationUnitError> {
+            for (const auto& leaf : child.members) {
+              const auto added = leaf.name == empty && leaf.inline_record
+                  ? visit(child.inline_records[*leaf.inline_record]) : bind(leaf.name, leaf.name_token);
+              if (!added) return added;
+            }
+            return {};
+          };
+          if (auto added = promote(children[*inline_record]); !added) return added;
         } else if (auto added = bind(name, token); !added) return added;
         members.push_back({{.name = name, .type = field_type, .bit_width = field.bit_width,
                             .explicit_alignment = stronger, .written_alignment = written},
@@ -1457,8 +1477,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (a.name != in.names.intern("") && compatibility != ast::Compatibility::clang) return false;
         const auto& left = first.inline_records[*a.inline_record];
         const auto& right = children[*b.inline_record];
-        return left.unnamed_bit_fields == right.unnamed_bit_fields &&
-               std::ranges::equal(left.members, right.members, same_field);
+        const auto same_children = [&](this auto&& equal, const FileScopeRecord& x, const FileScopeRecord& y) -> bool {
+          if (x.unnamed_bit_fields != y.unnamed_bit_fields || !std::ranges::equal(x.members, y.members, same_field))
+            return false;
+          return std::ranges::equal(x.inline_records, y.inline_records, equal);
+        };
+        return same_children(left, right);
       };
       if (first.unnamed_bit_fields != padding || !std::ranges::equal(first.members, members, matches))
         return failure(name_token, is_union ? incompatible_union_definition : incompatible_struct_definition,
@@ -1546,12 +1570,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     else if (binding->first == name_token) declaration = name_token;
     records.push_back({type, alias, keyword, name_token, std::move(members), declaration, alias_token, is_union,
                        std::move(children), std::move(padding)});
-    if (!parent) {
-      for (const auto& child : records.back().inline_records) {
-        auto& layout = completed.at(types.class_of(child.type));
-        if (!layout.enclosing) layout.enclosing = records.size() - 1;
-      }
-    }
+    // Keep immediate physical ownership at every level. Entity IDs
+    // and child indices survive moves of the enclosing vectors.
+    for (const auto& child : records.back().inline_records)
+      completed.at(types.class_of(child.type)).enclosing = entity;
     completed.emplace(entity, CompleteRecord{records.size() - 1, std::move(layout.placed), depth, is_union,
                                               limits, std::move(names), std::move(layout.offsets)});
     return {};
