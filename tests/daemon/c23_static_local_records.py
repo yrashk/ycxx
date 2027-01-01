@@ -31,6 +31,7 @@ def check_local_records(world):
                     assert len(matches) == 1, (options, data, objects)
                     obj = matches[0]
                     assert not obj.external and obj.alignment >= 4 and obj.offset % 4 == 0, obj
+                    # PARITY: by design: Mach-O symbols lack an independent size field.
                     if target != 'arm64-apple-darwin':
                         assert obj.size == 8, obj
                 return binary
