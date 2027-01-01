@@ -366,7 +366,9 @@ public:
         in_.types.is<ast::TClass>(in_.canonical(*calls_->destination))) {
       using enum IntExpressionProblem;
       const auto type = in_.canonical(*calls_->destination);
-      const auto* limits = calls_->lookup_member ? calls_->lookup_member->complete(type) : nullptr;
+      // N3096 §6.7.10. A union subobject can take a whole union
+      // value. Copy the representation without choosing a member.
+      const auto* limits = calls_->lookup_member ? calls_->lookup_member->complete_record(type, true) : nullptr;
       if (!limits) return failure(incompatible_structure_initializer);
       if (limits->flexible && kind() != Tk::star && kind() != Tk::identifier)
         return failure(unsupported_flexible_structure_copy);
@@ -1513,6 +1515,19 @@ private:
   }
 
   Expression array_identifier(ast::NodeId object, ast::QualType type) {
+    // N3096 §6.3.2.1/3. A completed structure array has the
+    // same decay and pre-conversion type at block and file scope.
+    const auto element = sema::Types(in_, target_).rec(type).inner;
+    if (in_.types.is<ast::TClass>(in_.canonical(element))) {
+      const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
+      const bool operand = record_operand_site_ == pos_ &&
+                           (pos_ + 1 == end_ || next == Tk::comma || next == Tk::r_paren);
+      if ((!unevaluated_ && !operand && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
+          !calls_->lookup_member->complete(element))
+        return failure(IntExpressionProblem::unsupported_identifier_operand);
+      ++pos_;
+      return array_decay(object, type);
+    }
     if (!admits_array_decay(type)) return failure(IntExpressionProblem::unsupported_identifier_operand);
     ++pos_;
     return array_decay(object, type);
@@ -1811,19 +1826,6 @@ private:
             // never decay an automatic array into an address constant.
             if (ast::is_array(in_, type) && (unevaluated_ || (resolve_ && local.decl != ast::NodeId::none))) {
               const auto object = int_local_designator(builder_, type, *slot).node;
-              // N3096 §6.3.2.1/3. Only a completed local record array
-              // uses this path. Keep its pre-decay type for unary &.
-              const auto element = sema::Types(in_, target_).rec(type).inner;
-              if (in_.types.is<ast::TClass>(in_.canonical(element))) {
-                const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
-                const bool operand = record_operand_site_ == pos_ &&
-                                     (pos_ + 1 == end_ || next == Tk::comma || next == Tk::r_paren);
-                if ((!unevaluated_ && !operand && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
-                    !calls_->lookup_member->complete(element))
-                  return failure(unsupported_identifier_operand);
-                ++pos_;
-                return array_decay(object, type);
-              }
               return array_identifier(object, type);
             }
             // N3096 §§6.2.1/7, 6.3.2.1/2. Neither sizeof nor direct
@@ -2051,10 +2053,14 @@ private:
 
   // N3096 §§6.5.2.4, 6.5.3.1, 6.5.16. Both C forms yield a value,
   // including prefix, and the lvalue is evaluated only once.
-  Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
+  Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated,
+                    bool copy_source = false) {
     using enum IntExpressionProblem;
     const auto type = object.type;
-    const bool record_step = unevaluated && !prefix && measured_update_ == begin &&
+    // N3096 §§6.5.2.4, 6.5.3.2. A record copy from *p++ reads
+    // through the old pointer and updates the pointer slot once.
+    const bool copy_step = copy_source && record_operand_site_ == begin;
+    const bool record_step = !prefix && ((unevaluated && measured_update_ == begin) || copy_step) &&
         object.category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none &&
         record_pointer(in_, type) && calls_ && calls_->lookup_member &&
         calls_->lookup_member->complete(ast::pointee_of(in_, type));
@@ -2466,7 +2472,7 @@ private:
       if (step(kind())) {
         const auto at = pos_++;
         if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
-        left = update(*left, begin, at, false, unevaluated_);
+        left = update(*left, begin, at, false, unevaluated_, context == PostfixUse::copy_source);
         continue;
       }
       const auto bracket = pos_++;
@@ -2921,7 +2927,9 @@ private:
     const bool record_designator = !constant_ && at == begin + 1 && region_.tokens[begin].kind == Tk::star &&
         kind() == Tk::identifier &&
         ((discarded_root_ == begin && at + 1 < end_ && region_.tokens[at + 1].kind == Tk::equal) ||
-         (context == PostfixUse::copy_source && (at + 1 == end_ || region_.tokens[at + 1].kind == Tk::comma)));
+         (context == PostfixUse::copy_source &&
+          (at + 1 == end_ || region_.tokens[at + 1].kind == Tk::comma ||
+           (end_ - at == 2 && step(region_.tokens[at + 1].kind)))));
     if (record_designator) record_operand_site_ = at;
     // N3096 §§6.3.2.1, 6.3.2.2, 6.5.4. Discarding a pointer
     // reads its slot, without requiring a complete referent. Leave
@@ -2967,6 +2975,7 @@ private:
       if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
       if (kind() == Tk::kw_sizeof || kind() == Tk::kw_alignof) return measure_type(depth, size_specs);
       if (addressing) return postfix(depth, PostfixUse::address);
+      if (record_designator && context == PostfixUse::copy_source) return postfix(depth, context);
       // N3096 §§6.5.2.3, 6.5.9, 6.8.4.1. A grouped cast
       // can supply either scalar operand of the comparison.
       if (condition_projection_ && kind() == Tk::l_paren && end_ - pos_ > 1 &&

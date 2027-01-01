@@ -19,6 +19,15 @@ set_tests_properties(daemon.c23_row_fields PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_pointer_fields
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_pointer_fields.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_pointer_fields PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_copy_overrides
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_copy_overrides.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_copy_overrides PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_file_record_arrays
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_record_arrays.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_file_record_arrays PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_nested_initializers
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_nested_initializers.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_nested_initializers PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_ordered_records
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_ordered_records.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_ordered_records PROPERTIES LABELS "daemon;compat")

@@ -705,6 +705,37 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
     return Initializer{type, value->node, init};
   };
+  // N3096 §§6.5.16.1, 6.7.10. A complete compatible record
+  // expression consumes a whole subobject before brace elision.
+  // Use ordinary initialization for the type check and lvalue read.
+  const auto record_operand_at = [&](u32 at) {
+    const bool dereference = kind(at) == star;
+    at += dereference;
+    if (kind(at) != identifier) return false;
+    const auto name = name_at(at);
+    if (kind(at + 1) == l_paren && !dereference && !hidden(name)) {
+      const auto* decl = lookup(name);
+      if (!decl || !ast::is_function(in, decl->type)) return false;
+      return in.types.is<ast::TClass>(in.canonical(in.types.get<ast::TFunction>(in.canonical(decl->type)).ret));
+    }
+    const auto delimiter = at + 1 + (dereference && (kind(at + 1) == plusplus || kind(at + 1) == minusminus));
+    if (kind(delimiter) != comma && kind(delimiter) != r_brace) return false;
+    const auto index = find_local(name);
+    if (!index) return false;
+    auto type = in.canonical(locals[*index].type);
+    if (dereference) {
+      if (!ast::is_pointer(in, type)) return false;
+      type = in.canonical(ast::pointee_of(in, type));
+    }
+    return in.types.is<ast::TClass>(type);
+  };
+  const auto initialize_record_operand = [&](ast::NameId name, ast::QualType type, u32& pos)
+      -> std::expected<Initializer, IntReturnBodyError> {
+    const auto range = scalar_initializer_range(tokens, pos);
+    if (!range) return failure(unsupported_local_initializer, range.error());
+    pos = range->next;
+    return automatic_initializer(name, type, *range);
+  };
   // N3096 §§6.2.1, 6.7.10. A standalone array publishes its bound
   // after the declarator. A member uses the containing object's name
   // for self-reference checks and needs no separate local slot.
@@ -1062,7 +1093,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (ast::cv_of(type) != ast::Cv::none) return false;
       if (arrays && ast::is_array(in, type)) {
         const auto shape = sema::Types(in, target).rec(type);
-        return shape.bound && admitted_integer_object(in, in.canonical(shape.inner));
+        const auto element = in.canonical(shape.inner);
+        if (!shape.bound) return false;
+        if (nested && local_types && in.types.is<ast::TClass>(element)) {
+          const auto row = local_types->nested(element);
+          return row && !row->union_ && check(*row, false);
+        }
+        return admitted_integer_object(in, element);
       }
       if (nested && local_types && in.types.is<ast::TClass>(type)) {
         const auto child = local_types->nested(type);
@@ -1082,6 +1119,95 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
              (ast::is_pointer(in, type) && (admitted_scalar_object(in, type) || record_pointer(in, type)));
     });
   };
+  const auto record_rows = [&](const auto& parse, ast::NameId name, const LocalStructBinding& record,
+                               ast::QualType element, u32& pos, u32 init, u32 count, bool is_static, bool partial,
+                               std::vector<ast::Child>& rows, std::vector<ast::ConstId>& constants, const auto& charge)
+      -> std::expected<void, IntReturnBodyError> {
+    // N3096 §§6.6, 6.7.10. Selection changes the next row, never
+    // the greatest index reached. A braced replacement starts afresh.
+    u32 next = 0;
+    bool designated = false;
+    while (kind(pos) != r_brace) {
+      bool chained = false;
+      if (kind(pos) == l_square) {
+        if (!designated && !simple_integer_record(record, !is_static)) return failure(unsupported_local_initializer, pos);
+        designated = true;
+        auto absolute = begin + pos;
+        const auto item = statics ? statics->source_item : ast::ItemId{};
+        const auto selected = array_designator(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
+            call_context(), count, std::numeric_limits<u32>::max(), period,
+            is_static ? dense_static_array_initializer_too_large : unsupported_local_declarator);
+        if (!selected) return std::unexpected(selected.error());
+        pos = absolute - begin;
+        next = selected->index;
+        chained = selected->chained;
+      }
+      if (count && next == count) return failure(excess_local_array_initializer_elements, pos);
+      const auto size = is_static ? constants.size() : rows.size();
+      if (!count && next >= size) {
+        if (const auto ok = charge(next + 1 - size); !ok) return std::unexpected(ok.error());
+      }
+      // Automatic clauses pay in record_initializer. Repeated static
+      // rows also consume storage for the discarded aggregate values.
+      if (is_static && next < size && constants[next] != ast::ConstId::none) {
+        if (const auto ok = charge(1); !ok) return std::unexpected(ok.error());
+      }
+      Initializer prior{element};
+      const bool copy = !is_static && !chained && record_operand_at(pos);
+      const bool elided = !copy && kind(pos) != l_brace;
+      if (elided) {
+        if ((!designated && !simple_integer_record(record, !is_static)) || record.members.empty() ||
+            kind(pos) == r_brace || (kind(pos) == period && !chained))
+          return failure(unsupported_local_initializer, pos);
+        designated = true;
+        if (next < size) {
+          if (is_static) prior.constant = constants[next];
+          else {
+            prior.node = rows[next].id;
+            prior.at = rows[next].at + init;
+          }
+        }
+      }
+      const auto row = copy
+          ? initialize_record_operand(name, element, pos)
+          : parse(name, record, pos, is_static, elided ? &prior : nullptr);
+      if (!row) return std::unexpected(row.error());
+      if (is_static) {
+        if (next >= size) constants.resize(next + 1, ast::ConstId::none);
+        constants[next] = row->constant;
+      } else {
+        if (next >= size) rows.resize(next + 1, ast::Child{ast::NodeId::none, 0});
+        rows[next] = {row->node, row->at - init};
+      }
+      ++next;
+      // An elided array leaves its enclosing delimiter unconsumed.
+      if (partial && (next == count || kind(pos) != comma || kind(pos + 1) == period ||
+                      kind(pos + 1) == l_square || kind(pos + 1) == r_brace)) break;
+      if (kind(pos) == comma) ++pos;
+      else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
+    }
+    return {};
+  };
+  const auto finish_rows = [&](ast::QualType type, ast::QualType element, const LocalStructBinding& record,
+                               std::vector<ast::Child>& rows, u32 init, u32& pos, bool partial)
+      -> std::expected<Initializer, IntReturnBodyError> {
+    const auto omitted = u32(std::ranges::count(rows, ast::NodeId::none, &ast::Child::id));
+    if (omitted) {
+      // The shared zero node still entails field lifetime work for
+      // every omitted row. Bound that work like explicit row clauses.
+      if (record.members.size() > remaining_elements / omitted) return failure(unsupported_local_initializer, pos);
+      remaining_elements -= u32(omitted * record.members.size());
+      const auto zero = builder.add(ast::ValueInit{{ast::without_cv(element), ast::ValueCategory::prvalue, 0}}, 1);
+      for (auto& row : rows) if (row.id == ast::NodeId::none) row = {zero, pos - init - unsigned(partial)};
+    }
+    if (!partial) ++pos;
+    const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+    return Initializer{type, builder.add(ast::InitList{info, builder.list(rows)}, pos - init), init};
+  };
+  // A subsequent designator may replace the last projection of a
+  // copied value. Track its producer only within this analysis, so
+  // replacement can still evaluate it once without reading a member.
+  std::unordered_map<ast::NodeId, ast::NodeId> copy_producers;
   // N3096 §6.7.10. Each brace pair owns its child offsets. Positional
   // union lists expose only the first member. As for automatic arrays,
   // choose declaration order for the indeterminately sequenced surviving
@@ -1102,14 +1228,54 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     } else {
       if (record.members.size() > remaining_elements) return failure(unsupported_local_initializer, init);
       remaining_elements -= u32(record.members.size());
-      // Preserve the original source base for surviving expressions,
-      // just as for an overwritten element of a multidimensional array.
+      const bool overlay = kind(pos) == period;
       if (partial && partial->node != ast::NodeId::none &&
           ast::kind_of(partial->node) == ast::Nodes::index_of<ast::InitList>()) {
-        init = partial->at;
         const auto old = builder.children(builder.get<ast::InitList>(partial->node).elems);
-        elements.assign(old.begin(), old.end());
-      } else elements.resize(record.members.size());
+        // N3096 §6.7.10/18–22. Positional continuation onto a
+        // previously copied row replaces the copy. A braced row
+        // preserves explicit siblings. GCC has already discarded
+        // the producer and keeps the explicitly patched fields.
+        if (!overlay && std::ranges::any_of(old, [&](auto child) { return copy_producers.contains(child.id); })) {
+          elements.resize(record.members.size());
+        } else {
+          init = partial->at;
+          elements.assign(old.begin(), old.end());
+        }
+      } else {
+        elements.resize(record.members.size());
+        // N3096 §6.7.10 and WG14 DR 413. A leaf designator
+        // overrides that field only. An elided positional initializer
+        // of the row itself starts a fresh aggregate instead.
+        if (partial && overlay && partial->node != ast::NodeId::none &&
+            ast::kind_of(partial->node) != ast::Nodes::index_of<ast::ValueInit>()) {
+          const auto integer = ast::builtin(in, ast::Builtin::int_);
+          if (record.union_ || record.flexible || record.members.size() != 2 ||
+              !std::ranges::all_of(record.members, [&](const auto& member) {
+                return !member.bit_width && in.canonical(member.type) == integer;
+              }))
+            return failure(unsupported_local_initializer, pos);
+          // #4934. GCC 16 discards the copy. Spec and Clang keep
+          // exactly one field. Materialize once using the same node
+          // as a trivial C++ temporary, at the original copy site.
+          if (!statics || statics->compatibility != ast::Compatibility::gcc) {
+            if (!lookup_member || kind(pos + 1) != identifier) return failure(unsupported_local_initializer, pos);
+            const auto selected = lookup_member->find(record.type, name_at(pos + 1), false);
+            if (!selected || selected->ordinal >= 2) return failure(unsupported_local_initializer, pos + 1);
+            const u32 keep = 1 - selected->ordinal;
+            const auto width = builder.width(partial->node);
+            init = partial->at;
+            const ast::ExprInfo object{ast::without_cv(record.type), ast::ValueCategory::xvalue, 0};
+            const auto base = builder.add(ast::Materialize{object, ast::EntityId::none, 0, {partial->node, 0}}, width);
+            const ast::ExprInfo field{integer, ast::ValueCategory::xvalue, 0};
+            const auto access = sema::field_access_node(field, record.members[keep], keep, false, false, {base, 0});
+            const auto read = ast::builtin_conversion(builder.add(access, width), ast::ConversionKind::lvalue_to_rvalue,
+                                                       integer);
+            elements[keep] = {builder.add(read, width), 0};
+            copy_producers.emplace(elements[keep].id, base);
+          }
+        }
+      }
     }
     // N3096 §6.7.10. A designator selects a physical slot, including
     // after the last positional field. Validate overwritten clauses
@@ -1205,7 +1371,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // any earlier slot. Validate every written clause and fill
       // omissions only after visiting the entire list.
       if (kind(pos) == r_brace) continue;
-      if (chained || (child && kind(pos) != l_brace)) {
+      if (child && !is_static && !chained && record_operand_at(pos)) {
+        const auto copy = initialize_record_operand(name, type, pos);
+        if (!copy) return std::unexpected(copy.error());
+        elements[i] = {copy->node, copy->at - init};
+      } else if (chained || (child && kind(pos) != l_brace)) {
         // N3096 §6.7.10. Elision and a path both continue in the child.
         // A new brace pair below instead replaces the entire child.
         if (!child || is_static) return failure(unsupported_local_initializer, pos + 1);
@@ -1230,11 +1400,42 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         } else if (array) {
           const auto shape = sema::Types(in, target).rec(type);
           auto element = in.canonical(shape.inner);
-          if (!shape.bound || !admitted_integer_object(in, element))
+          if (!shape.bound || (!indexed && kind(pos) == l_square))
             return failure(unsupported_local_initializer, open);
-          if (!indexed && kind(pos) == l_square) return failure(unsupported_local_initializer, pos);
           const Initializer prior{type, elements[i].id, init + elements[i].at};
-          const auto field = array_initializer(name, element, std::nullopt, open, pos, false, shape.bound, &prior);
+          const auto initialize_array = [&]() -> std::expected<Initializer, IntReturnBodyError> {
+            if (admitted_integer_object(in, element))
+              return array_initializer(name, element, std::nullopt, open, pos, false, shape.bound, &prior);
+            // N3096 §6.7.10. The containing record already owns the
+            // storage. Charge each expansion, including replacements,
+            // before materializing the checked fixed array.
+            if (!local_types || !in.types.is<ast::TClass>(element) || shape.bound > remaining_elements)
+              return failure(unsupported_local_initializer, open);
+            const auto row = local_types->nested(element);
+            if (!row || row->union_ || !simple_integer_record(*row))
+              return failure(unsupported_local_initializer, open);
+            remaining_elements -= u32(shape.bound);
+            const bool elided = kind(pos) != l_brace;
+            u32 base = open;
+            std::vector<ast::Child> rows;
+            if (!elided) ++pos;
+            else if (indexed && prior.node != ast::NodeId::none &&
+                     ast::kind_of(prior.node) == ast::Nodes::index_of<ast::InitList>()) {
+              base = prior.at;
+              const auto old = builder.children(builder.get<ast::InitList>(prior.node).elems);
+              rows.assign(old.begin(), old.end());
+            }
+            std::vector<ast::ConstId> unused;
+            const auto fixed = [&](ast::u64) -> std::expected<void, IntReturnBodyError> {
+              return failure(unsupported_local_initializer, open);
+            };
+            if (const auto ok = record_rows(parse, name, *row, element, pos, base, u32(shape.bound),
+                                            false, elided, rows, unused, fixed); !ok)
+              return std::unexpected(ok.error());
+            rows.resize(u32(shape.bound), ast::Child{ast::NodeId::none, 0});
+            return finish_rows(type, element, *row, rows, base, pos, elided);
+          };
+          const auto field = initialize_array();
           if (!field) return std::unexpected(field.error());
           elements[i] = {field->node, field->at - init};
         } else {
@@ -1276,7 +1477,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         }
         const auto field = automatic_initializer(name, type, *range);
         if (!field) return std::unexpected(field.error());
-        elements[i] = {field->node, field->at - init};
+        if (const auto prior = copy_producers.find(elements[i].id); prior != copy_producers.end()) {
+          // N3096 §6.7.10. Spec and Clang evaluate a whole copy
+          // retained by a partial override, even if later field
+          // designators ultimately replace all its members (#4934).
+          const auto producer = prior->second;
+          const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+          const ast::OrderedBinary comma{info, ast::OrderedOp::comma, {producer, 0}, {field->node, field->at - init}};
+          elements[i] = {builder.add(comma, range->next - init), 0};
+          copy_producers.emplace(elements[i].id, producer);
+        } else elements[i] = {field->node, field->at - init};
         pos = range->next;
       }
       // N3096 §6.7.10. Without braces, the next designator belongs
@@ -1394,81 +1604,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return empty_initializer(local.type, init);
     }
     std::vector<ast::Child> rows;
-    // N3096 §§6.6, 6.7.10. Selection changes the next row, never
-    // the greatest index reached. A braced replacement starts afresh.
-    u32 next = 0;
-    bool designated = false;
-    while (kind(pos) != r_brace) {
-      bool chained = false;
-      if (kind(pos) == l_square) {
-        if (!designated && !simple_integer_record(record, !is_static)) return failure(unsupported_local_initializer, pos);
-        designated = true;
-        auto absolute = begin + pos;
-        const auto item = statics ? statics->source_item : ast::ItemId{};
-        const auto selected = array_designator(in, target, region, item, absolute, end, ResolveIntLocal{resolve},
-            call_context(), count, std::numeric_limits<u32>::max(), period,
-            is_static ? dense_static_array_initializer_too_large : unsupported_local_declarator);
-        if (!selected) return std::unexpected(selected.error());
-        pos = absolute - begin;
-        next = selected->index;
-        chained = selected->chained;
-      }
-      if (count && next == count) return failure(excess_local_array_initializer_elements, pos);
-      const auto size = is_static ? constants.size() : rows.size();
-      if (!count && next >= size) {
-        if (const auto ok = charge(next + 1 - size); !ok) return std::unexpected(ok.error());
-      }
-      // Automatic clauses pay in record_initializer. Repeated static
-      // rows also consume storage for the discarded aggregate values.
-      if (is_static && next < size && constants[next] != ast::ConstId::none) {
-        if (const auto ok = charge(1); !ok) return std::unexpected(ok.error());
-      }
-      Initializer prior{element};
-      const bool elided = kind(pos) != l_brace;
-      if (elided) {
-        if ((!designated && !simple_integer_record(record, !is_static)) || record.members.empty() ||
-            kind(pos) == r_brace || (kind(pos) == period && !chained))
-          return failure(unsupported_local_initializer, pos);
-        designated = true;
-        if (next < size) {
-          if (is_static) prior.constant = constants[next];
-          else {
-            prior.node = rows[next].id;
-            prior.at = rows[next].at + init;
-          }
-        }
-      }
-      const auto row = record_initializer(local.name, record, pos, is_static, elided ? &prior : nullptr);
-      if (!row) return std::unexpected(row.error());
-      if (is_static) {
-        if (next >= size) constants.resize(next + 1, ast::ConstId::none);
-        constants[next] = row->constant;
-      } else {
-        if (next >= size) rows.resize(next + 1, ast::Child{ast::NodeId::none, 0});
-        rows[next] = {row->node, row->at - init};
-      }
-      ++next;
-      if (kind(pos) == comma) ++pos;
-      else if (kind(pos) != r_brace) return failure(unsupported_local_initializer, pos);
-    }
+    if (const auto ok = record_rows(record_initializer, local.name, record, element, pos, init, count,
+                                    is_static, false, rows, constants, charge); !ok)
+      return std::unexpected(ok.error());
     if (is_static) {
       ++pos;
       return complete();
     }
     if (!count) local.type = types.array(element, rows.size());
     else rows.resize(count, ast::Child{ast::NodeId::none, 0});
-    const auto omitted = u32(std::ranges::count(rows, ast::NodeId::none, &ast::Child::id));
-    if (omitted) {
-      // The shared zero node still entails field lifetime work for
-      // every omitted row. Bound that work like explicit row clauses.
-      if (record.members.size() > remaining_elements / omitted) return failure(unsupported_local_initializer, pos);
-      remaining_elements -= u32(omitted * record.members.size());
-      const auto zero = builder.add(ast::ValueInit{{ast::without_cv(element), ast::ValueCategory::prvalue, 0}}, 1);
-      for (auto& row : rows) if (row.id == ast::NodeId::none) row = {zero, pos - init};
-    }
-    ++pos;
-    const ast::ExprInfo info{local.type, ast::ValueCategory::prvalue, 0};
-    return Initializer{local.type, builder.add(ast::InitList{info, builder.list(rows)}, pos - init), init};
+    return finish_rows(local.type, element, record, rows, init, pos, false);
   };
   struct LabelPoint {
     ast::NameId name;

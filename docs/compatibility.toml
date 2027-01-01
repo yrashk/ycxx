@@ -5751,6 +5751,20 @@ limits = "The mixed result alone does not establish which offset GCC uses. Track
 evidence = ["tests/own/c23/declarations/array-record-parameters/packed-caller.run.c", "tests/own/c23/declarations/array-record-parameters/packed-check.run.c", "tests/own/c23/declarations/array-record-parameters/packed-caller-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-check-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-local.run.c", "tests/own/c23/declarations/array-record-parameters/packed-local-control.run.cpp"]
 
 [[divergence]]
+id = "c23-copy-field-overrides"
+status = "supported"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §6.7.10, N3220 §6.7.11, WG14 DR 413, #4934"
+probe = "Initialize an automatic array element or structure member with a pair returned by a counted function. Replace one field or both with separate designators."
+spec = "Preserve the other explicitly copied field. Evaluate the producer once even if separate field updates later cover both members."
+gcc = "Omit the producer and implicitly zero the remaining field."
+clang = "Evaluate the producer once and preserve the untouched copied field."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux at -O0 and -O2 produced (0, 29) or (29, 0) after one update and (31, 29) after two. Each case made zero calls."
+clang_observed = "Clang 23.1.6 on x86-64 Linux at -O0 and -O2 warned about overrides and produced (11, 29) or (29, 13) after one update and (31, 29) after two. Each case made one call."
+limits = "Two ordinary int fields. Positional continuation onto a copied row starts afresh. If a field was patched first, GCC retains that patch, while Clang and spec start afresh. A braced row retains its explicit siblings in all modes. Changing the active union member is a separate case."
+evidence = ["tests/own/c23/expressions/copy-overrides/braced.run.c", "tests/own/c23/expressions/copy-overrides/continuation-clang.run.c", "tests/own/c23/expressions/copy-overrides/continuation-gcc.run.c", "tests/own/c23/expressions/copy-overrides/continuation-spec.run.c", "tests/own/c23/expressions/copy-overrides/direct-clang.run.c", "tests/own/c23/expressions/copy-overrides/direct-gcc.run.c", "tests/own/c23/expressions/copy-overrides/direct-spec.run.c", "tests/own/c23/expressions/copy-overrides/full-clang.run.c", "tests/own/c23/expressions/copy-overrides/full-gcc.run.c", "tests/own/c23/expressions/copy-overrides/full-spec.run.c", "tests/own/c23/expressions/copy-overrides/restart-clang.run.c", "tests/own/c23/expressions/copy-overrides/restart-gcc.run.c", "tests/own/c23/expressions/copy-overrides/restart-spec.run.c", "tests/daemon/c23_copy_overrides.py"]
+
+[[divergence]]
 id = "c23-overridden-static-record-element"
 status = "partial"
 mode_status = { spec = "supported", gcc = "supported", clang = "pending" }

@@ -177,6 +177,42 @@ placement, the next field offset, duplicate names and nonpositive bounds
 (N3096 §§6.7.2.1 and 6.7.6.1–2). The semantic test checks which layer
 carries each qualifier and compares the evaluated bounds (#4924).
 
+The [array copies](../tests/own/c23/expressions/nested-row-copy) and
+[union copies](../tests/own/c23/expressions/nested-union-copy) use one
+expression per whole subobject. The tests check single evaluation and
+distinguish a compatible copy from initialization of the first scalar.
+[Row designators](../tests/own/c23/expressions/nested-row-replace) check
+that a braced replacement clears omitted fields while a leaf update
+preserves its siblings (N3096 §§6.5.16.1 and 6.7.10).
+
+[Static elision](../tests/own/c23/expressions/nested-union-elision) and
+[member reselection](../tests/own/c23/expressions/nested-union-reselect)
+check a structure in the first union slot. Returning to that member after
+selecting a different one starts a fresh value. The daemon checks native
+data bytes, diagnostics, recovery and restoration across three targets.
+Non-first structure variants remain unsupported.
+
+[Partial overrides of copies](../tests/own/c23/expressions/copy-overrides)
+check two ordinary int fields in an automatic structure member or array
+element. A later field designator preserves the other copied field in
+spec and Clang modes. GCC mode clears it and omits the producer. The
+tests count calls when one or both fields are replaced and check that
+positional continuation starts a fresh copied row. GCC mode retains an
+explicit field patch in that case. Braced rows retain their explicit
+siblings in every mode. See
+[WG14 DR 413](https://www.open-std.org/jtc1/sc22/wg14/www/docs/dr_413.htm)
+and #4934. More than one surviving copied field needs a shared base
+evaluation and remains unsupported.
+
+[File-scope arrays of structures](../tests/own/c23/expressions/file-record-arrays)
+check fixed bounds including enumerators, declarations followed by
+definitions, tentative definitions, braced and elided rows, continuation
+after a field override, implicit zeros, decay and indexed reads. A C++
+consumer checks external linkage and stride. The daemon test changes
+the row size and checks the resulting ELF and Mach-O data and diagnostics.
+This group covers one dimension of complete, unqualified structures.
+Flexible members, volatile members and inferred lengths remain excluded.
+
 The [fixed array field fixtures](../tests/own/c23/record-fields) check a
 one-element array, several arrays of different scalar types in one
 structure, and the constraint against a zero bound (N3096 §§6.7.2.1,

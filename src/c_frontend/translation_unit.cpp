@@ -731,6 +731,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A file enumerator of the same name must not supply the bound.
       auto scope = block ? *block : file_scope;
       if (member && !block) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
+      else if (!block) scope.lookup_enumerator = LookupIntEnumerator{initializer_enumerator};
       // N3096 §6.7.2.1/11. Even a pointer with fixed placement may
       // have variably modified type. Resolve a lone parameter in
       // lexical scope before interpreting the bound as a constant.
@@ -2561,16 +2562,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Only single record members may be unions here. The positional
     // slot stays zero independently of which variant occupies it.
     u32 union_member = 0;
+    // When the first member is a structure its fields form one row.
+    // The union around that row still has its own brace level and type.
+    const CompleteRecord* enclosing_union = nullptr;
   };
   const auto prepare_aggregate_member = [&](ast::QualType type, u32 at, u32 declaration,
-                                        std::map<std::size_t, RecordRows>& aggregates, std::size_t index)
+                                        std::map<std::size_t, RecordRows>& aggregates, std::size_t index,
+                                        ast::u64 element_bytes = 0)
       -> std::expected<ast::ConstId, TranslationUnitError> {
     // A structure member is one row. It has no array level in the
     // source designator or in the final aggregate value.
     const bool array = types.is_array(type);
     const auto count = array ? types.rec(type).bound : 1;
     const auto element = array ? in.canonical(types.rec(type).inner) : type;
-    if (array && !charge_static_array(in, target, remaining_table_bytes, type, 0))
+    if (array && !charge_static_array(in, target, remaining_table_bytes, type, element_bytes))
       return failure(at, static_record_budget_exceeded);
     if (array && admitted_scalar_object(in, element)) {
       aggregates.emplace(index, RecordRows{nullptr, count, {}, {}});
@@ -2579,10 +2584,26 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto* found = visible_record(element, !array, !array);
     if (!found || found->copy_limits.flexible)
       return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    const auto fields = initializer_fields(*found);
-    if (found->union_ && (fields.size() != 1 || fields.front().bit_width ||
-                          !admitted_integer_object(in, in.canonical(fields.front().type))))
-      return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+    const CompleteRecord* enclosing_union = nullptr;
+    auto fields = initializer_fields(*found);
+    if (found->union_) {
+      if (fields.size() != 1 || fields.front().bit_width)
+        return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+      const auto first = in.canonical(fields.front().type);
+      if (types.is_class(first)) {
+        // N3096 §6.7.10/18,21. The positional union slot belongs
+        // to its first member. Reuse a single structure row for it.
+        enclosing_union = found;
+        found = visible_record(first, false, true);
+        if (!found || found->copy_limits.flexible)
+          return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+        if (!charge_dense_initializer(remaining_table_bytes, 1, 0))
+          return failure(at, static_record_budget_exceeded);
+        fields = initializer_fields(*found);
+      } else if (!admitted_integer_object(in, first)) {
+        return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+      }
+    }
     if (!ast::array_size_fits(fields.size(), count, remaining_table_bytes) ||
         !charge_dense_initializer(remaining_table_bytes, fields.size() * count, 0))
       return failure(at, static_record_budget_exceeded);
@@ -2605,7 +2626,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       values.push_back(static_scalar_zero(in, target, leaf));
     }
     if (values.empty()) return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    aggregates.emplace(index, RecordRows{found, count, std::move(values), {}});
+    aggregates.emplace(index, RecordRows{found, count, std::move(values), {}, 0, enclosing_union});
     return ast::ConstId::none;
   };
 
@@ -2614,48 +2635,75 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // constant in declaration order. No runtime evaluation is reordered.
   const auto record_initializer = [&](ast::QualType type, u32& next, std::optional<u32> end = std::nullopt)
       -> std::expected<ast::ConstId, TranslationUnitError> {
-    const auto found = completed.find(types.class_of(type));
-    if (found == completed.end() || kind(next) != l_brace)
+    // N3096 §§6.7.6.2, 6.7.10/18–22. An array object starts
+    // directly at the element cursor used by an array member.
+    const bool root_array = types.is_array(type);
+    const auto object = root_array ? in.canonical(types.rec(type).inner) : type;
+    if (kind(next) != l_brace || !types.is_class(object) ||
+        (root_array && (end || !types.rec(type).bound)))
       return failure(next, unsupported_object_initializer);
+    const auto found = completed.find(types.class_of(object));
+    if (found == completed.end()) return failure(next, unsupported_object_initializer);
     const auto& record = found->second;
     const auto members = initializer_fields(record);
     const auto ordinary_integer = [&](const sema::FieldRec& field) {
       return !field.bit_width && admitted_integer_object(in, in.canonical(field.type));
     };
+    const auto supported_variant = [&](const sema::FieldRec& field) {
+      const auto type = in.canonical(field.type);
+      return ordinary_integer(field) || (types.is_class(type) && visible_record(type, false, true));
+    };
     const bool starts_designated = record.union_ && kind(next + 1) == period;
-    if (record.union_ && (members.size() != 1 || (!starts_designated && !ordinary_integer(members.front()))))
+    if (record.union_ && (members.size() != 1 || (!starts_designated && !supported_variant(members.front()))))
       return failure(next, unsupported_object_initializer);
     u32 union_member = 0;
-    if (!charge_dense_initializer(remaining_table_bytes, members.size(), 0) ||
-        record.placement.size > remaining_table_bytes)
-      return failure(next, record.union_ ? static_union_budget_exceeded : static_record_budget_exceeded);
-    remaining_table_bytes -= record.placement.size;
-    // #4919. Only named file objects with flat structure storage admit
-    // callback fields here. A bounded range belongs to a compound literal.
-    const bool flat_structure = !end && !record.union_ && !record.copy_limits.flexible &&
-        std::ranges::none_of(members, [&](const auto& member) {
-          const auto field = in.canonical(member.type);
-          return types.is_array(field) || types.is_class(field);
-        });
     std::vector<ast::ConstId> values;
-    values.reserve(members.size());
     std::map<std::size_t, RecordRows> aggregates;
-    for (const auto& member : members) {
-      if (starts_designated) {
-        values.push_back(ast::ConstId::none);
-        continue;
+    if (root_array) {
+      if (record.union_ || record.copy_limits.flexible || members.empty() ||
+          !std::ranges::all_of(members, ordinary_integer))
+        return failure(next, unsupported_object_initializer);
+      // A containing record prepays its members' storage. Here the
+      // array itself owes the full padded extent of every element.
+      if (record.placement.size > remaining_table_bytes) return failure(next, static_record_budget_exceeded);
+      const auto prepared = prepare_aggregate_member(type, next, record_source(record).name_token,
+                                                     aggregates, 0, record.placement.size);
+      if (!prepared) return std::unexpected(prepared.error());
+    } else {
+      if (!charge_dense_initializer(remaining_table_bytes, members.size(), 0) ||
+          record.placement.size > remaining_table_bytes)
+        return failure(next, record.union_ ? static_union_budget_exceeded : static_record_budget_exceeded);
+      remaining_table_bytes -= record.placement.size;
+      // #4919. Only named file objects with flat structure storage admit
+      // callback fields here. A bounded range belongs to a compound literal.
+      const bool flat_structure = !end && !record.union_ && !record.copy_limits.flexible &&
+          std::ranges::none_of(members, [&](const auto& member) {
+            const auto field = in.canonical(member.type);
+            return types.is_array(field) || types.is_class(field);
+          });
+      values.reserve(members.size());
+      for (const auto& member : members) {
+        if (starts_designated) {
+          values.push_back(ast::ConstId::none);
+          continue;
+        }
+        const auto field = in.canonical(member.type);
+        if (types.is_array(field) || types.is_class(field)) {
+          const auto zero = prepare_aggregate_member(field, next, member.name_token, aggregates, values.size());
+          if (!zero) return std::unexpected(zero.error());
+          values.push_back(*zero);
+          continue;
+        }
+        if (!static_scalar_field(field) && !(flat_structure && callback_object(field) && !types.is_volatile(field)))
+          return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
+        values.push_back(static_scalar_zero(in, target, field));
       }
-      const auto field = in.canonical(member.type);
-      if (types.is_array(field) || types.is_class(field)) {
-        const auto zero = prepare_aggregate_member(field, next, member.name_token, aggregates, values.size());
-        if (!zero) return std::unexpected(zero.error());
-        values.push_back(*zero);
-        continue;
-      }
-      if (!static_scalar_field(field) && !(flat_structure && callback_object(field) && !types.is_volatile(field)))
-        return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
-      values.push_back(static_scalar_zero(in, target, field));
     }
+    const auto slot_type = [&](std::size_t index) {
+      if (root_array) return type;
+      const auto& member = record.union_ ? record_source(record).members[union_member] : members[index];
+      return in.canonical(member.type);
+    };
     const auto leaf_value = [&](ast::QualType field, ast::ConstId array_zero)
         -> std::expected<ast::ConstId, TranslationUnitError> {
       const auto range = scalar_initializer_range(tokens, next);
@@ -2696,12 +2744,28 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return {};
       }
       if (owner.union_) {
-        if (!ordinary_integer(field)) return failure(next, unsupported_object_initializer);
+        if (&owner == &record) {
+          // The native writer currently validates a non-first union
+          // member as an integer. Keep other selections diagnosed here.
+          if (!(index == 0 ? supported_variant(field) : ordinary_integer(field)))
+            return failure(next, unsupported_object_initializer);
+          // N3096 §6.7.10/18–21. A new variant replaces all writes
+          // to the previous member. Repeated paths within one variant
+          // instead keep siblings until a whole braced replacement.
+          if (variant != index) aggregates.erase(0);
+          const auto type = in.canonical(field.type);
+          if (types.is_class(type) && !aggregates.contains(0)) {
+            const auto zero = prepare_aggregate_member(type, next, field.name_token, aggregates, 0);
+            if (!zero) return std::unexpected(zero.error());
+          }
+        } else if (!ordinary_integer(field)) {
+          return failure(next, unsupported_object_initializer);
+        }
         variant = u32(index);
         index = 0;
       }
       if (&owner == &record && index >= members.size()) return failure(next, excess_record_initializer_elements);
-      if (end || owner.union_ || owner.enclosing)
+      if (end || root_array || record.union_ || owner.union_ || owner.enclosing)
         result.layout_references.emplace_back(next, field.name_token);
       ++next;
       return {};
@@ -2719,19 +2783,21 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             if (!named) return named;
           }
         }
-        if (cursor.member >= members.size())
+        if (!root_array && cursor.member >= members.size())
           return failure(next, record.union_ ? excess_union_initializer_elements : excess_record_initializer_elements);
-        const auto& member = record.union_ ? result.records[record.index].members[union_member] : members[cursor.member];
-        const auto field = in.canonical(member.type);
+        const auto field = slot_type(cursor.member);
         const auto found_group = aggregates.find(cursor.member);
         auto* rows = found_group == aggregates.end() ? nullptr : &found_group->second;
-        const bool single_record = rows && types.is_class(field);
+        const bool single_record = rows && !rows->enclosing_union && types.is_class(field);
         if (designated) {
           bool needs_equal = true;
+          if (rows && rows->enclosing_union && (cursor.level == Level::element ||
+                                                (cursor.level == Level::member && kind(next) == period)))
+            return failure(next, unsupported_object_initializer);
           if (single_record && cursor.level == Level::member && kind(next) == period)
             cursor.level = Level::field;
           if (cursor.level == Level::element || (cursor.level == Level::member && kind(next) == l_square)) {
-            if (!rows || single_record) return failure(next, unsupported_object_initializer);
+            if (!rows || single_record || rows->enclosing_union) return failure(next, unsupported_object_initializer);
             if (kind(next) != l_square) return failure(next, expected_array_designator_index);
             const auto selected = file_designator(next, rows->count, rows->count, period);
             if (!selected) return std::unexpected(selected.error());
@@ -2796,6 +2862,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (cursor.element == rows->count && start.level == Level::member)
             cursor = {Level::member, cursor.member + 1};
         } else {
+          const auto& member = record.union_ ? record_source(record).members[union_member] : members[cursor.member];
           const auto value = leaf_value(field, values[cursor.member]);
           if (!value) return std::unexpected(value.error());
           values[cursor.member] = static_member_value(in, target, member, *value);
@@ -2808,17 +2875,24 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++next;
       return {};
     };
-    const auto parsed = list({Level::member});
+    const auto parsed = list({root_array ? Level::element : Level::member});
     if (!parsed) return std::unexpected(parsed.error());
     if (end ? next != *end : !declarator_end(next)) return failure(next, unsupported_object_initializer);
     // Materialize the final rows once. Repeated brace resets visit only
     // explicit writes, never the entire unwritten tail of the array.
     for (const auto& [index, rows] : aggregates) {
-      const auto field = in.canonical(members[index].type);
+      const auto field = slot_type(index);
       if (types.is_class(field)) {
         auto cells = rows.zero;
         for (const auto& [at, value] : rows.writes) cells[at] = value;
-        values[index] = sema::Values(in, types).aggregate(ast::without_cv(field), cells, rows.union_member);
+        sema::Values constants(in, types);
+        if (rows.enclosing_union) {
+          const auto& variant = record_source(*rows.enclosing_union).members[rows.union_member];
+          const std::array active{constants.aggregate(variant.type, cells)};
+          values[index] = constants.aggregate(field, active, rows.union_member);
+        } else {
+          values[index] = constants.aggregate(field, cells, rows.union_member);
+        }
         continue;
       }
       const auto element = ast::without_cv(in.canonical(types.rec(field).inner));
@@ -2840,7 +2914,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } while (it != rows.writes.end() && it->first / width == row);
         elements[row] = sema::Values(in, types).aggregate(element, cells);
       }
-      values[index] = complete_static_array(in, target, field, elements);
+      const auto array = complete_static_array(in, target, field, elements);
+      if (root_array) return array;
+      values[index] = array;
     }
     return sema::Values(in, types).aggregate(type, values, union_member);
   };
@@ -3144,7 +3220,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // type at the definition, even when that definition says extern.
     const auto record_object_name = [&](u32 token, bool first_declarator, ast::QualType type) {
       if (kind(token) != identifier) return false;
-      if (kind(token + 1) == equal) return true;
+      if (kind(token + 1) == equal || kind(token + 1) == l_square) return true;
       if (!first_declarator || kind(token + 1) != semi) return false;
       if (storage == ast::Storage::extern_) return true;
       // N3096 §6.9.2. A complete, writable structure can use the
@@ -3478,7 +3554,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                    record_pointer(in, object_type);
       if (record_alias && !record_object && !is_function && !extern_pointer && !literal_pointer)
         return failure(*site, unsupported_record_use);
-      if (literal_pointer && return_struct_tag && declarator == first)
+      if ((record_object || literal_pointer) && return_struct_tag && declarator == first)
         result.record_type_uses.emplace_back(return_struct_tag->use_token, return_struct_tag->declaration_token);
       if (literal_pointer && return_record_typedef && declarator == first)
         result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
@@ -3535,12 +3611,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const bool layout_only = pointer_array && !admitted_call_pointer(in, element);
         // N3096 §§6.2.5, 6.7.6.2. Use the same ordinary integer
         // element types as block statics, preserving element qualification.
+        // N3096 §§6.2.5, 6.7.2.1, 6.7.6.2. A fixed array needs
+        // the padded stride at its declaration, including for extern.
+        std::optional<ast::Placed> row;
+        if (record_object) {
+          const auto* definition = visible_record(element);
+          if (!definition || definition->copy_limits.flexible || definition->copy_limits.volatile_member ||
+              ast::cv_of(element) != ast::Cv::none || !suffix || kind(pos + 1) == r_square)
+            return failure(pos, unsupported_declarator);
+          row = definition->placement;
+        }
         const bool integer_array = admitted_integer_object(in, element);
         if (array_alias && suffix && (!integer_array || types.array_rank(object_type) >= max_fixed_array_rank))
           return failure(pos, unsupported_declarator);
         bool character_array = integer_array && base && sema::ordinary_string_element(*base);
         const bool table = integer_array && ast::cv_of(element) == ast::Cv::const_;
-        if ((!integer_array && !pointer_array && !callbacks) ||
+        if ((!integer_array && !pointer_array && !callbacks && !row) ||
             (layout_only && (!extern_array || kind(pos + 1) == r_square))) {
           // Diagnose conflicting elements (including qualification)
           // before constructing an invalid type such as void[1].
@@ -3574,7 +3660,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         } else {
           const auto start = suffix ? pos + 1 : name_token;
           if (suffix) {
-            const auto fixed = fixed_array(in.canonical(object_type), pos, ArraySite::object, integer_array);
+            const auto fixed = fixed_array(in.canonical(object_type), pos, ArraySite::object, integer_array,
+                                           0, row ? &*row : nullptr);
             if (!fixed) return std::unexpected(fixed.error());
             object_type = *fixed;
           }
@@ -3727,6 +3814,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (!in.types.is<ast::TArray>(object.type)) continue;
     const auto array = types.rec(object.type);
+    // N3096 §6.9.2. Charge the final tentative definition once,
+    // after an initialized declaration could have replaced it.
+    if (object.first_tentative && !object.initializer && types.is_class(array.inner)) {
+      const auto* record = visible_record(array.inner);
+      if (!record || !array.bound || record->placement.size > remaining_table_bytes / array.bound)
+        return failure(*object.first_tentative, static_record_budget_exceeded);
+      remaining_table_bytes -= array.bound * record->placement.size;
+    }
     if (object.first_tentative && !object.initializer && array.bound_value == ast::ConstId::none)
       object.type = types.array(array.inner, 1);
     // A read-only external table with compact zero initialization needs
