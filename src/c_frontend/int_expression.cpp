@@ -3032,6 +3032,11 @@ private:
         record_operand_site_ = name->token;
     }
     const bool addressing = at != begin && region_.tokens[at - 1].kind == Tk::amp;
+    // N3096 §§6.5.1, 6.5.3.2. In &(p->d[i]) grouping preserves the
+    // element lvalue. A nested index or arithmetic subexpression does
+    // not inherit that address context.
+    const auto saved_group = addressed_group_;
+    if (addressing && kind() == Tk::l_paren) addressed_group_ = at;
     if (addressing && generic_controller_ && kind() == Tk::l_paren) address_name_ = at;
     if (addressing && resolve_ && !constant_) {
       // N3096 §§6.3.2.1, 6.5.3.2. &((p->n)) designates the field,
@@ -3113,14 +3118,13 @@ private:
     measured_update_ = saved_update;
     measured_pointee_ = saved_pointee;
     address_name_ = saved_name;
+    addressed_group_ = saved_group;
     negated_name_ = saved_negation;
     record_operand_site_ = saved_site;
     if (!operand && operand.error().token == at && addressing &&
         operand.error().problem == IntExpressionProblem::unresolved_identifier)
       return failure_at(operand.error().token, IntExpressionProblem::unsupported_address_operand);
     if (!operand) return operand;
-    if (at != begin && double_element(operand->type))
-      return failure_at(begin, IntExpressionProblem::unsupported_unary_operator);
     // Fold prefixes from the inside out without recursing per token. A
     // parenthesized operand has already consumed part of the depth budget.
     while (at != begin) {
@@ -3132,6 +3136,8 @@ private:
       const bool unevaluated = saved || at > first_sizeof;
       if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
       // Match the C++ parser's transparent grouping of the GNU marker.
+      if (double_element(operand->type) && (cast || region_.tokens[at].kind != Tk::amp))
+        return failure_at(at, IntExpressionProblem::unsupported_unary_operator);
       if (!cast && region_.tokens[at].kind == Tk::kw___extension__) {
         operand = grouped(*operand, at, 1, ast::GroupingForm::parenthesized);
         continue;
@@ -3157,7 +3163,7 @@ private:
         const bool record = (saved_site == at || ast::kind_of(operand->node) == ast::Nodes::index_of<ast::DeclRef>()) &&
                             in_.types.is<ast::TClass>(in_.canonical(operand->type));
         const bool allowed = slot_address != SlotAddress::none ? record_pointer(in_, operand->type)
-            : fixed || record || (generic_controller_ && in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
+            : fixed || record || double_element(operand->type) || (generic_controller_ && in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
                                     generic_identity(ast::without_cv(operand->type))) ||
               (admitted_scalar_object(in_, operand->type) &&
                                   pointer_depth(in_, operand->type) < max_pointer_depth);
@@ -4097,6 +4103,11 @@ private:
     // N3096 §§6.3.1.8, 6.5.9. A real array element can supply
     // one equality operand. Reject other consumers before promotion.
     if (double_element(left->type) && !(discarded_root_ == begin && kind() == Tk::equal)) {
+      if (addressed_group_ && *addressed_group_ < begin && kind() == Tk::r_paren) {
+        auto first = *addressed_group_;
+        while (first < begin && region_.tokens[first].kind == Tk::l_paren) ++first;
+        if (first == begin) return left;
+      }
       const auto op = sema::common_binary_operator(kind());
       if (!op || op->precedence != BinaryPrecedence::equality ||
           minimum_precedence > std::to_underlying(op->precedence))
@@ -4264,7 +4275,7 @@ private:
   u32 root_ = 0;
   std::optional<u32> assignment_site_;
   std::optional<u32> measured_name_, measured_row_, measured_update_, measured_pointee_;
-  std::optional<u32> address_name_;
+  std::optional<u32> address_name_, addressed_group_;
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;
