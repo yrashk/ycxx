@@ -1515,6 +1515,19 @@ private:
   }
 
   Expression array_identifier(ast::NodeId object, ast::QualType type) {
+    // N3096 §6.3.2.1/3. A completed structure array has the
+    // same decay and pre-conversion type at block and file scope.
+    const auto element = sema::Types(in_, target_).rec(type).inner;
+    if (in_.types.is<ast::TClass>(in_.canonical(element))) {
+      const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
+      const bool operand = record_operand_site_ == pos_ &&
+                           (pos_ + 1 == end_ || next == Tk::comma || next == Tk::r_paren);
+      if ((!unevaluated_ && !operand && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
+          !calls_->lookup_member->complete(element))
+        return failure(IntExpressionProblem::unsupported_identifier_operand);
+      ++pos_;
+      return array_decay(object, type);
+    }
     if (!admits_array_decay(type)) return failure(IntExpressionProblem::unsupported_identifier_operand);
     ++pos_;
     return array_decay(object, type);
@@ -1813,19 +1826,6 @@ private:
             // never decay an automatic array into an address constant.
             if (ast::is_array(in_, type) && (unevaluated_ || (resolve_ && local.decl != ast::NodeId::none))) {
               const auto object = int_local_designator(builder_, type, *slot).node;
-              // N3096 §6.3.2.1/3. Only a completed local record array
-              // uses this path. Keep its pre-decay type for unary &.
-              const auto element = sema::Types(in_, target_).rec(type).inner;
-              if (in_.types.is<ast::TClass>(in_.canonical(element))) {
-                const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
-                const bool operand = record_operand_site_ == pos_ &&
-                                     (pos_ + 1 == end_ || next == Tk::comma || next == Tk::r_paren);
-                if ((!unevaluated_ && !operand && next != Tk::l_square) || !calls_ || !calls_->lookup_member ||
-                    !calls_->lookup_member->complete(element))
-                  return failure(unsupported_identifier_operand);
-                ++pos_;
-                return array_decay(object, type);
-              }
               return array_identifier(object, type);
             }
             // N3096 §§6.2.1/7, 6.3.2.1/2. Neither sizeof nor direct

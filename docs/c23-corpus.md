@@ -204,6 +204,15 @@ siblings in every mode. See
 and #4934. More than one surviving copied field needs a shared base
 evaluation and remains unsupported.
 
+[File-scope arrays of structures](../tests/own/c23/expressions/file-record-arrays)
+check fixed bounds including enumerators, declarations followed by
+definitions, tentative definitions, braced and elided rows, continuation
+after a field override, implicit zeros, decay and indexed reads. A C++
+consumer checks external linkage and stride. The daemon test changes
+the row size and checks the resulting ELF and Mach-O data and diagnostics.
+This group covers one dimension of complete, unqualified structures.
+Flexible members, volatile members and inferred lengths remain excluded.
+
 The [fixed array field fixtures](../tests/own/c23/record-fields) check a
 one-element array, several arrays of different scalar types in one
 structure, and the constraint against a zero bound (N3096 §§6.7.2.1,
