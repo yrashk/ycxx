@@ -63,7 +63,7 @@ with patch.object(c23_reports, 'api', side_effect=OSError('offline')), redirect_
 pp = 'own/c23/new.pp.c'
 reject = 'wg14/c23/constraint.reject.c'
 run = 'own/c23/new.run.c'
-expected = {pp: ('preprocess', ()), reject: ('reject', ()), run: ('run', ('build',))}
+expected = {pp: ('preprocess', (), None), reject: ('reject', (), None), run: ('run', ('build',), None)}
 x86 = 'test-logs-linux-x86_64'
 arm = 'test-logs-linux-arm64'
 mac1 = 'test-logs-macos-arm64-shard-1'
@@ -216,8 +216,8 @@ with TemporaryDirectory() as directory:
     # The wrapper and the textual header supply no objects to the link.
     case.with_name('entry.c').touch()
     case.with_name('api.h').touch()
-    case.write_text('// DRAFT-UNIT: other.c\n// DRAFT-UNIT: api.h @include\n'
-                    '// DRAFT-UNIT: entry.c\n// EXIT: 42\n')
+    units = '// DRAFT-UNIT: other.c\n// DRAFT-UNIT: api.h @include\n// DRAFT-UNIT: entry.c\n'
+    case.write_text(units + '// EXIT: 42\n')
     ordered = c23_reports.inventory(repo)
     other = 'compile other.c exit 0 0.01s'
     entry = 'compile entry.c exit 0 0.02s'
@@ -242,6 +242,14 @@ with TemporaryDirectory() as directory:
         bad = fixtures()
         bad[x86]['tests'][2]['steps'] = steps
         invalid(bad, ordered)
+    # Only the expected exit changes. The same ordered steps must match the checkout.
+    case.write_text(units)
+    default_exit = c23_reports.inventory(repo)
+    zero = fixtures()
+    zero[x86]['tests'][2]['steps'] = [other, entry, link, 'run exit 0 0.01s']
+    assert c23_reports.collect(default_exit, checkout, zero) == observed
+    invalid(zero, ordered)
+    invalid(good, default_exit)
     case.with_name('alias.c').symlink_to('entry.c')
     for companions in (('absent.c',), ('alias.c',), ('../entry.c',), ('provider.cpp',),
                        ('entry.c', 'entry.c'), ('entry.c', 'api.h'), ('entry.c', 'api.h @header'),

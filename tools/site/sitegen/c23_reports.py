@@ -60,17 +60,19 @@ def _inventory(repo, roots, pattern):
             names = c23_peers(path, kind, directives)
             compiler = directives.get('PEER-WITH', ['clang'])[0]
             units = c23_ordered_inputs(path, directives)
+            # Ordered runs have one expected process status. Match Test.one's last directive.
+            expected_exit = int(directives.get('EXIT', ['0'])[-1]) if units else None
             if units:
                 commands = tuple(f'compile {src.name}' for src, role in units if role is None) + ('link',)
             elif kind == 'run':
                 commands = tuple(f'{compiler} -c {name}' for name in names) + ('build',)
             else:
                 commands = ()
-            expected[path.relative_to(tests).as_posix()] = (kind, commands)
+            expected[path.relative_to(tests).as_posix()] = (kind, commands, expected_exit)
     return expected
 
 
-def verify_steps(host, name, kind, commands, code, steps):
+def verify_steps(host, name, kind, commands, expected_exit, code, steps):
     require(isinstance(steps, list) and all(isinstance(s, str) for s in steps))
     if code not in ('PASS', 'XPASS'):
         return
@@ -81,12 +83,12 @@ def verify_steps(host, name, kind, commands, code, steps):
     elif kind == 'preprocess':
         require(any(s.startswith(f'ycxx -E {Path(name).name} exit 0 ') for s in steps))
     elif kind == 'run':
-        # The driver's verdict checks the expected exit status (which can be nonzero).
         require(len(steps) == len(commands) + 1)
         for command, step in zip(commands, steps):
             require(host.startswith('darwin-') or not command.startswith('apple-clang '))
             require(re.fullmatch(re.escape(command) + r' exit 0 [0-9]+\.[0-9]{2}s', step))
-        require(re.fullmatch(r'run exit [0-9]+ [0-9]+\.[0-9]+s', steps[-1]))
+        result = re.fullmatch(r'run exit ([0-9]+) [0-9]+\.[0-9]+s', steps[-1])
+        require(result and (expected_exit is None or int(result[1]) == expected_exit))
     else:
         status = 1 if kind == 'reject' else 0
         require(any(s.startswith(f'syntax exit {status} ') for s in steps))
@@ -106,7 +108,7 @@ def _collect(expected, revision, reports, *, controls):
     standard = 'c++26' if controls else 'c23'
     root, suffix = ('own', 'cpp') if controls else ('(?:own|wg14)', 'c')
     component = r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]*'
-    for name, (kind, _) in expected.items():
+    for name, (kind, _, _) in expected.items():
         require(re.fullmatch(rf'{root}/c23/(?:{component}/)*{component}\.{suffix}', name)
                 and kind in ('accept', 'reject', 'run', 'preprocess') and kind_of(Path(name)) == kind)
     results = {host: {} for host in HOSTS.values()}
@@ -133,9 +135,9 @@ def _collect(expected, revision, reports, *, controls):
             if not controls and test.get('standard') != 'c23' and not name.endswith('.c'):
                 continue
             require(name in expected and name not in rows and test.get('standard') == standard)
-            kind, commands = expected[name]
+            kind, commands, expected_exit = expected[name]
             require(test.get('kind') == kind and test.get('code') in VERDICTS)
-            verify_steps(host, name, kind, commands, test['code'], test.get('steps'))
+            verify_steps(host, name, kind, commands, expected_exit, test['code'], test.get('steps'))
             rows[name] = test['code']
         require(len(rows) > before)
     require(all(rows.keys() == expected.keys() for rows in results.values()))
