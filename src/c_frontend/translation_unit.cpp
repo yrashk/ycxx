@@ -46,9 +46,12 @@ std::string_view generic_diagnostic(IntExpressionProblem problem) {
   switch (problem) {
     case expected_generic_open_paren: return "expected '(' after C _Generic";
     case expected_generic_comma: return "expected ',' after C _Generic controlling expression";
-    case unsupported_generic_controller: return "C _Generic currently requires an ordinary integer controller";
+    case unsupported_generic_controller: return "unsupported C _Generic controlling type";
+    case unsupported_record_compatibility: return "unsupported structure compatibility comparison";
+    case unknown_callback_member: return "no such member in C record";
+    case unsupported_scalar_member_base: return "member access requires a complete supported C record";
     case invalid_generic_type: return "invalid C _Generic association type";
-    case unsupported_generic_type: return "C _Generic currently supports unqualified integer types and visible enum tags as associations";
+    case unsupported_generic_type: return "unsupported C _Generic association type";
     case expected_generic_colon: return "expected ':' after C _Generic association type or default";
     case duplicate_generic_type: return "duplicate compatible association type in C _Generic";
     case duplicate_generic_default: return "duplicate default association in C _Generic";
@@ -261,7 +264,9 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
     std::string detail;
     if (const auto reason = generic_diagnostic(error.problem); !reason.empty())
       detail = std::format(": {}", reason);
-    return fail(error.token, StaticAssertionError{category, std::move(detail)});
+    const auto previous = error.prior_token.transform([&](u32 token) { return ast::Loc{item, token}; });
+    return std::unexpected(TranslationUnitError{{item, error.token}, previous,
+                                                StaticAssertionError{category, std::move(detail)}});
   }
   const auto predicate = scalar_truth_value(builder, *condition, ast::builtin(in, ast::Builtin::bool_));
 
@@ -1817,7 +1822,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return name_at(record_source(*definition).name_token);
     return std::nullopt;
   };
-  const LookupStructMember members{complete_record, compare_records, complete_struct_name, lookup_member, record_placement,
+  const auto note_designator = [&](u32 use, u32 declaration) {
+    result.layout_references.emplace_back(use, declaration);
+  };
+  const LookupStructMember members{complete_record, compare_records, complete_struct_name, note_designator,
+                                   lookup_member, record_placement,
                                    layout_type, member_offset};
   file_scope.lookup_member = members;
   // Only these targets have a distinct ABI record. On Darwin the
@@ -2554,9 +2563,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return nested_record(type);
         }
         return nested_record(result.records.back().type);
-      };
-      const auto note_designator = [&](u32 use, u32 declaration) {
-        result.layout_references.emplace_back(use, declaration);
       };
       const auto define_enumerators = [&](u32& cursor, const IntCallContext& context,
                                           LookupLocalTypes::PriorName prior, LookupLocalTypes::BindEnumerator bind) {

@@ -2271,6 +2271,7 @@ private:
       receiver = IntExpression{builder_.add(node, member_at - 1 - begin), record, info.category};
       arrow = false;
     }
+    if (generic_controller_) calls_->lookup_member->note_designator(member_at, member->declaration_token);
     const auto type = in_.canonical(sema::field_access_type(types, member->field, record));
     // N3096 §§6.5.2.1, 6.7.2.1/20. A flexible member decays at its
     // declared offset. Subscript scaling requires only the complete
@@ -2344,7 +2345,8 @@ private:
           (!admitted_call_pointer(in_, type) && !record_pointer(in_, type)))
         return reject(unsupported_context_member_type);
     } else if (scalar) {
-      if ((!integer && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type)) ||
+      if ((!integer && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type) &&
+           !(generic_controller_ && record_pointer(in_, type))) ||
           (sema::Types::is_volatile(type) && !(generic_controller_ && address_name_ == begin && integer)))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
@@ -2722,7 +2724,9 @@ private:
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       }
     }
-    if (left && ((generic_controller_ && address_name_ == begin) ||
+    // N3096 §§6.5.1.1 and 6.5.2.3. Check a grouped pointer
+    // receiver in the unevaluated controller just as under unary &.
+    if (left && (generic_controller_ ||
                  (unevaluated_ && measured_update_ && begin <= *measured_update_)) &&
         kind() == Tk::arrow && record_pointer(in_, left->type))
       return field_suffix(left, begin, depth, FieldUse::scalar);
