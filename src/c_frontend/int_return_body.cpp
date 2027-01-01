@@ -477,12 +477,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §§6.2.1, 6.7.10. Scalar initializers and returns
   // resolve names before conversion to the destination type.
   const bool int_body = ast::without_cv(function.ret) == ast::builtin(in, ast::Builtin::int_);
-  const auto call_context = [&](bool body_enumerators = false) {
+  // N3096 §§6.2.1, 6.6, 6.7.10. A designator index uses the
+  // same visible enumerators as an array bound or initializer.
+  const auto call_context = [&]() {
     IntCallContext calls{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, LookupIntObject{visible_linked_object}, std::nullopt,
                           statics ? statics->compatibility : ast::Compatibility::spec,
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
-                          !body_enumerators, va_list_parameter, lookup_enum_integer, lookup_tag,
+                          false, va_list_parameter, lookup_enum_integer, lookup_tag,
                           local_types ? std::optional{local_types->enum_tag} : std::nullopt};
     calls.block_enumerator.emplace(block_enumerator);
     return calls;
@@ -600,7 +602,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // objects share extent checks. Only an object consumes storage.
   const auto block_extent = [&](u32& pos, ast::u64 bytes) -> std::expected<ast::u64, IntReturnBodyError> {
     const auto at = pos;
-    const auto bound = constant_prefix(pos, call_context(true), unsupported_local_declarator,
+    const auto bound = constant_prefix(pos, call_context(), unsupported_local_declarator,
                                        unsupported_local_declarator);
     if (!bound) return std::unexpected(bound.error());
     const auto mode = statics ? statics->compatibility : ast::Compatibility::spec;
@@ -658,7 +660,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     };
     // N3096 §§6.2.1/7, 6.3.1.3, 6.7.10/12. Resolve a visible
     // enumerator at its own type before the assignment conversion.
-    auto calls = call_context(true);
+    auto calls = call_context();
     if (enum_call && in.types.is<ast::TEnum>(type)) calls.enum_call.emplace(*enum_call);
     calls.pending_literals = literals;
     calls.destination = type;
@@ -1502,7 +1504,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         slots.insert_or_assign(name, Binding{token - begin, value});
       };
       auto cursor = begin + at;
-      if (!local_types->define_enumerators(cursor, call_context(true), previous, publish))
+      if (!local_types->define_enumerators(cursor, call_context(), previous, publish))
         return failure(unsupported_local_declarator, at);
       const auto next = cursor - begin;
       return success(std::pair{builder.add(ast::DeclStmt{builder.list({})}, next - at), next});
@@ -1985,7 +1987,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.5.16.1, 6.8.6.4. A return converts as for
       // initialization. In particular the referent may gain const
       // after the slot read. Keep the return-specific error site.
-      auto calls = call_context(true);
+      auto calls = call_context();
       calls.destination = function.ret;
       const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at,
                                                 begin + semicolon_at, ResolveIntLocal{resolve}, &calls);
@@ -1998,7 +2000,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // A matching pointer call is already a prvalue of the destination type.
     // N3096 §§6.3.1.3, 6.8.6.4. Enumerator lookup yields the integer
     // operand. Convert to the nominal result as for an enum field store.
-    auto calls = call_context(true);
+    auto calls = call_context();
     calls.pending_literals = literals;
     if (allow_assigned_reads) calls.assigned_slot.emplace(assigned_slot);
     // A returned direct call checks enum formals against the same
@@ -2050,7 +2052,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return failure(expected_for_step_target, target_at);
     // N3096 §§6.2.1, 6.5.1, 6.8.3. Discarding the value does
     // not change lookup in a statement or a for clause.
-    auto calls = call_context(true);
+    auto calls = call_context();
     calls.pending_literals = literals;
     // N3096 §§6.3.2.2, 6.8.3. Only a full call statement discards
     // the nominal enum result. Check this independently of the
@@ -2175,7 +2177,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       -> std::expected<ast::NodeId, IntReturnBodyError> {
     // N3096 §§6.8.4.1, 6.8.5. Scalar conditions use ordinary names
     // regardless of the enclosing function's return type.
-    auto calls = call_context(true);
+    auto calls = call_context();
     // N3096 §§6.3.2.1, 6.5.2.3. Field reads use the same proof
     // as stores, independently of what the controlled statement does.
     if (allow_assigned_reads) calls.assigned_slot.emplace(assigned_slot);
@@ -2306,7 +2308,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         remaining_bypasses -= crossed;
         if (is_case) {
           // N3096 §6.8.4.2. Convert to the promoted controlling type.
-          const auto converted = constant_prefix(pos, call_context(true), unsupported_case_value,
+          const auto converted = constant_prefix(pos, call_context(), unsupported_case_value,
                                                  expected_case_colon, selection->type);
           if (!converted) return std::unexpected(converted.error());
           value = *converted;
@@ -2381,7 +2383,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (kind(at + 1) != l_paren) return failure(expected_switch_open_paren, at + 1);
       const auto close = clause_end(at + 2);
       if (kind(close) != r_paren) return failure(expected_switch_close_paren, close);
-      const auto calls = call_context(true);
+      const auto calls = call_context();
       const auto test = analyze_int_expression(in, builder, target, region, begin + at + 2, begin + close,
                                                ResolveIntLocal{resolve}, &calls);
       if (!test) return std::unexpected(expression_error(test.error()));
