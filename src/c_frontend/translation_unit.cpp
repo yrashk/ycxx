@@ -1004,9 +1004,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return a.name == b.name && a.bit_width == b.bit_width &&
            a.written_alignment == b.written_alignment && in.same_type(a.type, b.type);
   };
+  // Distinguish repeated tagless definitions even when both claim
+  // the same object name. Unrelated names do not shift this ordinal.
+  std::unordered_map<ast::NameId, u32> unnamed_object_ordinals;
+  const auto file_record_definition = [&](u32 keyword) {
+    return (kind(keyword) == kw_struct || kind(keyword) == kw_union) &&
+           kind(keyword + (kind(keyword + 1) == identifier ? 2 : 1)) == l_brace;
+  };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
-                                     const auto& function_type, const IntCallContext* block = nullptr)
+                                     const auto& function_type, const IntCallContext* block = nullptr,
+                                     ast::QualType* object_base = nullptr)
       -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
@@ -1402,13 +1410,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         parent = ast::mix(*parent, u32(records.size()));
         name_token = pos - 1;
       } else if (kind(name_token) != identifier) return failure(name_token, unsupported_member_declarator);
-    } else if (!parent) {
+    } else if (!parent && !object_base) {
       if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
       ++pos;
     }
+    auto scope = parent;
+    if (object_base && !tagged) {
+      if (kind(pos) != identifier) return failure(pos, unsupported_record_use);
+      name_token = pos;
+      const auto domain = ast::mix(ast::seed("ycxx.c23.unnamed_record_object"), owner);
+      scope = ast::mix(domain, unnamed_object_ordinals[name_at(pos)]++);
+    }
     const auto entity = binding ? binding->entity : record_entity(
-        kind(name_token) == r_brace ? in.names.intern("") : name_at(name_token), false, is_union, parent);
+        kind(name_token) == r_brace ? in.names.intern("") : name_at(name_token), false, is_union, scope);
     const auto type = types.class_type(entity);
+    // A compatible repeated definition need not append another shape.
+    // Hand back its actual type before the early exit below.
+    if (object_base) *object_base = type;
     bool repeated = false;
     if (const auto prior = completed.find(entity); tagged && prior != completed.end()) {
       repeated = true;
@@ -1450,6 +1468,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!bound) return std::unexpected(bound.error());
       alias = *bound;
     }
+    // A completion or compatible redefinition refers to the same tag
+    // as its first declaration, even if no additional shape is emitted.
+    if (!parent && binding && binding->first != name_token)
+      result.record_type_uses.emplace_back(name_token, binding->first);
     if (repeated) {
       if (alias != ast::EntityId::none)
         records.push_back({type, alias, keyword, name_token, {}, std::nullopt, alias_token, is_union});
@@ -1792,8 +1814,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
   const auto parse_prototype = [&](u32& cursor, ast::QualType return_type, ast::NameId owner_name,
-                                   bool allow_grouped_callback = false)
+                                   PrototypeForm form = PrototypeForm::ordinary)
       -> std::expected<DirectPrototype, TranslationUnitError> {
+    const bool allow_grouped_callback = form != PrototypeForm::ordinary;
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
     // hide outer names. Their adjusted types are available to sizeof.
     std::vector<ast::LocalRec> bound_locals;
@@ -1912,7 +1935,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
                                             LookupPrototypeTypedef{prototype_typedef}, ResolveParameterRows{resolve_rows},
-                                            LookupPrototypeStruct{parameter_tag}, allow_grouped_callback,
+                                            LookupPrototypeStruct{parameter_tag}, form,
                                             NominalTypedefSite{nominal_typedef_site}, prototype_va_list);
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
@@ -2097,7 +2120,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                     const std::optional<AlwaysInlinePrefix>& always_inline,
                                     const std::optional<PrototypeStructTagUse>& return_struct_tag,
                                     const std::optional<PrototypeTypedefUse>& return_record_typedef,
-                                    const std::optional<PrototypeTypedefUse>& return_enum_typedef)
+                                    const std::optional<PrototypeTypedefUse>& return_enum_typedef, PrototypeForm form)
       -> std::expected<void, TranslationUnitError> {
     const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
     const auto name = name_at(name_token);
@@ -2111,8 +2134,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto alias = typedefs.find(name); alias != typedefs.end())
       return failure(name_token, ordinary_name_conflict, alias->second.at);
 
-    auto prototype = parse_prototype(pos, return_type, name, true);
+    auto prototype = parse_prototype(pos, return_type, name, form);
     if (!prototype) return std::unexpected(prototype.error());
+    if (form == PrototypeForm::returning_callback)
+      return_type = in.types.get<ast::TFunction>(prototype->function_type).ret;
     std::vector<GnuFormat> formats;
     std::optional<FunctionAsmLabel> asm_label;
     if (kind(pos) == kw_asm) {
@@ -3018,8 +3043,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       pos += 3;
       continue;
     }
-    const bool tagless = type_keyword != pos && record_keyed && kind(type_keyword + 1) == l_brace;
-    if (tagless || (tagged && kind(type_keyword + 2) == l_brace)) {
+    if (type_keyword != pos && file_record_definition(type_keyword)) {
       if (const auto record = record_definition(pos, type_keyword, result.records, std::nullopt, bind_function_type);
           !record)
         return std::unexpected(record.error());
@@ -3202,9 +3226,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         continue;
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
+      } else if (!is_typedef && file_record_definition(pos)) {
+        break;
       } else if ((token == kw_struct || (token == kw_union &&
                   (is_typedef || kind(pos + 2) == kw_const || (kind(pos + 2) == identifier &&
-                   (kind(pos + 3) == l_paren || kind(pos + 3) == equal)))) ||
+                   (kind(pos + 3) == l_paren || kind(pos + 3) == equal || declarator_end(pos + 3))))) ||
                   (!is_typedef && token == kw_enum)) && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_register) {
@@ -3240,19 +3266,43 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.2/4, 6.7, 6.9.2. A bare extern declaration
     // needs no layout. Its eventual initializer requires a complete
     // type at the definition, even when that definition says extern.
-    const auto record_object_name = [&](u32 token, bool first_declarator, ast::QualType type) {
+    const auto record_object_name = [&](u32 token, ast::QualType type) {
       if (kind(token) != identifier) return false;
       if (kind(token + 1) == equal || kind(token + 1) == l_square) return true;
-      if (!first_declarator || kind(token + 1) != semi) return false;
+      if (!declarator_end(token + 1)) return false;
       if (storage == ast::Storage::extern_) return true;
-      // N3096 §6.9.2. A complete, writable structure can use the
+      // N3096 §6.9.2. A complete, writable record can use the
       // same compact tentative storage as other uninitialized objects.
       return specifiers.qualifiers() == ast::Cv::none && ast::cv_of(in.canonical(type)) == ast::Cv::none &&
-             visible_record(type);
+             visible_record(type, true);
+    };
+    // N3096 §§6.7.2.3, 6.7.6.1. Recognize the same object
+    // declarator after a definition, a first tag use or a typedef.
+    const auto pointer_object = [&](u32 at) {
+      return kind(at) == star && kind(at + 1) == identifier && kind(at + 2) == semi;
     };
     std::optional<PrototypeStructTagUse> return_struct_tag;
     const bool enum_tag = kind(pos) == kw_enum;
-    if (enum_tag) {
+    // N3096 §§6.7, 6.7.2.1, 6.7.2.3. A record definition supplies
+    // a declaration specifier. Its declarators share the ordinary
+    // object path and see the completed layout from this point on.
+    const bool defines_record = !is_typedef && file_record_definition(pos);
+    if (defines_record) {
+      if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
+      const auto keyword = pos;
+      ast::QualType base{};
+      if (const auto parsed = record_definition(pos, keyword, result.records, std::nullopt, bind_function_type,
+                                                nullptr, &base); !parsed)
+        return std::unexpected(parsed.error());
+      if (kind(pos) == semi) {
+        if (keyword != begin) return failure(keyword, unsupported_record_use);
+        ++pos;
+        continue;
+      }
+      if (!record_object_name(pos, base) && !(kind(keyword) == kw_struct && pointer_object(pos)))
+        return failure(pos, unsupported_record_use);
+      *type = in.qualified(base, specifiers.qualifiers());
+    } else if (enum_tag) {
       // N3096 §§6.2.3, 6.7.2.3, 6.7.6.3. A result tag uses the
       // tag namespace. As for a field, retain the reference separately
       // from the ordinary typedef namespace and the canonical type.
@@ -3295,13 +3345,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (factory && tag.first != token) result.result_struct_tags.push_back({token, tag.first});
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
+        // N3096 §6.7.2.3. An extern record or a pointer object
+        // can introduce its own incomplete tag at file scope.
+        if ((storage == ast::Storage::extern_ && kind(pos) == identifier && declarator_end(pos + 1)) ||
+            (kind(keyword) == kw_struct && pointer_object(pos)))
+          publish_forward(keyword, bind_tag(token));
         const auto tag = prototype_struct(token, kind(keyword));
-        if (kind(pos) != star && !(tag && record_object_name(pos, true, tag->type)) &&
+        if (kind(pos) != star && !(tag && record_object_name(pos, tag->type)) &&
             !(kind(pos) == identifier && kind(pos + 1) == l_paren && tag))
           return failure(pos, unsupported_record_return_type);
         if (!tag) return failure(token, kind(pos) == star ? unknown_return_struct_tag : unsupported_record_use);
         *type = in.qualified(tag->type, specifiers.qualifiers());
-        return_struct_tag = PrototypeStructTagUse{token, tag->declaration_token};
+        if (tag->declaration_token != token)
+          return_struct_tag = PrototypeStructTagUse{token, tag->declaration_token};
       }
     }
     if (!*type) return failure(pos, missing_type_specifier);
@@ -3340,7 +3396,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
     // separately from the nominal result or pointee type.
     std::optional<PrototypeTypedefUse> return_record_typedef;
-    if ((record_alias || record_pointer(in, **type)) && !is_typedef && !return_struct_tag) {
+    if ((record_alias || record_pointer(in, **type)) && !is_typedef && !tag_specifier) {
       if (!alias_specifier) return failure(begin, unsupported_record_use);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
       return_record_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
@@ -3526,11 +3582,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       // N3096 §6.7.8/3. A typedef preserves structure identity, even
       // without a tag. Only definitions require the visible layout.
-      const bool initialized_union = record_kind == kw_union && kind(pos + 1) == equal;
-      const bool record_object = record_alias && (initialized_union || struct_referent(base_type, true)) &&
-                                 record_object_name(pos, declarator == first, base_type);
-      if (record_object && declarator == first && return_record_typedef)
-        result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
+      const bool record_object = record_alias && record_object_name(pos, base_type);
       const bool record_result = direct && (return_record_typedef || return_struct_tag);
       if (record_alias && !record_object && !record_result) {
         const bool direct_pointer = kind(pos + 1) == identifier &&
@@ -3540,6 +3592,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos) != star) return failure(pos, unsupported_record_return_type);
         if (kind(pos + 1) != identifier && !grouped_function_name(pos + 1))
           return failure(pos + 1, unsupported_declarator);
+      }
+      // N3096 §6.7.6.3. Only a file-scope function declarator
+      // may opt into this form. Keep the parser at its real name so
+      // both parameter lists are consumed once, in source order.
+      const bool factory = kind(pos) == l_paren && kind(pos + 1) == star &&
+                           kind(pos + 2) == identifier && kind(pos + 3) == l_paren;
+      if (factory) {
+        const auto leaf = in.canonical(object_type);
+        if (ast::cv_of(leaf) != ast::Cv::none || !ast::builtin_of(in, leaf))
+          return failure(pos, unsupported_declarator);
+        pos += 2;
       }
       const auto site = file_name(object_type, declarator == first ? expected_function_name : expected_object_declarator);
       if (!site) return std::unexpected(site.error());
@@ -3553,7 +3616,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // The request changes storage placement only, never the tag.
         u32 natural = 0;
         if (record_object) {
-          const auto* definition = visible_record(canonical, initialized_union);
+          const auto* definition = visible_record(canonical, true);
           if (!definition || definition->copy_limits.flexible)
             return failure(alignment->token, unsupported_aligned_object);
           natural = definition->placement.align;
@@ -3566,20 +3629,19 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (alignment->bytes && alignment->bytes < natural)
           return failure(alignment->token, alignment_below_natural);
       }
-      // N3096 §§6.7.6.1, 6.9.2. A declaration alone needs neither a
-      // pointee layout nor a supported load. Keep the ordinary object
-      // group and its checks for type, linkage and name conflicts.
-      const bool extern_pointer = declarator == first && storage == ast::Storage::extern_ && kind(pos + 1) == semi &&
-          kind(declarator) == star && *site == declarator + 1 &&
-          (record_alias || ast::builtin_of(in, base_type).has_value());
+      // N3096 §§6.2.5, 6.7.6.1, 6.9.2. A pointer is complete even
+      // before its referent. Tentative pointers use scalar zero-fill.
+      const bool bare_pointer = declarator == first && pointer_object(declarator) &&
+          ((storage == ast::Storage::extern_ && (record_alias || ast::builtin_of(in, base_type).has_value())) ||
+           record_kind == kw_struct);
       const bool literal_pointer = record_alias && !record_object && kind(pos + 1) == equal &&
                                    record_pointer(in, object_type);
-      if (record_alias && !record_object && !is_function && !extern_pointer && !literal_pointer)
+      if (record_alias && !record_object && !is_function && !bare_pointer && !literal_pointer)
         return failure(*site, unsupported_record_use);
-      if ((record_object || literal_pointer) && return_struct_tag && declarator == first)
-        result.record_type_uses.emplace_back(return_struct_tag->use_token, return_struct_tag->declaration_token);
-      if (literal_pointer && return_record_typedef && declarator == first)
-        result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
+      if ((record_object || literal_pointer || bare_pointer) && declarator == first) {
+        const auto& spelling = return_struct_tag ? return_struct_tag : return_record_typedef;
+        if (spelling) result.record_type_uses.emplace_back(spelling->use_token, spelling->declaration_token);
+      }
       if (always_inline && !is_function)
         return failure(always_inline->introducer, unsupported_gnu_always_inline_position);
       if (inline_sites && !is_function) return failure(inline_sites->front(), inline_requires_function);
@@ -3601,7 +3663,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (array_alias) return failure(pos, unsupported_declarator);
         const auto function = analyze_function(object_type, storage, *site, declarator == first ? written_begin : declarator,
                                                declarator == first, inline_sites, always_inline, return_struct_tag,
-                                               return_record_typedef, return_enum_typedef);
+                                               return_record_typedef, return_enum_typedef,
+                                               factory ? PrototypeForm::returning_callback : PrototypeForm::direct);
         if (!function) return std::unexpected(function.error());
         if (kind(pos - 1) == comma) continue;
         break;
@@ -3712,7 +3775,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto canonical = in.canonical(object_type);
       // N3096 §§6.7.8, 6.9.2. Admit callback typedef objects without
       // admitting function pointers to the object arithmetic domain.
-      if (!array && !extern_pointer && !literal_pointer && !record_object && !callback &&
+      if (!array && !bare_pointer && !literal_pointer && !record_object && !callback &&
           !admitted_scalar_object(in, canonical))
         return failure(pos, unsupported_declarator);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).
@@ -3829,9 +3892,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Charge the final tentative definition once. An explicit initializer
     // has already paid for the complete image, including trailing padding.
     if (object.first_tentative && !object.initializer && types.is_class(object.type)) {
-      const auto* record = visible_record(object.type);
-      if (!record || record->placement.size > remaining_table_bytes)
-        return failure(*object.first_tentative, static_record_budget_exceeded);
+      const auto* record = visible_record(object.type, true);
+      if (!record) return failure(*object.first_tentative, unsupported_record_use);
+      if (record->placement.size > remaining_table_bytes)
+        return failure(*object.first_tentative, record->union_ ? static_union_budget_exceeded
+                                                               : static_record_budget_exceeded);
       remaining_table_bytes -= record->placement.size;
     }
     if (!in.types.is<ast::TArray>(object.type)) continue;
@@ -4254,6 +4319,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_callback_null_cast:
         return "C typed callback null needs a visible unqualified function pointer typedef";
       case nonzero_callback_null_cast: return "C callback null cast currently requires a zero integer literal";
+      case incomplete_pointer_arithmetic: return "C pointer arithmetic requires a complete pointed-to object type";
       case incompatible_record_pointer_types: return "C equality compares pointers to incompatible record types";
       case incompatible_callback_pointer_types: return "incompatible C function pointer types in callback comparison";
       case incomplete_structure_destination: return "C structure assignment requires a complete destination type";

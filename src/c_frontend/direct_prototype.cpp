@@ -37,7 +37,8 @@ public:
         resolve_rows_(resolve_rows), lookup_struct_(lookup_struct), context_(context),
         nominal_typedef_site_(nominal_typedef_site), builtin_va_list_(builtin_va_list) {}
 
-  std::expected<DirectPrototype, DirectPrototypeError> parse(ast::QualType ret, ast::Compatibility mode) {
+  std::expected<DirectPrototype, DirectPrototypeError> parse(ast::QualType ret, ast::Compatibility mode,
+                                                               bool returns_callback = false) {
     if (!take(Tk::l_paren)) return failure(PrototypeProblem::expected_open_paren, token());
     if (ast::is_array(in_, ret) || ast::is_function(in_, ret))
       return failure(PrototypeProblem::invalid_return_type, first_token_);
@@ -77,7 +78,19 @@ public:
     }
     if (!take(Tk::r_paren)) return failure(PrototypeProblem::expected_close_paren, token());
 
-    const bool definition = kind() == Tk::l_brace;
+    // N3096 §§6.2.1, 6.7.6.1, 6.7.6.3. In (*pick(int n))(int),
+    // the two function derivations have separate prototype scopes.
+    // Only pick owns the subsequent body (§6.9.1/9 and fn 206).
+    if (returns_callback) {
+      if (!take(Tk::r_paren)) return failure(PrototypeProblem::expected_close_paren, token());
+      const auto open = token();
+      const auto child = callback_prototype(pos_, ret, mode, lookup_typedef_);
+      if (!child) return std::unexpected(child.error());
+      if (in_.types.get<ast::TFunction>(child->function_type).variadic)
+        return failure(PrototypeProblem::unsupported_callback_signature, open);
+      ret = ast::pointer_to(in_, child->function_type);
+    }
+    const bool definition = context_ != PrototypeContext::callback && kind() == Tk::l_brace;
     if (definition || variadic) {
       for (const auto& parameter : parameters) {
         if (parameter.written_va_list)
@@ -164,6 +177,21 @@ private:
     return failure(PrototypeProblem::unsupported_array_bound, token());
   }
 
+  std::expected<DirectPrototype, DirectPrototypeError> callback_prototype(
+      u32 offset, ast::QualType ret, ast::Compatibility mode,
+      std::optional<LookupPrototypeTypedef> lookup) {
+    const auto prototype_open = first_token_ + offset;
+    PrototypeParser nested(in_, tokens_.subspan(offset), prototype_open,
+                           lookup, std::nullopt, std::nullopt,
+                           PrototypeContext::callback, nominal_typedef_site_, builtin_va_list_);
+    auto prototype = nested.parse(ret, mode);
+    if (!prototype) return prototype;
+    if (!supported_scalar_prototype(in_, prototype->function_type))
+      return failure(PrototypeProblem::unsupported_callback_signature, prototype_open);
+    pos_ = prototype->next_token - first_token_;
+    return prototype;
+  }
+
   std::expected<ParameterDeclaration, DirectPrototypeError> read_grouped_callback(
       u32 begin, ast::QualType ret, ast::Compatibility mode, const GroupedFunctionPointer& group) {
     if (group.restricted)
@@ -178,15 +206,8 @@ private:
       if (!lookup_typedef_ || names_.contains(tokens_[use - first_token_].payload)) return std::nullopt;
       return (*lookup_typedef_)(use);
     };
-    PrototypeParser nested(in_, tokens_.subspan(group.prototype_open), prototype_open,
-                           LookupPrototypeTypedef{visible_typedef}, std::nullopt, std::nullopt,
-                           PrototypeContext::callback, nominal_typedef_site_, builtin_va_list_);
-    auto prototype = nested.parse(ret, mode);
-    if (!prototype)
-      return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, prototype.error());
-    if (!supported_scalar_prototype(in_, prototype->function_type))
-      return failure(PrototypeProblem::unsupported_callback_signature, prototype_open);
-    pos_ = prototype->next_token - first_token_;
+    auto prototype = callback_prototype(group.prototype_open, ret, mode, LookupPrototypeTypedef{visible_typedef});
+    if (!prototype) return std::unexpected(prototype.error());
 
     // N3096 §§6.7.6.1, 6.7.6.3/14. Qualify the parameter object
     // independently of the nested function's return type.
@@ -482,12 +503,12 @@ std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     ast::Interners& in, ast::QualType return_type, ast::Compatibility compatibility,
     std::span<const Tok> tokens, u32 first_token, std::optional<LookupPrototypeTypedef> lookup_typedef,
     std::optional<ResolveParameterRows> resolve_rows, std::optional<LookupPrototypeStruct> lookup_struct,
-    bool allow_grouped_callback, std::optional<NominalTypedefSite> nominal_typedef_site,
+    PrototypeForm form, std::optional<NominalTypedefSite> nominal_typedef_site,
     std::optional<ast::QualType> builtin_va_list) {
-  const auto context = allow_grouped_callback ? PrototypeContext::direct_declaration : PrototypeContext::ordinary;
+  const auto context = form == PrototypeForm::ordinary ? PrototypeContext::ordinary : PrototypeContext::direct_declaration;
   return PrototypeParser(in, tokens, first_token, lookup_typedef, resolve_rows, lookup_struct, context,
                          nominal_typedef_site, builtin_va_list)
-      .parse(return_type, compatibility);
+      .parse(return_type, compatibility, form == PrototypeForm::returning_callback);
 }
 
 }  // namespace ycxx::c23

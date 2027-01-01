@@ -48,6 +48,9 @@ title = "Program structure"
 scope = "leaf"
 owner = 3419
 tests = [
+  "returned-callback-abi/direct-caller/apply.run.c",
+  "returned-callback-abi/direct-provider/apply.run.c",
+  "opaque-pointer-objects/ordered/extern.run.c",
   "ordered-enums/enum-provider/echo.run.c",
   "ordered-enums/int-provider/echo.run.c",
   "first-native/link/c-to-c/increment.run.c",
@@ -291,6 +294,8 @@ title = "Scopes of identifiers, type names, and compound literals"
 scope = "leaf"
 owner = 3420
 tests = [
+  "returned-callback-definitions/inner.reject.c",
+  "returned-callback-definitions/shadow.reject.c",
   "alias-objects/for-scope.run.c",
   "alias-objects/hidden.run.c",
   "alias-parameters/callback-hidden.reject.c",
@@ -642,6 +647,12 @@ title = "Linkages of identifiers"
 scope = "leaf"
 owner = 3420
 tests = [
+  "inline-record-storage/declaration.run.c",
+  "inline-record-storage/inherited.run.c",
+  "inline-record-storage/internal.run.c",
+  "inline-record-storage/linkage.reject.c",
+  "inline-record-storage/repeated.run.c",
+  "inline-record-storage/tentative.run.c",
   "address-offsets/imported.run.c",
   "block-address/imported.run.c",
   "block-array/alias.run.c",
@@ -1154,6 +1165,12 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "returned-callback-declarations/nested.reject.c",
+  "returned-callback-declarations/outer.reject.c",
+  "returned-callback-declarations/repeats.accept.c",
+  "inline-record-pointer/repeated-clang.run.c",
+  "inline-record-pointer/repeated-gcc.run.c",
+  "inline-record-pointer/repeated-spec.run.c",
   "ordered-enums/enum-provider/echo.run.c",
   "ordered-enums/int-provider/echo.run.c",
   "enum-result-definitions/unsigned-guard.run.c",
@@ -2976,6 +2993,9 @@ scope = "leaf"
 owner = 3419
 related = [3421, 3424]
 tests = [
+  "returned-callback-abi/arity.reject.c",
+  "returned-callback-abi/direct-caller/apply.run.c",
+  "returned-callback-abi/direct-provider/apply.run.c",
   "ordered-enums/enum-provider/echo.run.c",
   "ordered-enums/int-provider/echo.run.c",
   "byte-range/discard-byte-const.reject.c",
@@ -4019,6 +4039,7 @@ title = "Unary arithmetic operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "opaque-pointer-objects/negate.run.c",
   "bit-precise/promotions-and-conversions.run.c",
   "callback-negation/guards.run.c",
   "enum-constants/signed.accept.c",
@@ -4418,6 +4439,7 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined"]
 tests = [
+  "opaque-pointer-objects/arithmetic.reject.c",
   "address-offsets/array.run.c",
   "address-offsets/imported.run.c",
   "address-offsets/scalar.run.c",
@@ -4577,6 +4599,11 @@ title = "Equality operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "opaque-pointer-objects/distinct.reject.c",
+  "opaque-pointer-objects/equal.run.c",
+  "opaque-pointer-objects/nonzero.reject.c",
+  "opaque-pointer-objects/ordered/extern.run.c",
+  "opaque-pointer-objects/reversed.run.c",
   "array-address/conditional.run.c",
   "array-address/effects.run.c",
   "array-address/qualified.run.c",
@@ -6251,6 +6278,17 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "inline-union-tagless/distinct.reject.c",
+  "inline-union-tagless/excess.reject.c",
+  "inline-union-tagless/tagless-union.run.c",
+  "inline-union-tagless/tagless.run.c",
+  "inline-union-tagless/union-inline.run.c",
+  "inline-struct-object/designated.run.c",
+  "inline-struct-object/duplicate.reject.c",
+  "inline-struct-object/reuse.run.c",
+  "inline-struct-object/tagged.run.c",
+  "inline-struct-object/typedef.run.c",
+  "inline-struct-object/unknown.reject.c",
   "declarations/alias_rebinding/completion.accept.c",
   "declarations/alias_rebinding/incomplete.reject.c",
   "declarations/alias_rebinding/layout.accept.c",
@@ -6723,6 +6761,13 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "opaque-pointer-objects/first-extern.run.c",
+  "opaque-pointer-objects/first-kind.reject.c",
+  "opaque-pointer-objects/first-static.run.c",
+  "opaque-pointer-objects/first-tentative.run.c",
+  "extern-record-introduction/completion.run.c",
+  "extern-record-introduction/union-completion.run.c",
+  "extern-record-introduction/wrong-kind.reject.c",
   "alias-parameters/completion.accept.c",
   "alias-parameters/distinct.reject.c",
   "alias-results/completion.accept.c",
@@ -7265,6 +7310,10 @@ title = "Pointer declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "inline-record-pointer/compatible.run.c",
+  "inline-record-pointer/conflict.reject.c",
+  "inline-record-pointer/ordered-pointer/opaque.run.c",
+  "inline-record-pointer/pointer.run.c",
   "alias-parameters/callback-const.reject.c",
   "alias-parameters/const.reject.c",
   "alias-parameters/qualified.accept.c",
@@ -7911,6 +7960,8 @@ title = "Function declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "returned-callback-declarations/missing.reject.c",
+  "returned-callback-declarations/repeats.accept.c",
   "enum-tag-formals/constant.reject.c",
   "enum-tag-formals/spaces.run.c",
   "enum-tag-formals/visible.run.c",
@@ -8818,6 +8869,12 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "inline-struct-object/designated.run.c",
+  "inline-struct-object/duplicate.reject.c",
+  "inline-struct-object/reuse.run.c",
+  "inline-struct-object/tagged.run.c",
+  "inline-struct-object/typedef.run.c",
+  "inline-struct-object/unknown.reject.c",
   "address-offsets/array.run.c",
   "address-offsets/block.run.c",
   "address-offsets/imported.run.c",
@@ -9923,6 +9980,7 @@ title = "The if statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "opaque-pointer-objects/condition.run.c",
   "expressions/assigned-record-index/count.run.c",
   "expressions/assigned_buffer_field/guard.run.c",
   "expressions/assigned_field_condition/poll.run.c",
@@ -10186,6 +10244,8 @@ title = "The return statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "returned-callback-definitions/select.run.c",
+  "returned-callback-definitions/signature.reject.c",
   "declarations/automatic-enum-objects/values.run.c",
   "declarations/enum-provider/provider.run.c",
   "declarations/record-result-definitions/bare.reject.c",
@@ -10335,6 +10395,8 @@ scope = "leaf"
 owner = 3419
 tags = ["unspecified"]
 tests = [
+  "returned-callback-definitions/immediate.run.c",
+  "returned-callback-definitions/select.run.c",
   "enum-result-definitions/after.run.c",
   "enum-result-definitions/before.run.c",
   "enum-result-definitions/bridge-clang.accept.c",
@@ -10429,6 +10491,27 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "opaque-pointer-objects/condition.run.c",
+  "opaque-pointer-objects/equal.run.c",
+  "opaque-pointer-objects/ordered/extern.run.c",
+  "union-object-grouping/alias-zero.run.c",
+  "union-object-grouping/duplicate.reject.c",
+  "union-object-grouping/group.run.c",
+  "union-object-grouping/union-alias.run.c",
+  "union-object-grouping/union-extern.run.c",
+  "union-object-grouping/union-tag.run.c",
+  "union-object-grouping/union-tentative.run.c",
+  "inline-record-lists/array.run.c",
+  "inline-record-lists/duplicate.reject.c",
+  "inline-record-lists/excess.reject.c",
+  "inline-record-lists/multiple.run.c",
+  "inline-record-lists/outside.reject.c",
+  "inline-record-storage/declaration.run.c",
+  "inline-record-storage/inherited.run.c",
+  "inline-record-storage/internal.run.c",
+  "inline-record-storage/linkage.reject.c",
+  "inline-record-storage/repeated.run.c",
+  "inline-record-storage/tentative.run.c",
   "block-array/first.run.c",
   "block-array/inherited.run.c",
   "block-array/mixed.run.c",

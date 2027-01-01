@@ -1926,9 +1926,9 @@ void direct_call_statements() {
 
   // #4833. N3096 §6.5.2.2. Even a plain argument read is not
   // sequenced after the call producing the function pointer.
-  {
-    constexpr std::string_view text =
-        "typedef int (*Action)(int); Action pick(void); int apply(int n) { return pick()(n); }";
+  for (const std::string_view text : {
+           "typedef int (*Action)(int); Action pick(void); int apply(int n) { return pick()(n); }",
+           "int (*pick(void))(int x); int apply(int n) { return pick()(n); }"}) {
     const auto input = pp::preprocess(session, text, file);
     const auto tu = analyze(input.region);
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
@@ -2903,6 +2903,113 @@ void nested_pointer_objects() {
       check(tokens.diags.empty() && result && result->functions.size() == 1 &&
             result->functions.front().declaration.type == type, code);
     }
+  }
+}
+
+// #4964–#4966. N3096 §§6.2.1, 6.2.7, 6.7.6.3, 6.8.6.4 and 6.9.1.
+void direct_callback_results() {
+  constexpr auto file = "/c23-unit/returned-callback.c";
+  const auto& target = ast::x86_64_linux;
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(file), ast::ItemId{1}, region, &arena);
+    };
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto callback = ast::function_type(in, integer, std::array{integer}, {.linkage = ast::LangLinkage::c});
+    const auto pointer = ast::pointer_to(in, callback);
+    const auto factory = ast::function_type(in, pointer, std::array{integer}, {.linkage = ast::LangLinkage::c});
+
+    // The name in the returned prototype cannot hide the function in the body.
+    for (bool direct_first : {false, true}) {
+      const std::string prefix = "typedef int (*Action)(int); int twice(int); ";
+      const std::string body = "int (*pick(int n))(int twice) { if (n) return twice; return nullptr; } ";
+      const std::string proto = "Action pick(int); ";
+      const auto text = prefix + (direct_first ? body + proto : proto + body);
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->functions.size() != 3 || !unit->objects.empty()) return false;
+        const auto& functions = unit->functions;
+        for (unsigned i : {1u, 2u}) {
+          const auto& fn = functions[i];
+          if (fn.declaration.type != factory || fn.group.visible.type != factory ||
+              fn.declaration.linkage != ast::Linkage::external || fn.group.identity != functions[1].group.identity ||
+              fn.declaration.entity != functions[1].declaration.entity || fn.written_parameters.size() != 1 ||
+              input.region.site(fn.group.visible.at.offset).offset != (i == 1 ? text.find("pick") : text.rfind("pick")))
+            return false;
+        }
+        const auto& fn = functions[direct_first ? 1 : 2];
+        if (!fn.definition || !fn.written_parameters.front().name ||
+            input.region.site(*fn.written_parameters.front().name).offset != text.find("n))(int twice)")) return false;
+        const auto locals = in.seqs.elements(fn.definition->body.locals);
+        const auto& tree = in.ast;
+        if (locals.size() != 1 || locals.front().type != integer || in.names.spelling(locals.front().name) != "n" ||
+            !tree.is<ast::Compound>(fn.definition->body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.definition->body.tree).stmts);
+        if (stmts.size() != 2 || !tree.is<ast::If>(stmts.front().id) || !tree.is<ast::Return>(stmts.back().id))
+          return false;
+        const auto early = tree.get<ast::If>(stmts.front().id).then_.id;
+        if (!tree.is<ast::Return>(early)) return false;
+        const auto yes = tree.get<ast::Return>(early).value.id;
+        const auto no = tree.get<ast::Return>(stmts.back().id).value.id;
+        if (!tree.is<ast::ImplicitConversion>(yes) || !tree.is<ast::ImplicitConversion>(no)) return false;
+        const auto decay = tree.get<ast::ImplicitConversion>(yes);
+        const auto null = tree.get<ast::ImplicitConversion>(no);
+        return decay.conversion == ast::ConversionKind::function_to_pointer && in.same_type(decay.info.type, pointer) &&
+               tree.is<ast::DeclRef>(decay.operand.id) &&
+               tree.get<ast::DeclRef>(decay.operand.id).entity == functions.front().declaration.entity &&
+               null.conversion == ast::ConversionKind::null_pointer && in.same_type(null.info.type, pointer);
+      };
+      check(inspect(), text);
+    }
+
+    // The typedef is visible again in the returned prototype and the following declaration.
+    constexpr std::string_view scopes =
+        "typedef long Rank; typedef int (*F)(long); int (*pick(int Rank))(Rank Rank); F pick(int); Rank next(void);";
+    const auto words = pp::preprocess(session, scopes, file);
+    const auto unit = analyze(words.region);
+    const auto rank = ast::builtin(in, ast::Builtin::long_);
+    const auto ranked = ast::function_type(in, integer, std::array{rank}, {.linkage = ast::LangLinkage::c});
+    const auto expected = ast::function_type(in, ast::pointer_to(in, ranked), std::array{integer},
+                                              {.linkage = ast::LangLinkage::c});
+    check(words.diags.empty() && unit && unit->functions.size() == 3 &&
+          unit->functions[0].declaration.type == unit->functions[1].declaration.type &&
+          unit->functions[0].declaration.type == expected &&
+          in.canonical(unit->functions.back().written_return_type) == rank, scopes);
+
+    for (const std::string_view text : {
+             "typedef int (*F)(long); F pick(int); int (*pick(int))(int);",
+             "int (*pick(int))(int); typedef int (*F)(int); F pick(long);",
+             "int (*pick(void))(int); long (*pick(void))(int);"}) {
+      const auto input = pp::preprocess(session, text, file);
+      const auto result = analyze(input.region);
+      const auto* error = result ? nullptr : std::get_if<c23::FunctionDeclarationError>(&result.error().failure);
+      check(input.diags.empty() && error && error->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+            input.region.site(result.error().at.offset).offset == text.rfind("pick") && result.error().previous &&
+            input.region.site(result.error().previous->offset).offset == text.find("pick"), text);
+    }
+    const auto reject = [&](std::string_view text, std::string_view marker) {
+      const auto input = pp::preprocess(session, text, file);
+      const auto result = analyze(input.region);
+      check(input.diags.empty() && !result && result.error().at.offset < input.region.tokens.size() &&
+            input.region.site(result.error().at.offset).offset == text.rfind(marker), text);
+    };
+    reject("int (*pick(void))(int x, int x);", "x");
+    reject("typedef int T; int (*pick(int n))(int T, T arg);", "T arg");
+    reject("int (*pick(void))(int, );", ")");
+    reject("int (*pick(void);", ";");
+    reject("int (*pick(void))(int;", ";");
+    reject("int (*pick(int n))(int inner) { return inner; }", "inner");
+    reject("int wrong(long); int (*pick(void))(int) { return wrong; }", "wrong");
+    reject("int (*pick(void))(int) { return 1; }", "1");
   }
 }
 
@@ -4422,7 +4529,147 @@ void file_scope_extern_pointer_objects() {
             hidden.initializer->definition_token == hidden.first_token,
             "preserve the nominal type, declared CV, definition sites and inherited internal linkage");
     }
+    // #4954–#4957. N3096 §§6.7, 6.7.2.3, 6.7.10 and 6.9.2.
+    // The storage class belongs to the objects. A later declaration
+    // using the same tag declares a separate externally linked object.
+    constexpr std::string_view list =
+        "static struct Pair { int x; int y; } left = { 3, 7 }, right = { .y = 11 }; "
+        "extern struct Pair left; struct Pair other;";
+    const auto names = pp::preprocess(session, list, file);
+    const auto members = analyze(names.region);
+    const auto inspect_list = [&] {
+      if (!names.diags.empty() || !members || members->objects.size() != 3 || members->records.size() != 1)
+        return false;
+      const auto& record = members->records.front();
+      if (names.region.site(record.name_token).offset != list.find("Pair")) return false;
+      const auto& objects = members->objects;
+      if (objects[0].entity == objects[1].entity || objects[0].type != record.type ||
+          objects[1].type != record.type || objects[2].type != record.type ||
+          objects[2].linkage != ast::Linkage::external || objects[2].first_tentative != objects[2].first_token)
+        return false;
+      for (unsigned n : {0u, 1u}) {
+        const auto& object = objects[n];
+        if (object.linkage != ast::Linkage::internal || object.first_tentative || !object.initializer ||
+            object.initializer->definition_token != object.first_token ||
+            names.region.site(object.first_token).offset != list.find(n ? "right" : "left")) return false;
+      }
+      return true;
+    };
+    check(inspect_list(), list);
+    for (const auto keyword : {"struct", "union"}) {
+      const auto text = std::format("{} {{ int key; }} a = {{ 1 }}; {} {{ int key; }} b = {{ 1 }};", keyword, keyword);
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && unit && unit->records.size() == 2 && unit->objects.size() == 2 &&
+            unit->objects[0].type == unit->records[0].type && unit->objects[1].type == unit->records[1].type &&
+            !in.same_type(unit->objects[0].type, unit->objects[1].type), text);
+    }
+    constexpr std::string_view array = "struct Row { int id; } rows[2] = { { 1 }, { 2 } };";
+    const auto rows = pp::preprocess(session, array, file);
+    const auto table = analyze(rows.region);
+    check(rows.diags.empty() && table && table->records.size() == 1 && table->objects.size() == 1 &&
+          table->objects.front().type == ast::array_of(in, target, table->records.front().type,
+              ast::int_value(in, target, target.size_type, 2)) &&
+          table->objects.front().first_bound == table->objects.front().first_token &&
+          rows.region.site(table->objects.front().first_token).offset == array.find("rows"), array);
+
+    // #4958–#4959. The extern declaration can also be the first tag
+    // declaration. Completion and an alias preserve the same object.
+    for (const auto keyword : {"struct", "union"}) {
+      const auto text = std::format("extern {} Cell value; {} Cell {{ int x; int y; }}; "
+                                    "typedef {} Cell View; View value; {} Cell value = {{ .y = 5 }};",
+                                    keyword, keyword, keyword, keyword);
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      const auto inspect = [&] {
+        if (!words.diags.empty() || !unit || unit->objects.size() != 1 || unit->records.empty()) return false;
+        const auto& value = unit->objects.front();
+        unsigned tags = 0, bodies = 0, aliases = 0;
+        for (const auto& record : unit->records) {
+          if (!in.same_type(value.type, record.type)) return false;
+          if (record.declaration_token) {
+            if (words.region.site(*record.declaration_token).offset != text.find("Cell")) return false;
+            ++tags;
+          }
+          if (!record.members.empty()) ++bodies;
+          if (record.alias != ast::EntityId::none) {
+            if (words.region.site(record.alias_token).offset != text.find("View")) return false;
+            ++aliases;
+          }
+        }
+        return tags == 1 && bodies == 1 && aliases == 1 &&
+               value.linkage == ast::Linkage::external && value.first_tentative && value.initializer &&
+               words.region.site(value.first_token).offset == text.find("value") &&
+               words.region.site(*value.first_tentative).offset == text.find("value", text.find("View")) &&
+               words.region.site(value.initializer->definition_token).offset == text.rfind("value");
+      };
+      check(inspect(), text);
+    }
+    for (const auto text : {"extern struct End slot;", "union End; extern union End slot;",
+                            "struct End; extern struct End slot, other;"}) {
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && unit && !unit->records.empty() &&
+            unit->objects.size() == (std::string_view(text).contains(',') ? 2u : 1u) &&
+            std::ranges::all_of(unit->objects, [&](const auto& object) {
+              return object.type == unit->records.front().type && !object.initializer && !object.first_tentative;
+            }), text);
+    }
+    // #4958, #4963. N3096 §§6.2.2, 6.7.2.3 and 6.9.2. The first
+    // pointer declaration introduces the tag independently of storage.
+    for (const std::string_view prefix : {"extern ", "", "static "}) {
+      const auto first = std::format("{}struct End *slot;", prefix);
+      const auto later = prefix == "extern " ? "struct End *slot;" : "extern struct End *slot;";
+      const auto complete = first + " struct End { int key; }; " + later;
+      for (const auto& text : {first, complete}) {
+        const auto words = pp::preprocess(session, text, file);
+        const auto unit = analyze(words.region);
+        const auto inspect = [&] {
+          if (!words.diags.empty() || !unit || unit->objects.size() != 1 || unit->records.empty()) return false;
+          const auto& object = unit->objects.front();
+          const auto type = unit->records.front().type;
+          unsigned tags = 0, bodies = 0;
+          for (const auto& record : unit->records) {
+            if (record.type != type) return false;
+            if (record.declaration_token) {
+              if (words.region.site(*record.declaration_token).offset != text.find("End")) return false;
+              ++tags;
+            }
+            if (!record.members.empty()) ++bodies;
+          }
+          const auto linkage = prefix == "static " ? ast::Linkage::internal : ast::Linkage::external;
+          if (tags != 1 || bodies != (text == complete ? 1u : 0u) || object.initializer ||
+              object.linkage != linkage || in.canonical(object.type) != ast::pointer_to(in, type) ||
+              words.region.site(object.first_token).offset != text.find("slot")) return false;
+          if (prefix == "extern " && text == first) return !object.first_tentative;
+          const auto tentative = prefix == "extern " ? text.rfind("slot") : text.find("slot");
+          return object.first_tentative && words.region.site(*object.first_tentative).offset == tentative;
+        };
+        check(inspect(), text);
+      }
+    }
+    // #4960. Only the pointer object is tentative, its referent is complete.
+    for (const auto text : {"struct Item { int id; } *slot; extern struct Item *slot;",
+                            "struct Item { int id; }; extern struct Item *slot; struct Item *slot;"}) {
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && unit && unit->records.size() == 1 && unit->objects.size() == 1 &&
+            unit->objects.front().type == ast::pointer_to(in, unit->records.front().type) &&
+            unit->objects.front().first_tentative && !unit->objects.front().initializer, text);
+    }
     for (const auto [text, expected] : std::array{
+             std::pair{std::string_view{"extern struct End *slot; extern struct Other *slot;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"int slot(void); extern struct End *slot;"}, Problem::object_name_conflict},
+             std::pair{std::string_view{"typedef int slot; struct End *slot;"}, Problem::object_name_conflict},
+             std::pair{std::string_view{"struct A { int n; } slot = { 1 }, slot = { 2 };"},
+                       Problem::duplicate_initialized_object},
+             std::pair{std::string_view{"union A { int n; } slot = { 1 }; union A slot = { 2 };"},
+                       Problem::duplicate_initialized_object},
+             std::pair{std::string_view{"struct A { int n; } *slot; extern int *slot;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"struct { int n; } slot = { 1 }; struct { int n; } slot = { 2 };"},
+                       Problem::incompatible_object_type},
              std::pair{std::string_view{"struct A; struct B; extern struct A slot; extern struct B slot;"},
                        Problem::incompatible_object_type},
              std::pair{std::string_view{"struct A { int x; }; extern const struct A slot; struct A slot = { 1 };"},
@@ -4462,16 +4709,80 @@ void file_scope_extern_pointer_objects() {
           !array_unit->objects.front().first_tentative && !array_unit->objects.front().initializer &&
           array_unit->objects.front().type == ast::array_of(in, target, array_unit->records.front().type, two),
           array_text);
+    // #4960. N3096 §§6.3.2.1 and 6.5.9. Reading the pointer
+    // and comparing it with nullptr require no layout of its referent.
+    constexpr std::string_view comparison =
+        "typedef struct End Handle; extern Handle *slot; int value(void) { return slot != nullptr; }";
+    const auto use = pp::preprocess(session, comparison, file);
+    const auto reader = analyze(use.region);
+    const auto inspect_read = [&] {
+      if (!use.diags.empty() || !reader || reader->objects.size() != 1 || reader->functions.size() != 1 ||
+          !reader->functions.front().definition) return false;
+      const auto& slot = reader->objects.front();
+      const auto pointer = in.canonical(slot.type);
+      const auto result = returned_expression(in, *reader->functions.front().definition);
+      if (slot.initializer || slot.first_tentative || !in.types.is<ast::TPointer>(pointer) ||
+          !in.ast.is<ast::ImplicitConversion>(result)) return false;
+      const auto promote = in.ast.get<ast::ImplicitConversion>(result);
+      if (promote.info.type != ast::builtin(in, ast::Builtin::int_) ||
+          !in.ast.is<ast::Binary>(promote.operand.id)) return false;
+      const auto cmp = in.ast.get<ast::Binary>(promote.operand.id);
+      if (cmp.op != ast::BinaryOp::ne || !in.ast.is<ast::ImplicitConversion>(cmp.lhs.id) ||
+          !in.ast.is<ast::ImplicitConversion>(cmp.rhs.id)) return false;
+      const auto read = in.ast.get<ast::ImplicitConversion>(cmp.lhs.id);
+      const auto null = in.ast.get<ast::ImplicitConversion>(cmp.rhs.id);
+      return read.conversion == ast::ConversionKind::lvalue_to_rvalue && in.canonical(read.info.type) == pointer &&
+             in.ast.is<ast::DeclRef>(read.operand.id) && in.ast.get<ast::DeclRef>(read.operand.id).entity == slot.entity &&
+             null.conversion == ast::ConversionKind::null_pointer && in.canonical(null.info.type) == pointer;
+    };
+    check(inspect_read(), comparison);
+    // #4963. N3096 §§6.2.5 and 6.9.2. The pointer object has a
+    // complete type even when its referent has no member list.
+    for (const std::string_view text : {
+             "struct A; struct A *handle;",
+             "typedef struct Tag T; T *object;",
+             "typedef struct End Handle; Handle *slot;",
+             "typedef struct End Handle; static Handle *slot; extern struct End *slot;",
+             "struct End; extern struct End *slot; struct End *slot;"}) {
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      const auto inspect_pointer = [&] {
+        if (!words.diags.empty() || !unit || unit->objects.size() != 1 || unit->records.empty()) return false;
+        const auto& object = unit->objects.front();
+        const auto& record = unit->records.front();
+        const auto linkage = text.contains("static") ? ast::Linkage::internal : ast::Linkage::external;
+        const auto tentative = text.starts_with("struct End; extern") ? text.rfind('*') : text.find('*');
+        return record.members.empty() && in.canonical(object.type) == ast::pointer_to(in, record.type) &&
+               object.linkage == linkage && !object.initializer && object.first_tentative &&
+               words.region.site(object.first_token).offset == text.find('*') + 1 &&
+               words.region.site(*object.first_tentative).offset == tentative + 1;
+      };
+      check(inspect_pointer(), text);
+    }
+    for (const auto body : {"if (slot) return 1; return 0;", "return !slot;",
+                            "return nullptr == slot;", "return 0 != slot;"}) {
+      const auto text = std::format("typedef struct End Handle; Handle *slot; int value(void) {{ {} }}", body);
+      const auto words = pp::preprocess(session, text, file);
+      check(words.diags.empty() && analyze(words.region).has_value(), text);
+    }
+    for (const std::string_view op : {"==", "!=", "+", "-"}) {
+      const auto text = std::format("struct A; struct B; struct A *p; struct B *q; "
+                                    "int f(void) {{ return p {} {}; }}", op, op.ends_with('=') ? "q" : "1");
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      // Identify the incompatible operand for equality and the
+      // operation requiring a complete element for arithmetic.
+      const auto site = op.ends_with('=') ? text.rfind("q;") : text.find(op);
+      check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == site, text);
+    }
     for (const std::string_view deferred : {
-             "extern struct End slot;", "struct End; struct End slot = {};",
+             "struct End; struct End slot = {};",
              "struct End; extern struct End slot[2];",
-             "struct End; extern struct End slot, other;", "union End; extern union End slot;",
-             "extern struct End *slot;", "typedef struct End Handle; extern Handle * const slot;",
-             "typedef struct End Handle; extern Handle **slot;", "typedef struct End Handle; Handle *slot;",
+             "typedef struct End Handle; extern Handle * const slot;",
+             "typedef struct End Handle; extern Handle **slot;",
              "typedef struct End Handle; extern Handle *slot = nullptr;",
              "typedef struct End Handle; extern Handle *slot[2];",
              "typedef struct End Handle; typedef Handle *HandlePtr; extern HandlePtr slot;",
-             "typedef struct End Handle; extern Handle *slot; int value(void) { return slot != nullptr; }",
          }) {
       const auto outside = pp::preprocess(session, deferred, file);
       check(!analyze(outside.region), deferred);
@@ -10616,6 +10927,10 @@ void record_definitions() {
   }
   reject("union Layout { int a; char b; }; union Layout { char b; int a; };",
          "Layout", incompatible_union_definition, true);
+  reject("extern struct Tag item; union Tag { int n; };", "Tag", conflicting_tag_kind, true);
+  reject("extern struct Tag *item; union Tag { int n; };", "Tag", conflicting_tag_kind, true);
+  reject("union Tag; extern struct Tag *item;", "Tag", conflicting_tag_kind, true);
+  reject("extern struct Unknown *lookup(void);", "Unknown", unknown_return_struct_tag);
   reject("struct Tag; typedef union Tag Alias;", "Tag", conflicting_tag_kind, true);
   reject("struct Tag; typedef union Tag { int value; } Alias;", "Tag", conflicting_tag_kind, true);
   reject("union Tag; enum Tag : unsigned int;", "Tag", conflicting_tag_kind, true);
@@ -14489,6 +14804,7 @@ int main() {
     file_scope_record_value_prototypes(*target);
   }
   nested_pointer_objects();
+  direct_callback_results();
   callback_structure_results();
   block_extern_objects();
   for_storage_declarations();
@@ -17103,10 +17419,6 @@ int main() {
       return error.problem == c23::FunctionDeclarationProblem::incompatible_type;
     });
   }
-  reject.operator()<c23::TranslationUnitProblem, true>(
-      "typedef struct Tag T; T *object;", "object", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_record_use;
-      }, 7);
   for (const auto& [text, token] : std::array{
            std::pair{"typedef struct Tag T; T **give(void);", "*"},
            std::pair{"typedef struct Tag T; T *const give(void);", "const"}}) {
@@ -17135,10 +17447,6 @@ int main() {
   reject.operator()<c23::TranslationUnitProblem, true>(
       "struct A; struct A *const lookup(void);", "const", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_declarator;
-      });
-  reject.operator()<c23::TranslationUnitProblem, true>(
-      "struct A; struct A *handle;", "handle", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_record_use;
       });
   reject.operator()<c23::IntReturnBodyError, true>(
       "struct A; struct A *lookup(void) { return 1; }", "1", {}, [](auto error) {

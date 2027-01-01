@@ -79,6 +79,16 @@ translation units. The driver checks each compilation, links the two objects
 in order and checks the program's exit status. The clause map uses the
 manifest name so a single execution contributes one result.
 
+The [file-scope structure cases](../tests/own/c23/inline-struct-object)
+use a single declaration to define the type and initialize objects.
+The [union cases](../tests/own/c23/union-object-grouping) exercise tentative
+definitions, and the [ordered pointer case](../tests/own/c23/inline-record-pointer/ordered-pointer)
+reads an external pointer whose referent is complete only in the provider.
+The corresponding C++ controls spell out separate declarations where
+[#4961](https://github.com/yrashk/ycxx/issues/4961) and
+[#4962](https://github.com/yrashk/ycxx/issues/4962) track inline and
+elaborated class declaration gaps.
+
 The [ordered enum cases](../tests/own/c23/ordered-enums) put the enum on
 one side of the call and its compatible signed integer on the other.
 [Tag lookup](../tests/own/c23/enum-tag-formals) is separate from ordinary

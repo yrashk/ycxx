@@ -16,6 +16,9 @@ add_test(NAME daemon.constant_diagnostics
 add_test(NAME daemon.c23_row_fields
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_row_fields.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_row_fields PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_record_objects
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_record_objects.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_record_objects PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_enum_definitions
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_enum_definitions.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_enum_definitions PROPERTIES LABELS "daemon;compat")
@@ -166,6 +169,9 @@ set_tests_properties(daemon.c23_record_object_aliases PROPERTIES LABELS "daemon;
 add_test(NAME daemon.c23_callback_parameter_bounds
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_callback_parameter_bounds.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_callback_parameter_bounds PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_returned_callbacks
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_returned_callbacks.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_returned_callbacks PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_direct_callback_tables
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_direct_callback_tables.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_direct_callback_tables PROPERTIES LABELS "daemon;compat")
