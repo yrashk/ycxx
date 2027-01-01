@@ -63,6 +63,20 @@ limits = "GNU trailing direct prototypes only. An external prototype can carry a
 evidence = ["tests/own/c23/declarations/gnu-scanf-format", "tests/unit/c_frontend/gnu_printf_format.cpp", "tests/unit/pipeline/c23_gnu_printf_format_test.cpp"]
 
 [[divergence]]
+id = "c23-shadowed-structure-member-alignment"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "pending" }
+reference = "N3096 §6.2.7/1 and N3220 §6.2.7/1 (#4897, #4900)"
+probe = "Copy a two-int structure to a shadowing structure with the same tag and fields. Give only the inner first member alignas(4), alignas(8) or alignas(16). Check initialization and assignment under -std=c23 -pedantic-errors -fsyntax-only."
+spec = "Require matching written alignment on corresponding members before copying between distinct tagged types."
+gcc = "YCXX rejects a missing corresponding alignment specifier even when the requested alignment is natural."
+clang = "YCXX rejects the differing member declarations. Matching Clang acceptance for representation-changing cases requires a separate copy rule."
+gcc_observed = "GCC 16.2.0 on Linux x86-64 accepts 4 and rejects 8 and 16 in both contexts."
+clang_observed = "Clang 23.1.6 on Linux x86-64 accepts all six cases."
+limits = "The control covers a first member aligned to 8. No assumption about the contents of padding or the copy width follows from peer syntax acceptance. Other compatibility cases remain under #3420."
+evidence = ["tests/own/c23/expressions/block-member-alignment/mismatch.reject.c", "tests/own/c23/expressions/block-member-alignment/members.run.c"]
+
+[[divergence]]
 id = "c23-repeated-structure-nested-tag"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "supported", clang = "partial" }

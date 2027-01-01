@@ -643,8 +643,17 @@ private:
     if (!ast::is_pointer(in_, value.type)) return failure_at(at, unsupported_pointer_assignment);
     const auto from = ast::pointee_of(in_, value.type);
     const auto to = ast::pointee_of(in_, type);
-    if (!matching_pointees(from, to) || !preserves_cv(from, to))
-      return failure_at(at, unsupported_pointer_assignment);
+    if (!preserves_cv(from, to)) return failure_at(at, unsupported_pointer_assignment);
+    // N3096 §§6.2.7, 6.3.2.3, 6.5.16.1. Check the immediate referents.
+    // Keep nominal equality in convert_pointer so that distinct record
+    // types receive a typed pointer conversion, preserving the address.
+    if (!matching_pointees(from, to)) {
+      if (!calls_ || !calls_->lookup_member || !record_pointer(in_, value.type) || !record_pointer(in_, type))
+        return failure_at(at, unsupported_pointer_assignment);
+      const auto match = calls_->lookup_member->compare(ast::without_cv(from), ast::without_cv(to));
+      if (match == RecordMatch::unsupported) return failure_at(at, unsupported_record_compatibility);
+      if (match != RecordMatch::compatible) return failure_at(at, unsupported_pointer_assignment);
+    }
     return IntExpression{convert_pointer(pointer_value(value), type), type};
   }
 
@@ -1571,7 +1580,10 @@ private:
       if (kind() != Tk::identifier) return failure(expected_direct_offset);
     }
     if (kind() != Tk::r_paren) return failure(expected_direct_offset);
-    const auto offset = calls_->lookup_member->offset(type, alias, path);
+    const auto name = tagged ? type + 1 : type;
+    const auto record = calls_->lookup_member->layout_type(name, alias);
+    if (!record) return failure_at(name, invalid_offset_type);
+    const auto offset = calls_->lookup_member->offset(name, *record, path);
     if (!offset) return std::unexpected(offset.error());
     ++pos_;
     return integer_literal(target_.size_type, *offset, pos_ - begin);
@@ -3237,14 +3249,23 @@ private:
     const auto source = designator();
     if (!source) return source;
     const auto from = in_.canonical(source->type);
-    if (source->category != ast::ValueCategory::lvalue || !same_unqualified(from, type) ||
+    if (source->category != ast::ValueCategory::lvalue ||
         (!argument && kind() != Tk::eof && !(assignment && kind() == Tk::comma)))
       return failure_at(rhs, mismatch);
+    if (!same_unqualified(from, type)) {
+      if (argument || result || !calls_ || !calls_->lookup_member) return failure_at(rhs, mismatch);
+      const auto match = calls_->lookup_member->compare(from, type);
+      if (match == RecordMatch::unsupported) return failure_at(rhs, unsupported_record_compatibility);
+      if (match != RecordMatch::compatible) return failure_at(rhs, mismatch);
+    }
     if (sema::Types::is_volatile(from))
       return failure_at(rhs, assignment ? unsupported_volatile_structure_copy : unsupported_volatile_structure_initializer);
     if (++depth > max_depth) return failure_at(rhs, nested_too_deeply);
-    const auto read = ast::builtin_conversion(source->node, ast::ConversionKind::lvalue_to_rvalue, type);
-    return IntExpression{builder_.add(read, pos_ - rhs), type};
+    // The read retains the source identity. The destination already
+    // carries its own nominal type on the initializer or assignment.
+    const auto value_type = ast::without_cv(from);
+    const auto read = ast::builtin_conversion(source->node, ast::ConversionKind::lvalue_to_rvalue, value_type);
+    return IntExpression{builder_.add(read, pos_ - rhs), value_type};
   }
 
   // A discarded whole-object assignment additionally requires a

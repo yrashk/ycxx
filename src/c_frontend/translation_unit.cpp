@@ -690,7 +690,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   enum class ArraySite { object, alias, member };
   const auto fixed_array = [&](ast::QualType element, u32& next, ArraySite site, bool rows = false, u32 rank = 0,
-                               ast::Placed* field = nullptr, std::optional<LookupTypedef> block = std::nullopt)
+                               ast::Placed* field = nullptr, const IntCallContext* block = nullptr)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
     // binding. Check the original signed value before forming the
@@ -724,9 +724,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (next - start > ast::max_node_index / 8) return failure(start, unsupported);
       // N3096 §§6.6/7–8, 6.7.2.1/11, 6.7.6.2/1–4. A visible
       // enumerator supplies a constant, even when a field shares its name.
-      auto scope = file_scope;
-      if (block) scope.lookup_typedef = block;
-      if (member) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
+      // The body context sees local enumerators and hiding declarations.
+      // A file enumerator of the same name must not supply the bound.
+      auto scope = block ? *block : file_scope;
+      if (member && !block) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
       auto bound = evaluate_scalar(std::nullopt, start, next, scope);
       if (!bound) {
         const auto at = bound.error().token;
@@ -830,6 +831,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     named_records.emplace(entity, key);
     return file_tags.emplace(name, FileTag{entity, token, key}).first->second;
   };
+
+  const auto publish_forward = [&](u32 keyword, const FileTag& tag) {
+    if (tag.first == keyword + 1)
+      result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, keyword, tag.first, {}, tag.first, 0,
+                                tag.key == kw_union});
+  };
   // N3096 §§6.7/3, 6.7.8. Only a new ordinary binding contributes
   // an anchor. A tagless definition always introduces a distinct type,
   // even when recovery would intern it under the same alias spelling.
@@ -910,7 +917,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto record = completed.find(types.class_of(type));
     return record != completed.end() && !record->second.union_;
   };
-  const auto read_alignment = [&](u32& next, LookupIntEnumerator lookup) -> std::expected<FileScopeObjectAlignment, TranslationUnitError> {
+  const auto read_alignment = [&](u32& next, LookupIntEnumerator lookup, const IntCallContext* block = nullptr)
+      -> std::expected<FileScopeObjectAlignment, TranslationUnitError> {
     const u32 keyword = next++;
     if (!native_layout) return failure(keyword, unsupported_aligned_object);
     if (kind(next) != l_paren) return failure(next, expected_alignment_open_paren);
@@ -949,8 +957,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     if (begin == end) return failure(begin, unsupported_alignment_operand);
     if (end - begin > ast::max_node_index / 8) return failure(begin, unsupported_alignment_operand);
-    auto scope = file_scope;
-    scope.lookup_enumerator = lookup;
+    // N3096 §§6.2.1, 6.7.5. An alignment operand sees the same
+    // lexical bindings as an array bound in the same declaration.
+    auto scope = block ? *block : file_scope;
+    if (!block) scope.lookup_enumerator = lookup;
     const auto value = evaluate_scalar(std::nullopt, begin, end, scope);
     if (!value) return failure(value.error().token, unsupported_alignment_operand);
     if (!in.values.is<ast::VInt>(*value)) return failure(begin, unsupported_alignment_operand);
@@ -968,9 +978,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (bits.hi != 0 || bits.lo > max_alignment) return failure(begin, unsupported_alignment_value);
     return FileScopeObjectAlignment{u32(bits.lo), keyword};
   };
+  const auto same_field = [&](const RecordMember& a, const RecordMember& b) {
+    return a.name == b.name && a.bit_width == b.bit_width &&
+           a.written_alignment == b.written_alignment && in.same_type(a.type, b.type);
+  };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
-                                     const auto& function_type, std::optional<LookupTypedef> block = std::nullopt)
+                                     const auto& function_type, const IntCallContext* block = nullptr)
       -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
@@ -1004,8 +1018,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       std::optional<FileScopeObjectAlignment> alignment;
       for (;;) {
         if (kind(pos) == kw_alignas) {
-          if (block) return failure(pos, unsupported_record_member);
-          const auto request = read_alignment(pos, LookupIntEnumerator{member_enumerator});
+          const auto request = read_alignment(pos, LookupIntEnumerator{member_enumerator}, block);
           if (!request) return std::unexpected(request.error());
           if (request->bytes > 16) return failure(request->token, unsupported_record_layout);
           if (!alignment || request->bytes > alignment->bytes) alignment = *request;
@@ -1019,10 +1032,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto type = specs.resolve(in);
       if (!type) return failure(type.error().token, type.error());
       std::optional<ast::Placed> placement;
-      // Block definitions start with builtin members only. Never bind
-      // a block tag or a shadowed typedef in the file scope.
-      if (block && (!*type || kind(pos) == kw_struct || kind(pos) == kw_union || kind(pos) == kw_enum))
-        return failure(pos, unsupported_record_member);
+      // Block record references must already be visible. In particular,
+      // bind_tag below may never install an implicit tag at file scope.
+      if (block && !*type) {
+        if ((kind(pos) != kw_struct && kind(pos) != kw_union) || kind(pos + 1) != identifier ||
+            !file_tags.contains(name_at(pos + 1)))
+          return failure(pos, unsupported_record_member);
+      }
       std::optional<ImplicitTag> introduced_tag;
       std::optional<ast::Loc> record_declaration;
       ast::QualType member_type;
@@ -1082,6 +1098,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           // A previously unseen tag enters file scope at this specifier.
           const auto& pointee = bind_tag(tag_token);
           if (pointee.first == tag_token) introduced_tag = ImplicitTag{pointee.entity, tag_token};
+          else result.record_type_uses.emplace_back(tag_token, pointee.first);
           member_type = in.qualified(types.class_type(pointee.entity), specs.qualifiers());
         } else {
           if (kind(pos) != identifier) return failure(pos, unsupported_member_declarator);
@@ -1333,7 +1350,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (has_alias && kind(pos) != identifier) return failure(pos, expected_typedef_name);
     const auto alias_token = has_alias ? pos++ : keyword;
     auto name_token = tagged ? keyword + 1 : alias_token;
-    if (parent) {
+    // Keep the tag location for a named block definition. Its caller
+    // consumes the optional declarators and semicolon.
+    if (parent && !(block && tagged)) {
       // Leave the field qualifiers, declarator and semicolon to the caller.
       name_token = pos;
       while (kind(name_token) == kw_const || kind(name_token) == kw_volatile) ++name_token;
@@ -1342,7 +1361,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         parent = ast::mix(*parent, u32(records.size()));
         name_token = pos - 1;
       } else if (kind(name_token) != identifier) return failure(name_token, unsupported_member_declarator);
-    } else {
+    } else if (!parent) {
       if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
       ++pos;
     }
@@ -1356,10 +1375,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // §§6.2.7/1, 6.7.2.3/1,4). Compare canonical types even when
       // one member spells a tag directly and the other uses a synonym.
       const auto& first = records[prior->second.index];
-      const auto same_field = [&](const RecordMember& a, const RecordMember& b) {
-        return a.name == b.name && a.bit_width == b.bit_width &&
-               a.written_alignment == b.written_alignment && in.same_type(a.type, b.type);
-      };
       const auto matches = [&](const RecordMember& a, const RecordMember& b) {
         if (!same_field(a, b)) {
           // Clang 23.1.6 keeps the first Pack definition even when a
@@ -1608,12 +1623,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   file_scope.lookup_tag = layout_tag;
   // N3096 §§6.2.3, 6.7.2.1, 7.21. Use the same target layout
   // as field accesses, including padding and union overlap.
-  const auto member_offset = [&](u32 type, std::optional<ast::QualType> alias, std::span<const OffsetStep> path)
+  const auto member_offset = [&](u32 name, ast::QualType type, std::span<const OffsetStep> path)
       -> std::expected<ast::u64, IntExpressionError> {
     using enum IntExpressionProblem;
-    const auto name = alias ? type : type + 1;
-    alias = layout_type(name, alias);
-    const auto* definition = alias ? visible_record(in.canonical(*alias), true) : nullptr;
+    const auto* definition = visible_record(in.canonical(type), true);
     if (!definition) return std::unexpected(IntExpressionError{name, invalid_offset_type});
     const auto* owner = &result.records[definition->index];
     ast::u64 offset = 0;
@@ -1658,7 +1671,59 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
     }
   };
-  const LookupStructMember members{complete_record, lookup_member, record_placement, layout_type, member_offset};
+  // N3096 §6.2.7/1. Distinct tags in one TU can be compatible
+  // once both definitions are complete. Compare the declarations of
+  // the two entities, even when one spelling is currently hidden.
+  const auto compare_records = [&](ast::QualType from, ast::QualType to) {
+    using enum RecordMatch;
+    // N3096 §§6.2.7, 6.7.6.1. Follow direct structure links in
+    // pairs. A back edge satisfies only that link, never the remaining
+    // members. Keep the proof local to this use and its completions.
+    using Pair = std::pair<ast::QualType, ast::QualType>;
+    std::vector<Pair> pending{{ast::without_cv(in.canonical(from)), ast::without_cv(in.canonical(to))}};
+    for (std::size_t next = 0; next < pending.size(); ++next) {
+      const auto [source, destination] = pending[next];
+      if (named_record_kind(source) != kw_struct || named_record_kind(destination) != kw_struct)
+        return different;
+      const auto* left = visible_record(source, false);
+      const auto* right = visible_record(destination, false);
+      if (!left || !right) return different;
+      const auto& a = record_source(*left);
+      const auto& b = record_source(*right);
+      if (name_at(a.name_token) != name_at(b.name_token) || a.members.size() != b.members.size())
+        return different;
+      if (a.members.size() > 64 || !a.unnamed_bit_fields.empty() || !b.unnamed_bit_fields.empty())
+        return unsupported;
+      for (std::size_t i = 0; i < a.members.size(); ++i) {
+        const auto& x = a.members[i];
+        const auto& y = b.members[i];
+        if (x.inline_record || y.inline_record || x.bit_width || y.bit_width) return unsupported;
+        const auto tx = in.canonical(x.type);
+        const auto ty = in.canonical(y.type);
+        if (!ast::is_pointer(in, tx) || !ast::is_pointer(in, ty)) {
+          if (!admitted_integer_value(in, ast::without_cv(tx)) ||
+              !admitted_integer_value(in, ast::without_cv(ty))) return unsupported;
+          if (!same_field(x, y)) return different;
+          continue;
+        }
+        const auto px = in.canonical(ast::pointee_of(in, tx));
+        const auto py = in.canonical(ast::pointee_of(in, ty));
+        if (named_record_kind(px) != kw_struct || named_record_kind(py) != kw_struct) return unsupported;
+        if (same_field(x, y)) continue;
+        if (x.name != y.name || x.written_alignment != y.written_alignment ||
+            ast::cv_of(tx) != ast::cv_of(ty) || ast::cv_of(px) != ast::cv_of(py)) return different;
+        const Pair link{ast::without_cv(px), ast::without_cv(py)};
+        if (std::ranges::contains(pending, link)) continue;
+        if (pending.size() == 64) return unsupported;
+        pending.push_back(link);
+      }
+      if (left->placement.size != right->placement.size || left->placement.align != right->placement.align ||
+          left->offsets != right->offsets) return unsupported;
+    }
+    return compatible;
+  };
+  const LookupStructMember members{complete_record, compare_records, lookup_member, record_placement,
+                                   layout_type, member_offset};
   file_scope.lookup_member = members;
   // Only these targets have a distinct ABI record. On Darwin the
   // character pointer must not admit unrelated pointer typedefs.
@@ -2286,22 +2351,26 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (!definition || definition->copy_limits.flexible || definition->copy_limits.volatile_member) return std::nullopt;
         return positional_record(type, *definition);
       };
-      const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias)
+      const auto local_struct = [&](u32 token, std::optional<ast::QualType> alias, std::optional<u32> declaration)
           -> std::optional<LocalStructBinding> {
         // N3096 §6.7.8. Resolve the written name in its own namespace,
         // then look up the visible layout by the same nominal type.
         ast::QualType type;
         if (alias) {
-          const auto binding = typedefs.find(name_at(token));
-          if (binding == typedefs.end() || binding->second.type != *alias ||
-              (!struct_referent(*alias, true) && named_record_kind(*alias) != kw_union))
-            return std::nullopt;
-          result.local_record_typedefs.push_back({token, binding->second.at.offset});
+          if (!declaration) {
+            const auto binding = typedefs.find(name_at(token));
+            if (binding == typedefs.end() || binding->second.type != *alias ||
+                (!struct_referent(*alias, true) && named_record_kind(*alias) != kw_union))
+              return std::nullopt;
+            declaration = binding->second.at.offset;
+          }
+          result.local_record_typedefs.push_back({token, *declaration});
           type = in.canonical(*alias);
         } else {
           const auto tag = prototype_struct(token, kind(token - 1));
           if (!tag) return std::nullopt;
-          result.local_struct_tags.emplace_back(token, tag->declaration_token);
+          if (token != tag->declaration_token)
+            result.local_struct_tags.emplace_back(token, tag->declaration_token);
           type = tag->type;
         }
         const auto* definition = visible_record(type, true);
@@ -2314,12 +2383,64 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto scope = ast::mix(ast::mix(ast::seed("ycxx.c23.block_record"), owner), in.names.fp(name));
       u32 definitions = 0;
       std::optional<TranslationUnitError> record_error;
-      const auto define = [&](u32& cursor, LookupTypedef visible) -> std::optional<LocalStructBinding> {
+      // N3096 §§6.2.1, 6.2.3, 6.7.2.3. Overlay the current tag
+      // namespace so type names, layout queries and declarators agree.
+      // Only a new binding needs an undo entry. Entities and source
+      // references remain valid when their names go out of scope.
+      struct SavedTag {
+        u32 token;
+        ast::NameId name;
+        std::optional<FileTag> prior;
+      };
+      std::vector<SavedTag> saved_tags;
+      const auto declare_tag = [&](u32 keyword, u32 first) {
+        const auto token = keyword + 1;
+        const auto spelling = name_at(token);
+        const auto key = kind(keyword);
+        const auto prior = file_tags.find(spelling);
+        // Only a standalone forward or definition hides an outer tag.
+        const bool implicit = kind(token + 1) != semi && kind(token + 1) != l_brace;
+        if (prior != file_tags.end() && (implicit || prior->second.first >= first)) {
+          if (prior->second.key != key) {
+            record_error = failure(token, conflicting_tag_kind, ast::Loc{source_item, prior->second.first}).error();
+            return false;
+          }
+          // An implicit declaration records its use in local_struct.
+          if (!implicit) result.local_struct_tags.emplace_back(token, prior->second.first);
+          return true;
+        }
+        saved_tags.push_back({token, spelling, prior == file_tags.end() ? std::nullopt : std::optional{prior->second}});
+        const auto entity = record_entity(spelling, true, key == kw_union, ast::mix(scope, definitions++));
+        named_records.emplace(entity, key);
+        const auto active = file_tags.insert_or_assign(spelling, FileTag{entity, token, key}).first;
+        if (kind(keyword + 2) != l_brace) publish_forward(keyword, active->second);
+        return true;
+      };
+      const auto restore_tags = [&](u32 first) {
+        while (!saved_tags.empty() && saved_tags.back().token >= first) {
+          const auto& saved = saved_tags.back();
+          if (saved.prior) file_tags.insert_or_assign(saved.name, *saved.prior);
+          else file_tags.erase(saved.name);
+          saved_tags.pop_back();
+        }
+      };
+      const auto define = [&](u32& cursor, const IntCallContext& context) -> std::optional<LocalStructBinding> {
         const auto keyword = cursor;
         if (const auto parsed = record_definition(cursor, keyword, result.records, ast::mix(scope, definitions++),
-                                                  bind_function_type, visible); !parsed) {
+                                                  bind_function_type, &context); !parsed) {
           record_error = parsed.error();
           return std::nullopt;
+        }
+        // A compatible repeated definition need not append a record.
+        if (kind(keyword + 1) == identifier) {
+          const auto type = types.class_type(file_tags.at(name_at(keyword + 1)).entity);
+          // N3096 §6.7.2.1. Standalone definitions require no object
+          // initialization or copy, even with a volatile or flexible field.
+          if (kind(cursor) == semi) {
+            if (const auto* record = visible_record(type, true)) return positional_record(type, *record);
+            return std::nullopt;
+          }
+          return nested_record(type);
         }
         return nested_record(result.records.back().type);
       };
@@ -2356,7 +2477,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                                              StaticLocalContext::Definition{begin, name_token}},
                                           members, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define,
-                                                                             note_designator, define_enumerators, note_enumerator},
+                                                                             note_designator, define_enumerators, note_enumerator,
+                                                                             declare_tag, restore_tags},
                                           LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});
       if (record_error) return std::unexpected(*record_error);
       if (!sema) {
@@ -2701,10 +2823,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const bool record_keyed = key == kw_struct || key == kw_union;
     const bool tagged = record_keyed && kind(type_keyword + 1) == identifier;
     if (type_keyword == pos && tagged && kind(pos + 2) == semi) {
-      const auto& tag = bind_tag(pos + 1);
-      if (tag.first == pos + 1)
-        result.records.push_back({types.class_type(tag.entity), ast::EntityId::none, pos, tag.first, {}, tag.first, 0,
-                                  key == kw_union});
+      publish_forward(pos, bind_tag(pos + 1));
       pos += 3;
       continue;
     }
@@ -3905,6 +4024,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unmodifiable_structure_destination: return "C structure assignment requires a modifiable destination";
       case unsupported_structure_return_operand:
         return "C structure return requires a compatible structure value";
+      case unsupported_record_compatibility: return "comparison of these distinct C record types is not supported";
       case incompatible_structure_initializer: return "C structure initializer requires a compatible structure value";
       case unsupported_volatile_structure_initializer: return "volatile C structure copy initialization is not supported";
       case incompatible_structure_source: return "C structure assignment requires compatible structure types";
