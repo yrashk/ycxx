@@ -124,6 +124,9 @@ set_tests_properties(daemon.c23_block_tag_forwards PROPERTIES LABELS "daemon;com
 add_test(NAME daemon.c23_union_parameters
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_union_parameters.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_union_parameters PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_nested_anonymous
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_nested_anonymous.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_nested_anonymous PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_file_promoted_initializers
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_promoted_initializers.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_file_promoted_initializers PROPERTIES LABELS "daemon;compat")

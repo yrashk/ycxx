@@ -6141,7 +6141,37 @@ void published_record_reads(const ast::Target& target, ast::Compatibility mode) 
   };
   reject(prefix + "int f(int published) { return published.marker; }", "published.");
   reject(include + "int f(void) { return published.marker; } struct Table published = {};", "published.");
-  reject(prefix + "int f(void) { published.marker = 3; return 0; }", "published.");
+  // #4970. N3096 §§6.5.2.3 and 6.5.16.1. The store must follow
+  // marker when a header edit moves it away from the start of Table.
+  const auto write = "int f(void) { published.marker = 3; return 0; }";
+  const auto stores_marker = [&](const std::string& layout, unsigned ordinal) {
+    install(warm, prefix + write, layout);
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    const auto global = std::ranges::find(unit.entities, std::string_view("published"), &pl::Entity::name);
+    if (unit.front_failed || unit.functions.size() != 1 || global == unit.entities.end() ||
+        !warm.get<pl::Tu>({tu}).object) return false;
+    const auto& lowered = warm.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    if (!lowered.body || !ir::verify(*lowered.body)) return false;
+    const auto& g = *lowered.body;
+    for (auto op : {ir::Op::global, ir::Op::ptr_member, ir::Op::store})
+      if (std::ranges::count(g.nodes, op, &ir::Node::op) != 1) return false;
+    const auto node = [&](ir::Op op) {
+      return ir::NodeId(std::ranges::find(g.nodes, op, &ir::Node::op) - g.nodes.begin());
+    };
+    const auto base = node(ir::Op::global);
+    const auto address = node(ir::Op::ptr_member);
+    const auto store = g.operands_of(node(ir::Op::store));
+    const auto value = g.value(store.back());
+    const auto three = ast::int_value(warm.interners(), target, ast::Builtin::int_, 3);
+    return g.imms_of(base).front() == std::to_underlying(global->id) &&
+           g.operands_of(address).front() == g.results_of(base).front() &&
+           g.imms_of(address).back() == ir::encode({ir::Step::field, ordinal}) &&
+           store[1] == g.results_of(address).front() && !value.param &&
+           g.node(ir::NodeId(value.def)).op == ir::Op::const_ &&
+           g.imms_of(ir::NodeId(value.def)).front() == std::to_underlying(three);
+  };
+  check(stores_marker(initial, 0) && stores_marker(moved, 3), "store 3 through the current published.marker address");
+  reject(include + "static const struct Table published = {}; " + write, "marker");
   const auto unstable = std::string(initial).insert(initial.find("fallback"), "volatile ");
   const auto pointer_read = include + "extern struct Table published; int f(void) { return published.fallback == 0; }";
   install(warm, pointer_read, unstable);
@@ -11523,8 +11553,58 @@ void tagged_inline_record_members(const ast::Target& target, ast::Compatibility 
   check(!warm.get<pl::TuFront>(unit).has_errors() &&
         warm.get<Probe>(unit) == Probe::Value{{4, 4, 0}, {4, 4, 0}},
         "an anonymous member still has a physical child type and enclosing field");
-  rejects("struct Bundle { struct { struct { int code; } deep; } first; };\n");
-  rejects("union Bundle { struct { int code; } first; };\n");
+  enum_source(warm, unit, "struct Bundle { struct { struct { int code; } deep; } first; };\n", target, mode);
+  check(warm.get<Probe>(unit) == Probe::Value{{4, 4, 0}, {4, 4, 0}, {4, 4, 0}},
+        "each named child has its own layout");
+  enum_source(warm, unit, "union Bundle { struct { int code; } first; };\n", target, mode);
+  check(warm.get<Probe>(unit) == Probe::Value{{4, 4, 0}, {4, 4, 0}},
+        "a union can contain a named tagless structure");
+
+  // #4968–#4969. The two anonymous hops remain physical. The named
+  // alternative requires an explicit projection even with a const receiver.
+  const std::string nested =
+      "struct Bundle { char lead; union { struct { int i, j; }; struct { long k, l; } w; }; int m; };\n"
+      "int left(const struct Bundle *p) { return p->j; }\n"
+      "long right(const struct Bundle *p) { return p->w.l; }\n";
+  enum_source(warm, unit, nested, target, mode);
+  const auto paths = [&] {
+    const auto& result = warm.get<pl::TuUnit>(unit);
+    const auto& shapes = warm.get<pl::UnitShapes>(unit).classes;
+    const Probe::Value layout{{8, 4, 0, 4}, {16, 8, 0, 8}, {16, 8, 0, 0}, {32, 8, 0, 8, 24}};
+    if (result.front_failed || result.functions.size() != 2 || warm.get<Probe>(unit) != layout ||
+        shapes.size() != 4 || !shapes[2].union_ || shapes[0].entity == shapes[1].entity) return false;
+    for (const auto& [use, first] : std::array{
+             std::pair{nested.rfind("j;"), nested.find("j;")}, std::pair{nested.rfind("w.l"), nested.find("w;")},
+             std::pair{nested.rfind("l;"), nested.find("l;")}}) {
+      const auto site = warm.get<pl::DefinitionAt>({unit, pp::path_id("tags.c"), ast::u32(use)});
+      if (!site || site->path != "tags.c" || site->offset != first) return false;
+    }
+    auto& in = warm.interners();
+    const auto& tree = in.ast;
+    for (unsigned n : {0u, 1u}) {
+      const auto& fn = result.functions[n];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.size() != 1 || !tree.is<ast::Return>(stmts.front().id)) return false;
+      const auto value = tree.get<ast::Return>(stmts.front().id).value.id;
+      if (!tree.is<ast::ImplicitConversion>(value)) return false;
+      auto id = tree.get<ast::ImplicitConversion>(value).operand.id;
+      const auto leaf = ast::builtin(in, n ? ast::Builtin::long_ : ast::Builtin::int_);
+      const auto child = in.intern_type(ast::TClass{shapes[n].entity});
+      const auto overlay = in.intern_type(ast::TClass{shapes[2].entity});
+      const std::array<ast::QualType, 3> types{leaf, child, overlay};
+      const std::array ordinals{1u, n, 1u};
+      for (unsigned i = 0; i < types.size(); ++i) {
+        if (!tree.is<ast::Member>(id)) return false;
+        const auto member = tree.get<ast::Member>(id);
+        if (member.field != ordinals[i] || member.arrow != (i == 2) ||
+            member.info.type != in.qualified(types[i], ast::Cv::const_)) return false;
+        id = member.object.id;
+      }
+    }
+    return true;
+  };
+  check(paths(), "qualified member paths traverse the padded parent, overlapping alternatives and distinct leaves");
 
   const std::string definition = "struct Bundle { struct { int code; } first; };\n";
   if (mode == ast::Compatibility::clang) {

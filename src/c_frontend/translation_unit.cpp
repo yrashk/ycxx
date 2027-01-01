@@ -4375,7 +4375,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_member_assignment_base:
         return "C member assignment requires a supported complete record receiver";
       case expected_assignment_member: return "expected a C member name after '.' or '->'";
-      case unknown_assignment_member: return "no such C struct member in assignment";
+      case unknown_assignment_member: return "C record has no member with this name in assignment";
       case unmodifiable_assignment_member: return "C assignment requires a modifiable record member";
       case unsupported_indexed_member:
         return "C indexed member access requires a fixed array of structures or supported integers, or a pointer to a supported integer";
