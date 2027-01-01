@@ -1020,11 +1020,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
 
     return automatic_initializer(name, type, *range, literals);
   };
+  // N3096 §6.7.10. Initialization converts to the unqualified
+  // value type. Retain the declared field type for later access.
+  const auto initializer_type = [&](const LocalStructBinding& record, ast::QualType declared) {
+    const auto type = in.canonical(declared);
+    return record.union_ && admitted_integer_object(in, type) ? ast::without_cv(type) : type;
+  };
   const auto simple_integer_record = [&](this auto&& check, const LocalStructBinding& record, bool nested = false, bool arrays = false) -> bool {
     // N3096 §§6.3.1.1–3, 6.7.10. The ordinary automatic initializer
     // converts each value to its own field type before aggregate storage.
     return std::ranges::all_of(record.members, [&](const auto& field) {
-      const auto type = in.canonical(field.type);
+      const auto type = initializer_type(record, field.type);
       if (ast::cv_of(type) != ast::Cv::none) return false;
       if (arrays && ast::is_array(in, type)) {
         const auto shape = sema::Types(in, target).rec(type);
@@ -1119,7 +1125,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         }
       }
       const sema::FieldRec& member = variant ? *variant : static_cast<const sema::FieldRec&>(record.members[i]);
-      const auto type = in.canonical(member.type);
+      const auto type = initializer_type(record, member.type);
       if (variant && (member.bit_width || !admitted_integer_value(in, type)))
         return failure(unsupported_local_initializer, pos);
       const bool pointer = ast::is_pointer(in, type);

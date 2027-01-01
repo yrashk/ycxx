@@ -8844,6 +8844,8 @@ tests = [
   "expressions/uint-local-int-body/elements.run.c",
   "expressions/uint-local-int-body/order.run.c",
   "expressions/uint-local-int-body/words.run.c",
+  "expressions/union-designators/const-member.run.c",
+  "expressions/union-designators/const-store.reject.c",
   "expressions/union-designators/excess.reject.c",
   "expressions/union-designators/mixed.run.c",
   "expressions/union-designators/overridden.reject.c",
