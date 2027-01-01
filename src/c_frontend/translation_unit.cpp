@@ -3692,9 +3692,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       // N3096 §§6.2.5, 6.7.6.1, 6.9.2. A pointer is complete even
       // before its referent. Tentative pointers use scalar zero-fill.
-      const bool bare_pointer = declarator == first && pointer_object(declarator) &&
-          ((storage == ast::Storage::extern_ && (record_alias || ast::builtin_of(in, base_type).has_value())) ||
-           record_kind == kw_struct);
+      // N3096 §6.7.2.3 example 3. In "struct tnode s, *sp"
+      // the star belongs to sp alone. Each declarator starts from base_type.
+      const bool bare_pointer = pointer_object(declarator) &&
+          (record_kind == kw_struct || (declarator == first && storage == ast::Storage::extern_ &&
+                                        (record_alias || ast::builtin_of(in, base_type).has_value())));
       const bool literal_pointer = record_alias && !record_object && kind(pos + 1) == equal &&
                                    record_pointer(in, object_type);
       if (record_alias && !record_object && !is_function && !bare_pointer && !literal_pointer)
