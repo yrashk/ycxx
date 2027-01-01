@@ -1,4 +1,4 @@
-"""C23 same-scope enum definitions across header edits and recovery (#4982–4984)."""
+"""C23 same-scope enum definitions across header edits and recovery (#4982–4985)."""
 
 import os
 import platform
@@ -13,15 +13,22 @@ HEADER = """#define VALUE 5
 enum R { A = 3, B, Alias = B, C = 7 };
 enum Flag : int;
 enum Flag : signed int { Low = VALUE, High = 9 };
+typedef enum R Reading;
+typedef enum Flag Saved;
+int read_value(Reading);
+Saved echo_flag(Saved);
 """
 # N3096 6.7.2.3. C on the right denotes the prior enumerator. Reordering
 # the names preserves the implicit value of B and its equality with Alias.
+# The earlier typedefs must still name the tags in the later definitions.
 SOURCE = """#include "values.h"
 int before(void) { return C + Low; }
 enum R { C = C, Alias = 4, A = 3, B };
 enum Flag : signed int;
 enum Flag : int { High = 9, Low = VALUE };
-int main(void) { return before() + C + Low + Alias + B + High; }
+int read_value(enum R value) { return value; }
+enum Flag echo_flag(enum Flag value) { return value; }
+int main(void) { return before() + read_value(C) + echo_flag(Low) + Alias + B + High; }
 """
 
 
@@ -57,6 +64,8 @@ def check_redefinitions(world):
             assert len({original, one, both}) == 3, options
             check_error(world, source, wrong_base, options, 'Flag : unsigned int', 'Flag', syntax_only=True)
             check_error(world, source, duplicate, options, 'B, A = 3', 'A', syntax_only=True)
+            collision = '#include "values.h"\ntypedef enum Flag Reading;\n'
+            check_error(world, source, collision, options, 'Flag Reading', 'Reading', syntax_only=True)
             # Change only the first definition. The unchanged second definition
             # now has a different value, a missing name or an extra name.
             for conflict in (fixed.replace('Alias = B', 'Alias = 8'),

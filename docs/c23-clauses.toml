@@ -3000,6 +3000,10 @@ scope = "leaf"
 owner = 3419
 related = [3421, 3424]
 tests = [
+  "enum-redefinitions-unsigned/ordinary.run.c",
+  "enum-redefinitions-unsigned/fixed.run.c",
+  "enum-redefinitions-unsigned/wrap.run.c",
+  "enum-redefinitions-unsigned/signed.reject.c",
   "allocation-arguments/guards.run.c",
   "allocation-arguments/incompatible.reject.c",
   "allocation-arguments/release.run.c",

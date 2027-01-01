@@ -915,11 +915,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   file_scope.lookup_enum_integer = enum_integer;
   const auto enum_call = [&](ast::NameId name, ast::QualType type) {
     const auto group = functions.lookup(name);
-    const auto found = enum_integers.find(types.enum_of(type));
+    // N3096 §§6.5.2.2, 6.5.16.1. A named formal has the same
+    // argument conversions as a tagless enum with that representation.
+    // Result conversions and mixed prototype checks remain separate.
     return EnumCallResult{
-        group && found != enum_integers.end() && ast::cv_of(type) == ast::Cv::none &&
-            (found->second.tagless || found->second.compatible == types.builtin(ast::Builtin::int_))
-            ? std::optional{found->second.compatible} : std::nullopt,
+        group && ast::cv_of(type) == ast::Cv::none ? signature_integer(type) : std::nullopt,
         group && group->first_distinct && !signed_integer_signature(in, group->visible.type, signature_integer)
             ? std::optional{group->first_distinct->at.offset} : std::nullopt};
   };
