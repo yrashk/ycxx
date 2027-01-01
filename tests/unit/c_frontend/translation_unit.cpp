@@ -11191,7 +11191,34 @@ void record_definitions() {
   reject("struct R { void *x[0]; };", "0", invalid_object_array_bound);
   reject("struct R { void *x[n]; };", "n]", unsupported_member_array_bound);
   reject("struct R { void *x[1152921504606846976ULL]; };", "1152", object_array_bound_too_large);
-  reject("struct R { int (*x)[2]; };", "(*", unsupported_member_declarator);
+  // #4925. The parameter hides a file enumerator. Check the
+  // offending field, not the grouped star or the bound expression.
+  reject("enum { n = 2 }; void f(int n) { struct R { int (*row)[n]; }; }", "row", variably_modified_member);
+  reject("void f(int n) { struct R { int data[n]; }; }", "data", variably_modified_member);
+  // #4924. The array remains under the pointer, including its bound and element qualification.
+  {
+    pp::Session session(host, config);
+    ast::Interners in;
+    std::pmr::monotonic_buffer_resource arena;
+    const auto input = pp::preprocess(session, "struct R { const int (*x)[1 + 1]; int (*const y)[3]; };", file);
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, ast::seed(file),
+                                                    item, input.region, &arena);
+    const auto row = [&](ast::QualType field, unsigned count, bool pointer_const) {
+      if (!ast::is_pointer(in, field)) return false;
+      const auto type = ast::pointee_of(in, field);
+      if (!in.types.is<ast::TArray>(type)) return false;
+      const auto array = in.types.get<ast::TArray>(type);
+      return (ast::cv_of(field) == ast::Cv::const_) == pointer_const &&
+             (ast::cv_of(array.elem) == ast::Cv::const_) != pointer_const &&
+             array.bound != ast::ConstId::none && ast::int_bits(in, array.bound) == ast::Bits128{count, 0};
+    };
+    check(input.diags.empty() && unit && unit->records.size() == 1 && unit->records[0].members.size() == 2 &&
+          row(unit->records[0].members[0].type, 2, false) && row(unit->records[0].members[1].type, 3, true),
+          "preserve qualifications and evaluated bounds in pointer-to-array members");
+  }
+  reject("struct R { int (**x)[2]; };", "(**", unsupported_member_declarator);
+  reject("struct R { int (*x)[2][3][4]; };", "[4]", unsupported_member_array_rank);
+  reject("struct R { int (*x)[]; };", "[]", unsupported_member_array_bound);
   // #4476. The grouped star declares a pointer, not a function member.
   {
     pp::Session session(host, config);

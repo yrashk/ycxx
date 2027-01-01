@@ -692,7 +692,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   enum class ArraySite { object, alias, member };
   const auto fixed_array = [&](ast::QualType element, u32& next, ArraySite site, bool rows = false, u32 rank = 0,
-                               ast::Placed* field = nullptr, const IntCallContext* block = nullptr)
+                               ast::Placed* field = nullptr, const IntCallContext* block = nullptr,
+                               std::optional<u32> member_name = std::nullopt)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
     // binding. Check the original signed value before forming the
@@ -730,6 +731,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A file enumerator of the same name must not supply the bound.
       auto scope = block ? *block : file_scope;
       if (member && !block) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
+      // N3096 §6.7.2.1/11. Even a pointer with fixed placement may
+      // have variably modified type. Resolve a lone parameter in
+      // lexical scope before interpreting the bound as a constant.
+      if (member_name && block && block->find_slot && next == start + 1 && kind(start) == identifier) {
+        const auto slot = (*block->find_slot)(name_at(start));
+        if (slot && *slot < block->locals.size()) {
+          const auto& local = block->locals[*slot];
+          if ((local.flags & sema::local_flag::parameter) && admitted_integer_object(in, local.type))
+            return failure(*member_name, variably_modified_member);
+        }
+      }
       auto bound = evaluate_scalar(std::nullopt, start, next, scope);
       if (!bound) {
         const auto at = bound.error().token;
@@ -1226,6 +1238,25 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           if (!bound) return std::unexpected(bound.error());
           if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
           field_type = *bound;
+        } else if (kind(pos) == l_paren) {
+          // N3096 §§6.7.6.1–2. In (*row)[N] the bound describes
+          // the pointee. Only the pointer contributes to field layout.
+          const auto element = in.canonical(field_type);
+          if (pos != declarator || is_union || after_comma || placement || !builtin ||
+              !admitted_integer_value(in, ast::without_cv(element)))
+            return failure(pos, unsupported_member_declarator);
+          const auto name = object_name(in, field_type, tokens, pos);
+          if (!name || !ast::is_pointer(in, field_type) || ast::pointee_of(in, field_type) != element ||
+              kind(pos + 1) != l_square)
+            return failure(declarator, unsupported_member_declarator);
+          token = *name;
+          ++pos;
+          if (kind(pos + 1) == r_square) return failure(pos, unsupported_member_array_bound);
+          const auto row = fixed_array(element, pos, ArraySite::member, true, 0, nullptr, block, token);
+          if (!row) return std::unexpected(row.error());
+          if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
+          if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
+          field_type = bind_row_pointer(in, field_type, *row);
         } else if (anonymous) {
           token = pos - 1;  // The closing brace, not a fabricated identifier.
         } else if (!unnamed) {
@@ -1316,7 +1347,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             field = ast::array_placed(field, 0, ast::ptrdiff_max_bytes(target));
             pos += 2;
           } else {
-            const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field, block);
+            const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field, block, token);
             if (!array) return std::unexpected(array.error());
             field_type = *array;
             if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
@@ -2599,6 +2630,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         record.placement.size > remaining_table_bytes)
       return failure(next, record.union_ ? static_union_budget_exceeded : static_record_budget_exceeded);
     remaining_table_bytes -= record.placement.size;
+    // #4919. Only named file objects with flat structure storage admit
+    // callback fields here. A bounded range belongs to a compound literal.
+    const bool flat_structure = !end && !record.union_ && !record.copy_limits.flexible &&
+        std::ranges::none_of(members, [&](const auto& member) {
+          const auto field = in.canonical(member.type);
+          return types.is_array(field) || types.is_class(field);
+        });
     std::vector<ast::ConstId> values;
     values.reserve(members.size());
     std::map<std::size_t, RecordRows> aggregates;
@@ -2614,7 +2652,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         values.push_back(*zero);
         continue;
       }
-      if (!static_scalar_field(field))
+      if (!static_scalar_field(field) && !(flat_structure && callback_object(field) && !types.is_volatile(field)))
         return failure(next, unsupported_object_initializer, ast::Loc{source_item, member.name_token});
       values.push_back(static_scalar_zero(in, target, field));
     }
@@ -3759,6 +3797,7 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C bit-fields currently require a directly written bool, signed int, unsigned int or plain int base";
       case unsupported_bit_field_width: return "C bit-field width requires a supported integer constant expression";
       case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
+      case variably_modified_member: return "a C structure or union member cannot have variably modified type";
       case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
       case unsupported_flexible_member: return "expected a final flexible array after a named C structure member";
       case flexible_record_element: return "C structure member cannot contain a flexible array through a record";
