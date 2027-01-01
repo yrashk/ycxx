@@ -3,30 +3,33 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
-## Experimental native C23 (#3414, 2026-12-31)
+## Experimental native C23 (#3414, 2027-01-01)
 
-- On Linux x86-64, the [Miniz codec](docs/realworld/miniz.md) at
-  `335840a55` passed 12/12 C and C++ consumer links and 768/768
-  cross-decodes with GCC and Clang. The three unchanged codec sources
-  build with archive and stdio disabled. The stock four-source build
-  passed 12/12 preprocessing checks and 0/12 syntax and object checks
-  per stage (#3427).
-- All eight [structure workloads](tests/own/c23/structures) passed
-  on x86-64 Linux at `4b4b001a09c1fe360e0aaee143d353a132b1f3df`.
-  The [mixed library](tests/own/c23/structures/mixed) passes a structure
-  from C++ to C, returns an updated copy and invokes a C++ callback.
-  The [workload results](https://github.com/yrashk/ycxx/issues/4401#issuecomment-8211132232)
-  cover 48/48 executions, 24/24 edit sequences, 36/36 peer controls
-  and 96/96 reciprocal ABI checks with GCC and Clang. The mixed edits
-  change both the record layout and the callback signature. Darwin
-  mixed-peer stack cases remain open (#4656).
+- At [`9b18d267c`](https://github.com/yrashk/ycxx/pull/4938), Linux x86-64,
+  Linux arm64 and Darwin arm64 each passed 364/364 record and 156/156
+  callback [ABI checks](docs/c23-corpus.md#reciprocal-c-record-abi-checks).
+  These totals include 28 and 12 peer controls respectively. Mixed runs
+  reverse compiler roles with GCC and Clang at `-O0` and `-O2`. See #4656
+  for the separate Darwin packed-stack case.
+- On the same tree, the eight [structure workloads](tests/own/c23/structures)
+  passed 48/48 executions, 24/24 edit sequences, 36/36 peer controls and
+  96/96 reciprocal ABI checks on Linux x86-64. The [mixed library](tests/own/c23/structures/mixed)
+  checks a C++ caller, a C structure return and a callback into C++.
+  The edits change both record layout and callback signature.
+- The [Miniz codec](docs/realworld/miniz.md) on Linux x86-64 passed 12/12
+  C and C++ consumer links and 768/768 cross-decodes with GCC and Clang
+  at `9b18d267c`. The three unchanged codec sources build with archive and
+  stdio disabled. With ZIP enabled, the four-source build passed 12/12
+  preprocessing checks and 9/12 each for syntax and object emission (#3427).
 - C prototypes accept an incomplete structure parameter by tag or
   typedef (#3830, #4606). Direct functions and typed callbacks returning
   `int` or `long long` can take a complete named structure by value
   (#4607, #4611, #4628, #4642, #4663). Pass a local or parameter by name.
-  Supported structures contain one to four ordinary `int` fields or
+  Early cases cover one to four ordinary `int` fields or
   a single array of one to eight `int` elements. Indexed `+=` statements
   on fixed `int` array members evaluate the index once (#4644).
+  By-value cases also cover integer unions, nested records, pointer
+  fields and arrays of structures, including 24-byte results (#4858–4861).
 - Automatic arrays of structures accept braced positional rows and
   inferred bounds (#4604). A local structure can copy an indexed row
   (#4594), and callbacks can compare element addresses (#4603).
@@ -56,6 +59,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   prototype (#3665). A definition can call a callback parameter named
   through a typedef with an `int` or `long long` result. Simple `int`
   arguments may include prefix or postfix updates (#4585, #4642, #4663).
+  File and block scope accept directly declared callback objects and
+  tables. C callers can replace a linked callback and call its new
+  target from another translation unit (#4869–4875).
 - Standalone anonymous C enums admit integer constant expressions and
   implicit successors that fit in `int` (#3582, #3658). Initializers can
   cast to ordinary integer types (#3825). Later initializers and file-scope
@@ -66,7 +72,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   the same nominal type and declaration identity of the enum (#3834).
   Named file-scope enum declarations with a fixed builtin integer base
   support compatible repeats and use the shared enum layout (#3633,
-  #4064). Fixed-base definitions remain pending (#3838).
+  #4064). Named fixed-base definitions check enumerator ranges and
+  preserve enum types in expressions and generic selection (#3838).
 - A file-scope C typedef for an unnamed structure can include fixed arrays
   of builtin scalars (#3507). Member array bounds can use integer
   arithmetic and `sizeof` on builtin integer types (#3770).
@@ -74,9 +81,10 @@ What is true of the code today. Work in progress and its owners are tracked in
   ordinary member at offset zero (#3639).
   A named union can have a forward tag, a separate alias or a typedef
   on its definition (#3661, #3824).
-  Named structure bit-fields with direct int bases and positive literal
-  widths share the C++ layout path on native targets (#3664). Access,
-  unnamed fields and bit-field argument passing remain pending in C.
+  C and C++ share layout for integer bit-fields, including unnamed
+  and zero-width structure fields (#4791). C supports named integer
+  bit-field reads, stores, updates and selected by-value calls
+  (#4815–4821). Widths can use integer constant expressions (#4822).
   Both kinds of tagless typedef can define a tagless structure or union
   inline as a named field, one level deep (#3648).
   Standalone named structure definitions use the same layout and accept
@@ -85,7 +93,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   independent qualifiers on pointer and pointee (#3520).
   Prior builtin typedefs can supply the field’s base type (#3526).
   A complete earlier structure tag can supply a field held by value
-  (#3530). Clang compatibility for differing nested tags is pending (#4405).
+  (#3530). Clang mode accepts some repeated definitions with differing
+  direct nested tags while retaining the first layout (#4405).
   A field held by value can use a typedef for a complete structure or
   union, preserving the field qualifiers (#3654, #3661).
   Fixed array fields of a structure can use an earlier complete
@@ -116,8 +125,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   including across header edits (#3652).
   A prototype can declare a record result through a typedef before
   completion (#3818). A C definition can return a supported integer
-  structure parameter by value (#4643). Calls with structure results
-  in C expressions remain pending (#3424).
+  structure parameter by value (#4643). C callers can forward a supported
+  structure result to a function or callback, or return it (#4836–4839).
   A direct prototype can return a pointer to a previously declared
   structure. The pointee retains its qualifiers across completion
   of the structure (#3561). A typedef for the same tagged structure
@@ -148,7 +157,13 @@ What is true of the code today. Work in progress and its owners are tracked in
   Direct calls can take their addresses and scalar fields can be
   assigned through `.` (#4480, #4483). Automatic tagged structures
   support positional lists with explicit braces for nested structures
-  and unions (#4561, #4589). Bit-field stores remain pending.
+  and unions (#4561, #4589). Designators can select integer union members
+  in automatic, block-static and file-scope objects (#4884–4889).
+- Block-scope tags can shadow outer tags and complete earlier forwards.
+  Recursive structure comparisons cover up to 64 ordered pairs (#4902).
+  Flexible array members support indexed integer access and fixed-prefix
+  initialization and copy (#4865–4868). Supported compound literals have
+  addressable automatic or static storage (#4903–4909, #4911–4913).
 - Direct C prototypes retain the GNU `nothrow` suffix as a declaration
   attribute. It does not affect C type compatibility or unwind behavior
   (#3546, #3550).
@@ -163,12 +178,12 @@ What is true of the code today. Work in progress and its owners are tracked in
   remain pending (#3421, #3780).
   An internal C inline definition can carry a GNU `always_inline`
   prefix. Forced inlining remains pending (#3645).
-- With experimental C stages enabled at `69ce9df1e42a3cbd5fc288e08b3dfd64ed0ee580`, x86-64 Linux
-  matched 2,352/2,369 standalone C expectations in specification mode,
-  both cold and resident. The WG14 example passed separately. The
-  regression suite passed 501/501 C++ controls. Across all three profiles
-  and targets, 27,837/28,179 freestanding checks passed in both modes.
-  All cold and resident outcomes agreed, including failures.
+- The Linux x86-64 forced run at `9b18d267c` matched 3,498/3,512 own C
+  expectations both cold and resident, with 1/1 WG14 rejection and
+  881/881 C++ controls counted separately. The raw C total includes a
+  generic rejection of a variably modified member (#4924). Across three
+  profiles and three targets, 41,010/41,400 freestanding checks met
+  expectations. All 41,400 cold and resident outcomes agreed.
   The [guide](docs/guide/c23.md#what-the-measurements-cover) explains the
   earlier compatibility differences, failures and target results.
   System-header support remains partial. On the tested Linux host,
