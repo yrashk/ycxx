@@ -177,6 +177,24 @@ placement, the next field offset, duplicate names and nonpositive bounds
 (N3096 §§6.7.2.1 and 6.7.6.1–2). The semantic test checks which layer
 carries each qualifier and compares the evaluated bounds (#4924).
 
+The [array copies](../tests/own/c23/expressions/nested-row-copy) and
+[union copies](../tests/own/c23/expressions/nested-union-copy) use one
+expression per whole subobject. The tests check single evaluation and
+distinguish a compatible copy from initialization of the first scalar.
+[Row designators](../tests/own/c23/expressions/nested-row-replace) check
+that a braced replacement clears omitted fields while a leaf update
+preserves its siblings (N3096 §§6.5.16.1 and 6.7.10).
+
+[Static elision](../tests/own/c23/expressions/nested-union-elision) and
+[member reselection](../tests/own/c23/expressions/nested-union-reselect)
+check a structure in the first union slot. Returning to that member after
+selecting a different one starts a fresh value. The daemon checks native
+data bytes, diagnostics, recovery and restoration across three targets.
+Non-first structure variants and partial updates to a whole copied value
+remain unsupported. The latter needs to retain the contributing copy
+([WG14 DR 413](https://www.open-std.org/jtc1/sc22/wg14/www/docs/dr_413.htm),
+#4934).
+
 The [fixed array field fixtures](../tests/own/c23/record-fields) check a
 one-element array, several arrays of different scalar types in one
 structure, and the constraint against a zero bound (N3096 §§6.7.2.1,
