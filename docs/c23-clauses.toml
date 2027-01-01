@@ -2629,9 +2629,6 @@ title = "Primary expressions"
 scope = "preamble"
 owner = 3421
 tests = [
-  "nested-anonymous-fields/addresses.accept.c",
-  "nested-anonymous-fields/constant.reject.c",
-  "nested-anonymous-fields/hidden.reject.c",
   "block-typedefs/expression.reject.c",
   "block-typedefs/hidden-value.reject.c",
   "expressions/block-enumerators/escape.reject.c",
@@ -3346,6 +3343,9 @@ title = "Structure and union members"
 scope = "leaf"
 owner = 3420
 tests = [
+  "nested-anonymous-fields/addresses.accept.c",
+  "nested-anonymous-fields/constant.reject.c",
+  "nested-anonymous-fields/hidden.reject.c",
   "callback-guards/comparisons.run.c",
   "callback-member-call/dispatch.run.c",
   "callback-member-call/invoke.run.c",
@@ -4783,10 +4783,6 @@ title = "Conditional operator"
 scope = "leaf"
 owner = 3421
 tests = [
-  "nested-anonymous-stores/active.run.c",
-  "nested-anonymous-stores/global-prefix.run.c",
-  "nested-anonymous-stores/hidden.reject.c",
-  "nested-anonymous-stores/prefix.run.c",
   "array-address/conditional.run.c",
   "array-address/write.reject.c",
   "array-alias/conditional.accept.c",
@@ -5084,6 +5080,10 @@ title = "Simple assignment"
 scope = "leaf"
 owner = 3421
 tests = [
+  "nested-anonymous-stores/active.run.c",
+  "nested-anonymous-stores/global-prefix.run.c",
+  "nested-anonymous-stores/hidden.reject.c",
+  "nested-anonymous-stores/prefix.run.c",
   "address-offsets/loss.reject.c",
   "array-expressions/pointer.reject.c",
   "atomic/core-operations.run.c",
