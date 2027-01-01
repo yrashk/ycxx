@@ -238,12 +238,12 @@ struct StructMember {
   struct Enclosing {
     sema::FieldRec field;
     ast::u32 ordinal;
-    ast::u64 leaf_offset;
   };
   sema::FieldRec field;
   ast::u32 ordinal, declaration_token;
   std::optional<ast::QualType> enum_integer = std::nullopt;
-  std::optional<Enclosing> enclosing{};
+  std::vector<Enclosing> enclosing{};
+  ast::u64 offset = 0;  // Includes physical anonymous fields.
 };
 struct StructureCopyLimits {
   std::optional<ast::u32> const_member;

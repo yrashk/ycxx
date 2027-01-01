@@ -1300,14 +1300,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (kind(++pos) != identifier) return failure(unsupported_local_initializer, pos);
         const auto field = lookup_member->find(record.type, name_at(pos), record.union_);
         if (!field) return failure(unsupported_local_initializer, pos);
-        if (field->enclosing) {
+        if (!field->enclosing.empty()) {
           // N3096 §§6.7.2.1, 6.7.10. Enter the physical anonymous
           // member, then let its own cursor consume the written name.
           // The child records the leaf declaration and resumes at its
           // successor. A union instead exhausts its single slot.
-          if (is_static || record.union_ || field->enclosing->ordinal >= record.members.size())
+          if (is_static || record.union_ || field->enclosing.front().ordinal >= record.members.size())
             return failure(unsupported_local_initializer, pos);
-          i = field->enclosing->ordinal;
+          i = field->enclosing.front().ordinal;
           --pos;
           chained = true;
         } else {

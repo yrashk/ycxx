@@ -2186,11 +2186,11 @@ private:
     sema::Types types(in_, target_);
     // As in Sema::anonymous_member_object, only the first hop can
     // dereference a pointer. Keep the written name on the leaf alone.
-    if (const auto& hop = member->enclosing) {
+    for (const auto& hop : member->enclosing) {
       if (++depth > max_depth) return failure_at(member_at, nested_too_deeply);
-      record = in_.canonical(sema::field_access_type(types, hop->field, record));
+      record = in_.canonical(sema::field_access_type(types, hop.field, record));
       const ast::ExprInfo info{record, ast::ValueCategory::lvalue, 0};
-      const auto node = sema::field_access_node(info, hop->field, hop->ordinal, arrow, false,
+      const auto node = sema::field_access_node(info, hop.field, hop.ordinal, arrow, false,
                                                 {arrow ? pointer_value(receiver).node : receiver.node, 0});
       receiver = IntExpression{builder_.add(node, member_at - 1 - begin), record, info.category};
       arrow = false;

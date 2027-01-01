@@ -1649,7 +1649,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // An inline definition is available only after its enclosing
     // definition publishes the path to the stored declaration.
     if (found->second.enclosing)
-      return allow_inline && record_source(found->second).type == in.canonical(record) ? &found->second : nullptr;
+      return allow_inline && record_source(found->second).type == ast::without_cv(in.canonical(record)) ? &found->second : nullptr;
     const auto index = found->second.index;
     if (index >= result.records.size() || types.class_of(result.records[index].type) != found->first)
       return nullptr;
@@ -1662,17 +1662,26 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   const auto member_in = [&](const FileScopeRecord& owner, const CompleteRecord& definition, ast::NameId name)
       -> std::expected<StructMember, IntExpressionProblem> {
     using enum IntExpressionProblem;
-    const auto index = definition.ordinals.find(name);
-    if (index == definition.ordinals.end()) return std::unexpected(unknown_assignment_member);
-    const auto& member = owner.members[index->second.ordinal];
-    if (member.name == name)
-      return StructMember{member, index->second.ordinal, member.name_token, enum_integer(in.canonical(member.type))};
-    const auto& child = owner.inline_records[*member.inline_record];
-    const auto& layout = completed.at(types.class_of(child.type));
-    const auto ordinal = layout.ordinals.at(name).ordinal;
-    const auto& leaf = child.members[ordinal];
-    return StructMember{leaf, ordinal, leaf.name_token, enum_integer(in.canonical(leaf.type)),
-                        StructMember::Enclosing{member, index->second.ordinal, layout.offsets[ordinal]}};
+    // A name can cross several anonymous subobjects. Each field's
+    // index and offset are relative to its immediate physical owner.
+    const auto* source = &owner;
+    const auto* layout = &definition;
+    std::vector<StructMember::Enclosing> path;
+    ast::u64 offset = 0;
+    for (;;) {
+      const auto index = layout->ordinals.find(name);
+      if (index == layout->ordinals.end()) return std::unexpected(unknown_assignment_member);
+      const auto ordinal = index->second.ordinal;
+      const auto& field = source->members[ordinal];
+      offset += layout->offsets[ordinal];
+      if (field.name == name)
+        return StructMember{field, ordinal, field.name_token, enum_integer(in.canonical(field.type)),
+                            std::move(path), offset};
+      if (!field.inline_record) return std::unexpected(unknown_assignment_member);
+      path.push_back({field, ordinal});
+      source = &source->inline_records[*field.inline_record];
+      layout = &completed.at(types.class_of(source->type));
+    }
   };
   const auto lookup_member = [&](ast::QualType record, ast::NameId name, bool allow_union)
       -> std::expected<StructMember, IntExpressionProblem> {
@@ -1726,9 +1735,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!field || field->field.bit_width)
         return std::unexpected(IntExpressionError{member, invalid_offset_member});
       result.layout_references.emplace_back(member, field->declaration_token);
-      const auto physical = field->enclosing ? field->enclosing->ordinal : field->ordinal;
-      offset += definition->offsets[physical];
-      if (field->enclosing) offset += field->enclosing->leaf_offset;
+      offset += field->offset;
       auto next = in.canonical(field->field.type);
       while (!path.empty() && path.front().index != ast::ConstId::none) {
         const auto step = path.front();
@@ -1747,15 +1754,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         offset += index.lo * stride->size;
       }
       if (path.empty()) return offset;
-      const auto& slot = owner->members[physical];
-      if (slot.inline_record && !field->enclosing) {
-        owner = &owner->inline_records[*slot.inline_record];
-        definition = &completed.at(types.class_of(owner->type));
-      } else {
-        definition = visible_record(next, true);
-        if (!definition) return std::unexpected(IntExpressionError{path.front().at, invalid_offset_member});
-        owner = &result.records[definition->index];
-      }
+      definition = visible_record(next, true, true);
+      if (!definition) return std::unexpected(IntExpressionError{path.front().at, invalid_offset_member});
+      owner = &record_source(*definition);
     }
   };
   // N3096 §6.2.7/1. Distinct tags in one TU can be compatible
