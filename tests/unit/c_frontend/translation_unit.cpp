@@ -2294,8 +2294,14 @@ void sizeof_typedef_names() {
               ast::int_value(in, target, size, 4),
           "sizeof(Qualified) converts the four-byte size_t constant to int");
   }
-  reject("typedef float Real; int probe(void) { return sizeof(Real); }", "Real", unsupported_sizeof_operand);
-  reject("typedef float *FP; int probe(void) { return sizeof(FP); }", "FP", unsupported_sizeof_operand);
+  {
+    const auto input = pp::preprocess(session,
+        "typedef float Real; typedef float *FP; static_assert(sizeof(Real) == 4); "
+        "static_assert(sizeof(FP) == sizeof(void *)); int probe(void) { return sizeof(Real) + sizeof(FP); }", file);
+    const auto result = analyze(input.region);
+    check(input.diags.empty() && result && result->size() == 1 && result->front().definition,
+          "sizeof on real and pointer typedefs uses the common target layout");
+  }
   reject("int probe(void) { return sizeof(Row); } typedef int Row[3];", "Row", unresolved_identifier);
   reject("typedef short Capacity; int probe(int n) { return sizeof(Capacity[n]); }", "n", unresolved_identifier);
   reject("int f(void) { return sizeof(int[]); }", "]", unsupported_sizeof_operand);
