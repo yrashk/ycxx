@@ -1006,7 +1006,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
-                                     const auto& function_type, const IntCallContext* block = nullptr)
+                                     const auto& function_type, const IntCallContext* block = nullptr,
+                                     ast::QualType* object_base = nullptr)
       -> std::expected<void, TranslationUnitError> {
     const bool has_alias = keyword != pos;
     const bool is_union = kind(keyword) == kw_union;
@@ -1402,13 +1403,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         parent = ast::mix(*parent, u32(records.size()));
         name_token = pos - 1;
       } else if (kind(name_token) != identifier) return failure(name_token, unsupported_member_declarator);
-    } else if (!parent) {
+    } else if (!parent && !object_base) {
       if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
       ++pos;
     }
     const auto entity = binding ? binding->entity : record_entity(
         kind(name_token) == r_brace ? in.names.intern("") : name_at(name_token), false, is_union, parent);
     const auto type = types.class_type(entity);
+    // A compatible repeated definition need not append another shape.
+    // Hand back its actual type before the early exit below.
+    if (object_base) *object_base = type;
     bool repeated = false;
     if (const auto prior = completed.find(entity); tagged && prior != completed.end()) {
       repeated = true;
@@ -3019,7 +3023,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       continue;
     }
     const bool tagless = type_keyword != pos && record_keyed && kind(type_keyword + 1) == l_brace;
-    if (tagless || (tagged && kind(type_keyword + 2) == l_brace)) {
+    if (tagless || (tagged && kind(type_keyword + 2) == l_brace && (type_keyword != pos || key == kw_union))) {
       if (const auto record = record_definition(pos, type_keyword, result.records, std::nullopt, bind_function_type);
           !record)
         return std::unexpected(record.error());
@@ -3252,7 +3256,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     };
     std::optional<PrototypeStructTagUse> return_struct_tag;
     const bool enum_tag = kind(pos) == kw_enum;
-    if (enum_tag) {
+    // N3096 §§6.7, 6.7.2.1, 6.7.2.3. A record definition supplies
+    // a declaration specifier. Its declarators share the ordinary
+    // object path and see the completed layout from this point on.
+    const bool defines_record = !is_typedef && pos == begin && kind(pos) == kw_struct && kind(pos + 2) == l_brace;
+    if (defines_record) {
+      const auto keyword = pos;
+      ast::QualType base{};
+      if (const auto parsed = record_definition(pos, keyword, result.records, std::nullopt, bind_function_type,
+                                                nullptr, &base); !parsed)
+        return std::unexpected(parsed.error());
+      if (kind(pos) == semi) {
+        ++pos;
+        continue;
+      }
+      if (kind(pos) != identifier || kind(pos + 1) != equal) return failure(pos, unsupported_record_use);
+      *type = base;
+    } else if (enum_tag) {
       // N3096 §§6.2.3, 6.7.2.3, 6.7.6.3. A result tag uses the
       // tag namespace. As for a field, retain the reference separately
       // from the ordinary typedef namespace and the canonical type.
@@ -3340,7 +3360,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
     // separately from the nominal result or pointee type.
     std::optional<PrototypeTypedefUse> return_record_typedef;
-    if ((record_alias || record_pointer(in, **type)) && !is_typedef && !return_struct_tag) {
+    if ((record_alias || record_pointer(in, **type)) && !is_typedef && !return_struct_tag && !defines_record) {
       if (!alias_specifier) return failure(begin, unsupported_record_use);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
       return_record_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};

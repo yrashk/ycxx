@@ -6251,6 +6251,12 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "inline-struct-object/designated.run.c",
+  "inline-struct-object/duplicate.reject.c",
+  "inline-struct-object/reuse.run.c",
+  "inline-struct-object/tagged.run.c",
+  "inline-struct-object/typedef.run.c",
+  "inline-struct-object/unknown.reject.c",
   "declarations/alias_rebinding/completion.accept.c",
   "declarations/alias_rebinding/incomplete.reject.c",
   "declarations/alias_rebinding/layout.accept.c",
@@ -8818,6 +8824,12 @@ scope = "leaf"
 owner = 3421
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "inline-struct-object/designated.run.c",
+  "inline-struct-object/duplicate.reject.c",
+  "inline-struct-object/reuse.run.c",
+  "inline-struct-object/tagged.run.c",
+  "inline-struct-object/typedef.run.c",
+  "inline-struct-object/unknown.reject.c",
   "address-offsets/array.run.c",
   "address-offsets/block.run.c",
   "address-offsets/imported.run.c",
