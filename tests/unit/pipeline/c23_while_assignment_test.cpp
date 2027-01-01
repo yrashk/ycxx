@@ -819,8 +819,19 @@ void enum_call_returning_guards() {
               front.messages.front().source->file == header && front.messages.front().source->first.line == line &&
               front.messages.front().source->first.column == byte - preceding, marker);
       };
-      rejects_result_declaration(replacing(layout, "typedef enum {", "typedef enum Named {"), "enum Named",
-                                 "unsupported C declaration specifier");
+      // N3096 §§6.7.2.3 and 6.7.8. Adding a tag leaves the
+      // signed result and both aliases intact across a header edit.
+      const auto named = replacing(layout, "typedef enum {", "typedef enum Named {");
+      put_header(warm, named);
+      install(warm, equal);
+      pl::Session named_cold;
+      put_header(named_cold, named);
+      install(named_cold, equal);
+      const auto named_object = object(warm);
+      check(named_object && named_object == object(named_cold) &&
+            inspect(warm, *target, equal, named, true, -13) &&
+            inspect(named_cold, *target, equal, named, true, -13),
+            "a tagged enum typedef preserves the result, comparison and header navigation cold and resident");
       rejects_result_declaration(replacing(layout, "typedef enum {", "typedef enum : int {"), "enum : int",
                                  "unsupported C declaration specifier");
       rejects_result_declaration(replacing(layout, "Reply fetch_response(Payload);",
