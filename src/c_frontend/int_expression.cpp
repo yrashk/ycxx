@@ -187,6 +187,14 @@ bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
          (!fixed_row && ast::is_void(in, type) && sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_));
 }
 
+bool admitted_local_pointer(const ast::Interners& in, ast::QualType type) {
+  if (admitted_call_pointer(in, type)) return true;
+  if (!ast::is_pointer(in, type) || !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_)) return false;
+  const auto element = in.canonical(ast::pointee_of(in, type));
+  return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
+         ast::builtin_of(in, ast::without_cv(element)) == ast::Builtin::double_;
+}
+
 bool admitted_integer_value(const ast::Interners& in, ast::QualType type) {
   const auto b = ast::builtin_of(in, type);
   return ast::cv_of(type) == ast::Cv::none && b &&
@@ -214,7 +222,7 @@ bool admitted_array_element(const ast::Interners& in, ast::QualType type) {
 bool modifiable_scalar(const ast::Interners& in, const IntExpression& object) {
   return object.category == ast::ValueCategory::lvalue &&
          ((!sema::Types::is_const(object.type) && admitted_integer_value(in, ast::without_cv(object.type))) ||
-          (ast::cv_of(object.type) == ast::Cv::none && admitted_call_pointer(in, object.type)));
+          (ast::cv_of(object.type) == ast::Cv::none && admitted_local_pointer(in, object.type)));
 }
 
 namespace {

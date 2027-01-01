@@ -407,7 +407,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
       const auto type = locals[*index].type;
-      if (admitted_integer_value(in, ast::without_cv(type)) || admitted_call_pointer(in, type) ||
+      if (admitted_integer_value(in, ast::without_cv(type)) || admitted_local_pointer(in, type) ||
           in.types.is<ast::TEnum>(type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
@@ -584,7 +584,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return kind(at) == kw_struct || kind(at) == kw_union || kind(at) == kw_enum || kind(at) == kw_typedef ||
            kind(at) == kw_extern || (statics && kind(at) == kw_static) ||
-           kind(at) == kw_int || kind(at) == kw_long ||
+           kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_double ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
            kind(at) == kw_bool || kind(at) == kw_const || kind(at) == kw_void ||
            (kind(at) == identifier && (object_alias(at) || record_alias(at)));
@@ -1985,7 +1985,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         pos = suffix - 1;
         type = bind_row_pointer(in, type, *row);
       }
-      const bool pointer = tagged ? ast::is_pointer(in, type) : admitted_call_pointer(in, type);
+      const bool pointer = tagged ? ast::is_pointer(in, type)
+                           : storage == eof ? admitted_local_pointer(in, type) : admitted_call_pointer(in, type);
       if (type != base && !pointer) return failure(unsupported_local_declarator, declarator);
       const auto name_token = *site;
       const auto name = name_at(name_token);
@@ -2123,7 +2124,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // access, including initialization. Only the value loses cv.
       const bool volatile_integer = !array && !is_static && kind(pos) == equal &&
           sema::Types::is_volatile(type) && admitted_integer_value(in, ast::without_cv(type));
-      if (!tagged && !enumeration && !callback && !volatile_integer &&
+      if (!tagged && !enumeration && !callback && !volatile_integer && !(pointer && !array) &&
           !(array ? admitted_array_element(in, leaf) : admitted_scalar_object(in, type)))
         return failure(unsupported_local_declarator, array ? pos : at);
       // Scope starts after the declarator (N3096 §6.2.1/7). An automatic
