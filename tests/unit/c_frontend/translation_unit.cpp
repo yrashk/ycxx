@@ -4776,7 +4776,10 @@ void file_scope_extern_pointer_objects() {
                                     "int f(void) {{ return p {} {}; }}", op, op.ends_with('=') ? "q" : "1");
       const auto words = pp::preprocess(session, text, file);
       const auto unit = analyze(words.region);
-      check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.find(op), text);
+      // Identify the incompatible operand for equality and the
+      // operation requiring a complete element for arithmetic.
+      const auto site = op.ends_with('=') ? text.rfind("q;") : text.find(op);
+      check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == site, text);
     }
     for (const std::string_view deferred : {
              "struct End; struct End slot = {};",
