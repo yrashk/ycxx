@@ -5,6 +5,7 @@ import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
 import ycxx.c23.function_declarations;
 import ycxx.lex;
+import ycxx.sema.arithmetic;
 import ycxx.pp;
 import ycxx.sema;
 import ycxx.sema.binary_operator;
@@ -517,6 +518,21 @@ private:
   IntExpression integer_literal(ast::Builtin builtin, ast::u64 value, u32 width) {
     const auto literal = sema::integer_literal_node(in_, target_, builtin, value);
     return {builder_.add(literal, width), literal.info.type};
+  }
+
+  // N3096 §6.4.4.2. Limit this path to finite, unsuffixed binary64
+  // constants. Preserve unsupported suffix and range diagnostics.
+  Expression double_literal() {
+    const auto& lit = region_.literal(region_.tokens[pos_]);
+    const auto format = target_[ast::Builtin::double_].format;
+    if (lit.float_suffix != lex::FloatSuffix::none || lit.overflow ||
+        (lit.nonzero_float_spelling && !lit.value) || format != ast::FloatFormat::binary64)
+      return failure(IntExpressionProblem::unsupported_literal_type);
+    const auto type = ast::builtin(in_, ast::Builtin::double_);
+    const auto value = ast::float_value(in_, target_, type, sema::floating_literal_bits(lit, format));
+    ++pos_;
+    const ast::Literal node{{type, ast::ValueCategory::prvalue, 0}, value};
+    return IntExpression{builder_.add(node, 1), type};
   }
 
   IntExpression integer_value(ast::Builtin builtin, ast::u64 value) {

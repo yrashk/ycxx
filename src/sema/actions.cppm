@@ -17,6 +17,7 @@ import ycxx.engine;
 import ycxx.ir;
 import ycxx.interp;
 import ycxx.lex;
+import ycxx.sema.arithmetic;
 import :types;
 import :diag;
 import :templates;
@@ -7510,11 +7511,8 @@ public:
     using enum ast::ConversionKind;
     bool from_floating = types().is_floating(e.type()), to_floating = types().is_floating(to);
     if (to_floating && types().is_enum(e.type()) && as<ast::Literal>(e)) e = convert_node(e, integral, underlying_of(e.type()));
-    ast::ConversionKind k = types().is(to, Builtin::bool_) ? boolean
-                          : from_floating && to_floating   ? floating
-                          : from_floating || to_floating   ? floating_integral
-                                                           : integral;
-    return convert_node(e, k, to);
+    const auto kind = arithmetic_conversion_kind(from_floating, to_floating, types().is(to, Builtin::bool_));
+    return convert_node(e, kind, to);
   }
 
   // Enumerations ([dcl.enum]).

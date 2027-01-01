@@ -9,6 +9,7 @@ import ycxx.fp;
 import ycxx.ir;
 import ycxx.interp;
 import ycxx.lex;
+import ycxx.sema.arithmetic;
 
 namespace ycxx::sema {
 
@@ -63,8 +64,7 @@ auto Sema::float_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
     diag(begin, Diag::extended_float_not_supported);
     return {NodeId::none, begin, end};
   }
-  const auto encoding = format == ast::FloatFormat::x87_extended ? lit.x87 : lit.binary128;
-  const ast::Bits128 bits = extended ? ast::Bits128{encoding[0], encoding[1]} : ast::Bits128{lit.value, 0};
+  const auto bits = floating_literal_bits(lit, format);
   const bool overflow = extended ? fp::classify(ast::fp_format(format), ast::fp_bits(bits)) == fp::Class::infinity : lit.overflow;
   const QualType t = builtin(k);
   const auto report_range_warning = [&](Diag kind, Diag help) {
