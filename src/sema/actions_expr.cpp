@@ -162,7 +162,14 @@ auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) ->
     if (named_static_cast && e.cat() == downcast_category) {
       if (auto cast = cast_base_to_derived(e, ref.inner, /*pointer=*/false, at_)) return *cast;
     }
-    return bind_reference(e, to, at_, false, ReferenceInit::direct);
+    auto bound = bind_reference(e, to, at_, false, ReferenceInit::direct);
+    // [expr.static.cast]/1, [expr.cast]. Binding may materialize
+    // an xvalue or designate a less-qualified base subobject. The
+    // cast to T& itself is an lvalue of type T in either case.
+    if (bound.ok() && !ref.rvalue_ref &&
+        (bound.cat() != ValueCategory::lvalue || !ins().same_type(bound.type(), ref.inner)))
+      return convert_node(bound, ast::ConversionKind::qualification, ref.inner, ValueCategory::lvalue);
+    return bound;
   }
   // [expr.static.cast]: a cast to a class can directly initialize it with an explicit constructor.
   if (types().is_class(target) && has_user_ctors(target)) return construct(target, {e}, e.begin, e.end);
