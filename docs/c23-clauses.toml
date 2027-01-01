@@ -763,6 +763,8 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "enum-tag-formals/second-int.run.c",
+  "enum-tag-formals/opaque-unsigned.accept.c",
   "enum-tag-formals/constant.reject.c",
   "enum-tag-formals/spaces.run.c",
   "enum-tag-formals/visible.run.c",
