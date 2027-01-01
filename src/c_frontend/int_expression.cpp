@@ -1897,12 +1897,17 @@ private:
           // as lvalues. Arrow and pointer initialization both read
           // the pointer once, without loading the whole structure.
           const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
-          const bool receiver = use == PrimaryUse::field_receiver && next == Tk::period &&
+          // N3096 §§6.5.3.2, 6.5.3.4. A named global can supply
+          // its address or size without loading its representation.
+          const bool receiver = ((use == PrimaryUse::field_receiver && next == Tk::period) ||
+                                 measured_name_ == pos_ || address_name_ == pos_) &&
                                 in_.types.is<ast::TClass>(in_.canonical(object->info.type));
           // N3096 §§6.3.2.1, 6.5.9. The same comparison path as
           // for a local can test the stored pointer without a layout.
           const bool pointer_read = record_pointer(in_, object->info.type) &&
-              (store || comparison_site_ == pos_ || negated_name_ == pos_ ||
+              (store || comparison_site_ == pos_ || negated_name_ == pos_ || assigned_argument_ == pos_ ||
+               (record_operand_site_ == pos_ && pos_ && region_.tokens[pos_ - 1].kind == Tk::star &&
+                next == Tk::equal) ||
                (record_operand_site_ == pos_ && pos_ + 1 == end_) ||
                (use == PrimaryUse::field_receiver && next == Tk::arrow));
           // N3096 §6.5.6. Even when the pointer itself is complete,
@@ -3096,7 +3101,8 @@ private:
         *operand = before_decay(*operand);
         const auto object = sema::Types(in_, target_).rec(operand->type);
         const bool fixed = object.kind == sema::TypeKind::array && object.bound_value != ast::ConstId::none;
-        const bool record = saved_site == at && in_.types.is<ast::TClass>(in_.canonical(operand->type));
+        const bool record = (saved_site == at || ast::kind_of(operand->node) == ast::Nodes::index_of<ast::DeclRef>()) &&
+                            in_.types.is<ast::TClass>(in_.canonical(operand->type));
         const bool allowed = slot_address != SlotAddress::none ? record_pointer(in_, operand->type)
             : fixed || record || (generic_controller_ && in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
                                     generic_identity(ast::without_cv(operand->type))) ||

@@ -2227,7 +2227,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                          (kind(expression_at) == int_lit || kind(expression_at) == kw_nullptr);
     // N3096 §§6.5.4, 6.8.6.4. A cast call supplies a complete return
     // expression. Leave its type-name and operand to expression analysis.
-    if (returns_record_pointer && !literal && kind(expression_at) != l_paren) {
+    // A file-scope record has static storage duration. Its address
+    // undergoes the same return conversion as any other pointer.
+    const bool global_address = kind(expression_at) == amp && expression_at + 2 == semicolon_at &&
+        kind(expression_at + 1) == identifier && !slots.contains(name_at(expression_at + 1)) &&
+        file_object(name_at(expression_at + 1));
+    if (returns_record_pointer && !literal && !global_address && kind(expression_at) != l_paren) {
       // N3096 §§6.3.2.1/2, 6.8.6.4/3. A named parameter or
       // initialized local loses only its outer qualifiers on read.
       if (kind(expression_at) != identifier) return failure(unsupported_record_pointer_return_operand, expression_at);
