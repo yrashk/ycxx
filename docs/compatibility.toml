@@ -475,6 +475,20 @@ limits = "One directly written star over a completed nonfixed file-scope tagless
 evidence = ["tests/own/c23/enum-prototype-pointers/bridge-clang.accept.c", "tests/own/c23/enum-prototype-pointers/qualified-clang.reject.c", "tests/own/c23/enum-prototype-pointers/bridge.reject.c", "tests/own/c23/enum-prototype-pointers/qualified.accept.c", "https://github.com/yrashk/ycxx/issues/3883", "https://github.com/yrashk/ycxx/issues/4852"]
 
 [[divergence]]
+id = "c23-file-enum-object-composite"
+status = "supported"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §§6.2.7, 6.7.2.2 and 6.9.2. N3220 §6.2.7/3 makes the choice of mixed composite explicit. #5002."
+probe = "Redeclare a file object using an enum and its compatible integer in both orders. Repeat through one pointer. Select against a distinct enum with the same representation before and after the redeclaration."
+spec = "Choose the enum in both mixed orders and require compatibility with every prior declaration."
+gcc = "Preserve the enum and reject all declaration orders containing both distinct enum tags."
+clang = "Choose the compatible integer in both orders. A later distinct enum can then follow that integer."
+gcc_observed = "GCC 16.2.0 on Linux x86-64 retains the enum for both objects and pointers and rejects all six permutations of two enums and int."
+clang_observed = "Clang 23.1.6 on Linux x86-64 selects int or int pointer and accepts the four permutations in which the first two declarations include int."
+limits = "Unqualified file-scope objects and single pointers with visible tags and int or unsigned int representation. The probes use fixed int. Explicit enum initializers and qualified mixed declarations remain outside this slice."
+evidence = ["tests/own/c23/enum-object-bridges/bridge-clang.accept.c", "tests/own/c23/enum-object-bridges/efi.reject.c", "tests/own/c23/enum-object-bridges/eif-gcc.reject.c", "tests/own/c23/enum-object-bridges/eif-spec.reject.c", "tests/own/c23/enum-object-bridges/fei.reject.c", "tests/own/c23/enum-object-bridges/fie-spec.reject.c", "tests/own/c23/enum-object-bridges/ief-spec.reject.c", "tests/own/c23/enum-object-bridges/ife-spec.reject.c", "tests/own/c23/enum-object-bridges/selection-clang.run.c", "tests/own/c23/enum-object-bridges/selection-gcc.run.c", "tests/own/c23/enum-object-bridges/selection-spec.run.c"]
+
+[[divergence]]
 id = "c23-direct-enum-prototype-composite"
 status = "supported"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

@@ -596,6 +596,63 @@ void file_scope_assertions() {
       }
     }
 
+    // #4990–4993. N3096 §§6.5.1.1, 6.7.2.3 example 4 and 6.7.11.
+    // A const base qualifies the pointer member, not the pointed-to tag.
+    const std::string pointers =
+        "typedef struct s2 Outer; struct other; "
+        "struct s1 { struct s2 *s2p; const struct s2 *view; }; ";
+    const auto selectors = pointers +
+        "static_assert(_Generic(((struct s1 *)0)->s2p, struct s2 *: 1, default: 0)); "
+        "static_assert(_Generic(((const struct s1 *)0)->s2p, struct other *: 0, Outer *: 1)); "
+        "static_assert(_Generic(((struct s1 *)0)->view, Outer *: 0, const struct s2 *: 1));";
+    const auto selected = pp::preprocess(session, selectors, file);
+    const auto matches = analyze(selected.region);
+    check(selected.diags.empty() && matches && matches->static_assertions.size() == 3 &&
+          matches->objects.empty() && matches->functions.empty(), selectors);
+    // Without the forward, s2p refers to the outer tag even after the
+    // definition of a different s2 in the function.
+    for (const bool forward : {false, true}) {
+      const auto text = std::format(
+          "typedef struct s2 Outer; int probe(void) {{ {} "
+          "struct s1 {{ struct s2 *s2p; }}; struct s2 {{ struct s1 *s1p; }}; "
+          "_Static_assert(2 + 3 == 5, \"sum\"); "
+          "static_assert(_Generic(((struct s1 *)0)->s2p, Outer *: {}, struct s2 *: {})); "
+          "static_assert(_Generic(((struct s2 *)0)->s1p, struct s1 *: 1, default: 0)); "
+          "return 17; }}", forward ? "struct s2;" : "", forward ? 0 : 1, forward ? 1 : 0);
+      const auto words = pp::preprocess(session, text, file);
+      const auto parsed = analyze(words.region);
+      const auto only_return = [&] {
+        if (!words.diags.empty() || !parsed || parsed->functions.size() != 1 ||
+            !parsed->functions.front().definition) return false;
+        const auto& fn = *parsed->functions.front().definition;
+        if (!in.seqs.elements(fn.body.locals).empty() || !in.ast.is<ast::Compound>(fn.body.tree)) return false;
+        const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+        const unsigned declarations = forward ? 6u : 5u;
+        if (stmts.size() != declarations + 1 || !in.ast.is<ast::Return>(stmts.back().id) ||
+            words.region.site(fn.begin + stmts.back().at).offset != text.find("return")) return false;
+        for (unsigned i = 0; i < declarations; ++i) {
+          const auto id = stmts[i].id;
+          if (!in.ast.is<ast::DeclStmt>(id) || !in.ast.children(in.ast.get<ast::DeclStmt>(id).decls).empty())
+            return false;
+        }
+        const auto value = returned_expression(in, fn);
+        return in.ast.is<ast::Literal>(value) && in.ast.get<ast::Literal>(value).value ==
+               ast::int_value(in, target, ast::Builtin::int_, 17);
+      };
+      check(only_return(), text);
+    }
+    const auto reject_at = [&](std::string_view text, std::string_view anchor, std::string_view detail = {}) {
+      const auto words = pp::preprocess(session, text, file);
+      const auto parsed = analyze(words.region);
+      check(words.diags.empty() && !parsed && parsed.error().at.item == item &&
+            words.region.site(parsed.error().at.offset).offset == text.rfind(anchor) &&
+            c23::describe(parsed.error().failure).contains(detail), text);
+    };
+    reject_at(pointers + "static_assert(_Generic(((struct s1 *)0)->s2p, struct s2 *: 1, Outer *: 1));", "Outer");
+    reject_at(pointers + "static_assert(_Generic(((struct s1 *)0)->absent, Outer *: 1));", "absent");
+    reject_at("struct s1; struct s2; static_assert(_Generic(((struct s1 *)0)->s2p, struct s2 *: 1));", "((struct");
+    reject_at("int f(int n) { static_assert(n); return 0; }", "n)");
+    reject_at("int f(void) { static_assert(0, \"bad route\"); return 1; }", "0", "bad route");
     for (const auto& [input, expected, message, anchor] : rejected_assertions) {
       const auto bad_source = pp::preprocess(session, input, file);
       const auto rejected = analyze(bad_source.region);
@@ -4663,7 +4720,57 @@ void file_scope_extern_pointer_objects() {
             unit->objects.front().type == ast::pointer_to(in, unit->records.front().type) &&
             unit->objects.front().first_tentative && !unit->objects.front().initializer, text);
     }
+    // #4988–4989. N3096 §6.7.2.3 example 3 and §6.9.2. Each star
+    // belongs to one declarator, even when the same tag occurs in its body.
+    const auto mixed = [&](std::string_view text, std::initializer_list<std::string_view> sites) {
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      if (!words.diags.empty() || !unit || unit->records.empty() || unit->objects.size() != sites.size())
+        return false;
+      const auto type = unit->records.front().type;
+      const auto pointer = ast::pointer_to(in, type);
+      unsigned bodies = 0, aliases = 0;
+      for (const auto& record : unit->records) {
+        if (record.type != type) return false;
+        if (record.alias != ast::EntityId::none) {
+          if (words.region.site(record.alias_token).offset != text.find("TNODE")) return false;
+          ++aliases;
+        }
+        if (record.members.empty()) continue;
+        if (record.members.size() != 2 || in.canonical(record.members[0].type) != pointer ||
+            in.canonical(record.members[1].type) != pointer) return false;
+        ++bodies;
+      }
+      const auto linkage = text.starts_with("static") ? ast::Linkage::internal : ast::Linkage::external;
+      unsigned i = 0;
+      for (auto site : sites) {
+        const auto& object = unit->objects[i];
+        if (in.canonical(object.type) != (site.front() == '*' ? pointer : type) ||
+            object.linkage != linkage || object.initializer || object.first_tentative != object.first_token ||
+            words.region.site(object.first_token).offset != text.find(site) + 1) return false;
+        for (unsigned j = 0; j < i; ++j)
+          if (object.entity == unit->objects[j].entity) return false;
+        ++i;
+      }
+      return bodies == text.contains('{') && aliases == text.contains("TNODE");
+    };
+    check(mixed("struct tnode { struct tnode *left, *right; }; struct tnode s, *sp;", {" s,", "*sp"}),
+          "the tag names both the tentative structure and its pointer's referent");
+    check(mixed("typedef struct tnode { struct tnode *left, *right; } TNODE; TNODE s, *sp; "
+                "extern struct tnode s; extern struct tnode *sp;", {" s,", "*sp"}),
+          "the typedef and tag declarations coalesce independently for each object");
+    check(mixed("static struct tnode { struct tnode *left, *right; } *head, node, *tail; "
+                "extern struct tnode *tail;", {"*head", " node", "*tail"}),
+          "a pointer before and after the inline record object inherits the same internal linkage");
+    check(mixed("struct tnode; struct tnode *head, *tail;", {"*head", "*tail"}),
+          "the incomplete tag suffices for two independent tentative pointer definitions");
     for (const auto [text, expected] : std::array{
+             std::pair{std::string_view{"struct N { int id; }; struct N slot, *slot;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef struct N { int id; } Node; Node *slot, slot;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef int slot; struct N; struct N *head, *slot;"},
+                       Problem::object_name_conflict},
              std::pair{std::string_view{"extern struct End *slot; extern struct Other *slot;"},
                        Problem::incompatible_object_type},
              std::pair{std::string_view{"int slot(void); extern struct End *slot;"}, Problem::object_name_conflict},
@@ -4683,6 +4790,8 @@ void file_scope_extern_pointer_objects() {
              std::pair{std::string_view{"struct A; int slot(void); extern struct A slot;"}, Problem::object_name_conflict},
              std::pair{std::string_view{"struct A; typedef int slot; extern struct A slot;"}, Problem::object_name_conflict},
              std::pair{std::string_view{"typedef struct End Handle; struct Other; extern Handle *slot; "
+                                        "extern struct Other *slot;"}, Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef struct End Handle; typedef Handle *HandlePtr; extern HandlePtr slot; "
                                         "extern struct Other *slot;"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"typedef struct End Handle; extern const Handle *slot; extern Handle *slot;"},
                        Problem::incompatible_object_type},
@@ -4781,6 +4890,17 @@ void file_scope_extern_pointer_objects() {
       const auto site = op.ends_with('=') ? text.rfind("q;") : text.find(op);
       check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == site, text);
     }
+    {
+      constexpr std::string_view text = "typedef struct End Handle; typedef Handle *HandlePtr; extern HandlePtr slot;";
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && unit && !unit->records.empty() && unit->objects.size() == 1 &&
+            in.types.is<ast::TClass>(unit->records.front().type) &&
+            in.canonical(unit->objects.front().type) == ast::pointer_to(in, unit->records.front().type) &&
+            unit->objects.front().linkage == ast::Linkage::external && !unit->objects.front().first_tentative &&
+            !unit->objects.front().initializer && words.region.site(unit->objects.front().first_token).offset ==
+                text.find("slot"), text);
+    }
     for (const std::string_view deferred : {
              "struct End; struct End slot = {};",
              "struct End; extern struct End slot[2];",
@@ -4788,7 +4908,6 @@ void file_scope_extern_pointer_objects() {
              "typedef struct End Handle; extern Handle **slot;",
              "typedef struct End Handle; extern Handle *slot = nullptr;",
              "typedef struct End Handle; extern Handle *slot[2];",
-             "typedef struct End Handle; typedef Handle *HandlePtr; extern HandlePtr slot;",
          }) {
       const auto outside = pp::preprocess(session, deferred, file);
       check(!analyze(outside.region), deferred);
@@ -12368,10 +12487,13 @@ void file_scope_fixed_enums(const ast::Target& target) {
            Problem::fixed_enumerator_successor_overflow, "next", "full");
     reject("enum Band : int { low, low };", Problem::enumerator_name_conflict, "low", "low");
     reject("typedef int low; enum Band : int { low };", Problem::enumerator_name_conflict, "low", "low");
-    reject("enum Band : int; enum Band : int { low }; enum Band : int { low };",
-           Problem::duplicate_fixed_enum_definition, "Band", "Band : int {");
+    reject("enum Band : int; enum Band : int { low }; enum Band : int { high };",
+           Problem::incompatible_enum_definition, "Band", "Band : int {");
+    reject("enum Band : int { low }; enum Band : unsigned { low };",
+           Problem::incompatible_fixed_enum_base, "Band", "Band");
     reject("enum Band : int; enum Band : unsigned int { low };", Problem::incompatible_fixed_enum_base, "Band", "Band");
-    for (const auto code : {"enum Band : int { low, high = low };", "enum Band : int { low }; enum { high = low };"}) {
+    for (const auto code : {"enum Band : int { low, high = low };", "enum Band : int { low }; enum { high = low };",
+                            "enum Band : int; enum Band : int { low }; enum Band : int { low };"}) {
       const auto input = pp::preprocess(session, code, definitions);
       check(input.diags.empty() && analyze(input.region), code);
     }
@@ -12421,7 +12543,51 @@ void file_scope_fixed_enums(const ast::Target& target) {
     reject("struct Clash; enum Clash { x };", Problem::conflicting_tag_kind, "Clash", "Clash");
     reject("enum Clash { x }; union Clash;", Problem::conflicting_tag_kind, "Clash", "Clash");
     reject("enum E { x }; enum E : unsigned int;", Problem::incompatible_fixed_enum_base, "E", "E");
-    reject("enum E { x }; enum E { x };", Problem::unsupported_repeated_enum_definition, "E", "E");
+    // #4982–4984. N3096 §§6.7.2.2–3. Later lists compare by name and value.
+    // Their order and initializer spelling must not replace the first definition.
+    const auto repeated = [&](std::string_view first, std::string_view more, bool fixed) {
+      const auto original = pp::preprocess(session, first, definitions);
+      const auto before = analyze(original.region);
+      const auto code = std::string(first) + std::string(more) +
+          "static_assert(A == -1 && B == 0); int use(void) { return C; }";
+      const auto input = pp::preprocess(session, code, definitions);
+      const auto after = analyze(input.region);
+      if (!original.diags.empty() || !input.diags.empty() || !before || !after ||
+          before->enums.size() != 1 || after->enums.size() != 1 ||
+          after->assertion_enumerators.size() != 2 || after->body_enumerators.size() != 1) return false;
+      const auto& prior = before->enums.front();
+      const auto& e = after->enums.front();
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      if (e.type != prior.type || !e.tag_token || e.tag_token != prior.tag_token || !e.definition_token ||
+          e.definition_token != prior.definition_token || e.record.fixed != fixed || !e.record.defined ||
+          e.record.underlying != integer || e.sources.size() != 3 || prior.sources.size() != 3 ||
+          e.record.enumerators.size() != 3) return false;
+      constexpr std::array names{"A", "B", "C"};
+      for (unsigned j = 0; j < names.size(); ++j) {
+        const auto& src = e.sources[j];
+        const auto& stored = e.record.enumerators[j];
+        const auto use = j == 2 ? after->body_enumerators.front() : after->assertion_enumerators[j];
+        if (src.token != prior.sources[j].token || src.initializer != prior.sources[j].initializer ||
+            src.type != (fixed ? e.type : integer) || src.value != prior.sources[j].value ||
+            stored.value != ast::int_value(in, target, integer, j == 0 ? -1 : 0) ||
+            in.names.spelling(stored.name) != names[j] || use.second != src.token ||
+            input.region.site(use.first).offset != code.rfind(names[j])) return false;
+      }
+      return true;
+    };
+    check(repeated("enum R { A = -1, B, C = 0 }; ",
+                   "enum R { A = -1, B, C = 0 }; enum R { C = 0, A = -1, B }; "
+                   "enum R { C = C, B = C, A = B - 1 }; ", false),
+          "reordered and self-referencing lists preserve the first ordinary definitions and later uses");
+    check(repeated("enum Q : int; enum Q : signed int { A = -1, B, C = 0 }; ",
+                   "enum Q : int; enum Q : int { C = C, A = -1, B }; ", true),
+          "fixed forwards and equivalent bases preserve nominal enumerators across repeated definitions");
+    for (const auto code : {"enum E { x, y }; enum E { x };", "enum E { x }; enum E { x, y };",
+                            "enum E { x, y }; enum E { x, y }; enum E { y, x };"})
+      reject(code, Problem::incompatible_enum_definition, "E", "E");
+    reject("enum E { x }; enum E { x = 0, x };", Problem::enumerator_name_conflict, "x", "x =");
+    reject("enum E { x }; enum F { y }; enum E { x, y };", Problem::enumerator_name_conflict, "y", "y");
+    reject("enum E { x }; typedef int taken; enum E { taken };", Problem::enumerator_name_conflict, "taken", "taken");
     reject("enum E { x }; enum F { x };", Problem::enumerator_name_conflict, "x", "x");
     reject("typedef int taken; enum E { taken };", Problem::enumerator_name_conflict, "taken", "taken");
     reject("enum E { x = later, later };", Problem::invalid_enumerator_value, "later,");
@@ -12596,6 +12762,92 @@ void file_scope_enum_typedefs(const ast::Target& target) {
         check(inspect(), text);
       }
     }
+    // #5000–5001. N3096 §§6.5.3.2, 6.7.2.2, 6.7.6.1, 6.7.8 and 6.9.2.
+    // Both declarators use the same nominal enum, independent of star placement.
+    for (bool alias : {false, true}) {
+      const std::string text = std::string(alias ?
+          "typedef enum { dark = -1, light } Hue; static Hue *cursor, shade; extern Hue shade;" :
+          "enum Hue { dark = -1, light }; enum Hue shade, *cursor; extern enum Hue *cursor;") +
+          " int paint(void) { cursor = &shade; *cursor = 1; return shade; }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto unit = analyze(words.region);
+      const auto inspect = [&] {
+        if (!words.diags.empty() || !unit || unit->enums.size() != 1 || unit->objects.size() != 2 ||
+            unit->functions.size() != 1 || !unit->functions.front().definition) return false;
+        const auto& hue = unit->enums.front();
+        if (alias) {
+          if (unit->standalone_aliases.size() != 1 || !in.same_type(unit->standalone_aliases.front().type, hue.type) ||
+              words.region.site(unit->standalone_aliases.front().first_token).offset != text.find("Hue")) return false;
+        } else if (!hue.tag_token || words.region.site(*hue.tag_token).offset != text.find("Hue")) return false;
+        const auto& scalar = unit->objects[alias ? 1 : 0];
+        const auto& pointer = unit->objects[alias ? 0 : 1];
+        const auto link = alias ? ast::Linkage::internal : ast::Linkage::external;
+        if (scalar.entity == pointer.entity || !in.same_type(scalar.type, hue.type) ||
+            in.canonical(pointer.type) != ast::pointer_to(in, hue.type) ||
+            scalar.linkage != link || pointer.linkage != link || scalar.initializer || pointer.initializer ||
+            scalar.first_tentative != scalar.first_token || pointer.first_tentative != pointer.first_token ||
+            words.region.site(scalar.first_token).offset != text.find("shade") ||
+            words.region.site(pointer.first_token).offset != text.find("cursor")) return false;
+        const auto& fn = *unit->functions.front().definition;
+        const auto strip = [&](ast::NodeId id) {
+          while (in.ast.is<ast::ImplicitConversion>(id)) id = in.ast.get<ast::ImplicitConversion>(id).operand.id;
+          return id;
+        };
+        const auto refers = [&](ast::NodeId id, const auto& object) {
+          id = strip(id);
+          if (!in.ast.is<ast::DeclRef>(id)) return false;
+          const auto ref = in.ast.get<ast::DeclRef>(id);
+          return ref.entity == object.entity && in.same_type(ref.info.type, object.type);
+        };
+        const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 3 || !in.ast.is<ast::ExprStmt>(stmts.front().id) ||
+            !in.ast.is<ast::Return>(stmts.back().id) || !refers(returned_expression(in, fn), scalar)) return false;
+        const auto set = strip(in.ast.get<ast::ExprStmt>(stmts.front().id).expr.id);
+        if (!in.ast.is<ast::ScalarAssign>(set)) return false;
+        const auto assignment = in.ast.get<ast::ScalarAssign>(set);
+        const auto rhs = strip(assignment.rhs.id);
+        if (!refers(assignment.lhs.id, pointer) || !in.ast.is<ast::Unary>(rhs)) return false;
+        const auto address = in.ast.get<ast::Unary>(rhs);
+        return address.op == ast::UnaryOp::address_of && refers(address.operand.id, scalar);
+      };
+      check(inspect(), text);
+    }
+
+    // #5002. N3096 §§6.2.7 and 6.9.2. The first incompatible enum
+    // remains the witness even if the compatible integer intervenes.
+    for (const auto star : {"", "*"}) {
+      for (const auto order : {"EI", "IE", "EF", "EIF", "IEF"}) {
+        std::string text = "enum E : int { low }; enum F : int { high };\n";
+        const std::string_view sequence = order;
+        for (unsigned i = 0; i < sequence.size(); ++i) {
+          const auto type = sequence[i] == 'I' ? "int" : sequence[i] == 'E' ? "enum E" : "enum F";
+          text += std::format("{}{} {}slot;\n", i == 1 ? "" : "extern ", type, star);
+        }
+        const auto words = pp::preprocess(session, text, path);
+        const auto unit = analyze(words.region);
+        const auto first = text.find("slot");
+        const auto second = text.find("slot", first + 1);
+        if (sequence == "EF" || (sequence.size() == 3 && !clang)) {
+          const auto* issue = unit ? nullptr : std::get_if<c23::TranslationUnitProblem>(&unit.error().failure);
+          check(words.diags.empty() && issue && *issue == incompatible_object_type && unit.error().previous &&
+                words.region.site(unit.error().at.offset).offset == text.rfind("slot") &&
+                words.region.site(unit.error().previous->offset).offset == (sequence.front() == 'I' ? second : first),
+                text);
+          continue;
+        }
+        const auto inspect = [&] {
+          if (!words.diags.empty() || !unit || unit->objects.size() != 1 || unit->enums.size() != 2) return false;
+          const auto type = clang ? ast::builtin(in, ast::Builtin::int_) : unit->enums.front().type;
+          const auto& object = unit->objects.front();
+          return in.canonical(object.type) == (*star ? ast::pointer_to(in, type) : type) &&
+                 object.linkage == ast::Linkage::external && !object.initializer && object.first_tentative &&
+                 words.region.site(object.first_token).offset == first &&
+                 words.region.site(*object.first_tentative).offset == second;
+        };
+        check(inspect(), text);
+      }
+    }
+
     // #4946. The adjusted signature drops const, the parameter object keeps it.
     for (const auto tag : {"enum Level { low = -1 }; ", "enum Level : int; ", "enum Level : int { low }; "}) {
       const auto text = std::string(tag) + "typedef int Level; int test(enum Level); "

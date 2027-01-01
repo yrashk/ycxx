@@ -137,6 +137,7 @@ struct LookupLocalTypes {
   using BindEnumerator = std::function_ref<void(ast::NameId, ast::u32, IntEnumerator)>;
   std::function_ref<bool(ast::u32&, const IntCallContext&, PriorName, BindEnumerator)> define_enumerators;
   std::function_ref<void(ast::u32, ast::u32)> note_enumerator;
+  std::function_ref<bool(ast::u32&, const IntCallContext&)> check_assertion;
   std::function_ref<bool(ast::u32, ast::u32)> declare_tag;
   std::function_ref<void(ast::u32)> restore_tags;
 };

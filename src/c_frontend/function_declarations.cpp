@@ -93,7 +93,34 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
   });
 }
 
+// N3096 §§6.7.3/11, 6.7.6.1/2. Preserve every pointee qualifier.
+// Function parameters have already dropped their top-level qualifiers.
+std::optional<ast::QualType> enum_integer_type(ast::Interners& in, ast::Compatibility mode,
+                                               LookupEnumInteger lookup, ast::QualType type) {
+  if (in.types.is<ast::TEnum>(type)) return lookup(type);
+  const auto pointee = enum_pointee(in, type);
+  // #4852. Clang accepts a qualified enum paired with itself
+  // (handled by exact equality), but no qualified integer bridge.
+  if (!pointee || (mode == ast::Compatibility::clang && ast::cv_of(*pointee) != ast::Cv::none))
+    return std::nullopt;
+  const auto integer = lookup(ast::without_cv(*pointee));
+  if (!integer) return std::nullopt;
+  return ast::with_cv(ast::pointer_to(in, ast::with_cv(*integer, ast::cv_of(*pointee))), ast::cv_of(type));
+}
+
 }  // namespace
+
+std::optional<ast::QualType> enum_composite(ast::Interners& in, ast::Compatibility mode,
+                                            LookupEnumInteger lookup, ast::QualType current, ast::QualType next) {
+  // #4511, #5002. Only Clang selects the integer in both orders.
+  // A later enum then compares against that integer. Never bridge
+  // a mismatch by promotion or storage width.
+  if (ast::cv_of(current) != ast::cv_of(next)) return std::nullopt;
+  const bool prefer_integer = mode == ast::Compatibility::clang;
+  if (enum_integer_type(in, mode, lookup, current) == next) return prefer_integer ? next : current;
+  if (enum_integer_type(in, mode, lookup, next) == current) return prefer_integer ? current : next;
+  return std::nullopt;
+}
 
 bool signed_integer_signature(ast::Interners& in, ast::QualType signature, LookupEnumInteger integer) {
   const auto fn = in.types.get<ast::TFunction>(signature);
@@ -187,40 +214,18 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       const auto first = in_.seqs.elements(original.params);
       std::vector<ast::QualType> merged(old.begin(), old.end());
       std::optional<PrototypeSite> conflict;
-      // N3096 §§6.7.3/11, 6.7.6.1/2, 6.7.6.3/14. Parameter adjustment
-      // has dropped top-level cv only. Match the entire qualified pointee.
-      const auto compatible = [&](ast::QualType type) -> std::optional<ast::QualType> {
-        if (in_.types.is<ast::TEnum>(type)) return (*lookup_enum_integer)(type);
-        const auto pointee = enum_pointee(in_, type);
-        // #4852. Clang accepts a qualified enum paired with itself
-        // (handled by exact equality), but no qualified integer bridge.
-        if (!pointee || (mode_ == ast::Compatibility::clang && ast::cv_of(*pointee) != ast::Cv::none))
-          return std::nullopt;
-        const auto integer = (*lookup_enum_integer)(ast::without_cv(*pointee));
-        if (!integer) return std::nullopt;
-        return ast::pointer_to(in_, ast::with_cv(*integer, ast::cv_of(*pointee)));
-      };
       // N3096 §§6.2.5/25, 6.2.7/3. Apply the same recursive
       // composition to the result (slot zero) and adjusted parameters.
       const auto combine = [&](std::size_t index, ast::QualType initial, ast::QualType& current,
                                ast::QualType next) {
         if (current == next) return true;
-        // #4511. Only Clang selects the compatible integer in both
-        // orders. A later enum then compares against that integer.
-        // Never bridge a mismatch by promotion or storage width.
-        const bool prefer_integer = mode_ == ast::Compatibility::clang;
-        if (compatible(current) == next) {
-          if (prefer_integer) current = next;
-          return true;
-        }
-        const auto integer = compatible(next);
-        if (integer == current) {
-          if (!prefer_integer) current = next;
+        if (const auto joined = enum_composite(in_, mode_, *lookup_enum_integer, current, next)) {
+          current = *joined;
           return true;
         }
         // A distinct enum can agree with the first integer but
         // conflict with an intervening enum at this same position.
-        if (initial == current || integer != initial) return false;
+        if (initial == current || enum_integer_type(in_, mode_, *lookup_enum_integer, next) != initial) return false;
         const auto& site = *enum_sites[index];
         if (!conflict || site.at.offset < conflict->at.offset) conflict = site;
         return true;

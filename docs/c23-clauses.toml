@@ -1166,6 +1166,27 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "ordered-enum-objects/enum-provider/objects.run.c",
+  "ordered-enum-objects/int-provider/objects.run.c",
+  "enum-object-composite/pointer-base.reject.c",
+  "enum-object-composite/pointer-enum-first.accept.c",
+  "enum-object-composite/pointer-integer-first.accept.c",
+  "enum-object-composite/reverse.run.c",
+  "enum-object-composite/signedness.reject.c",
+  "enum-object-composite/storage.run.c",
+  "enum-object-composite/value-enum-first.accept.c",
+  "enum-object-composite/value-integer-first.accept.c",
+  "enum-object-bridges/bridge-clang.accept.c",
+  "enum-object-bridges/efi.reject.c",
+  "enum-object-bridges/eif-gcc.reject.c",
+  "enum-object-bridges/eif-spec.reject.c",
+  "enum-object-bridges/fei.reject.c",
+  "enum-object-bridges/fie-spec.reject.c",
+  "enum-object-bridges/ief-spec.reject.c",
+  "enum-object-bridges/ife-spec.reject.c",
+  "enum-object-bridges/selection-clang.run.c",
+  "enum-object-bridges/selection-gcc.run.c",
+  "enum-object-bridges/selection-spec.run.c",
   "returned-callback-declarations/nested.reject.c",
   "returned-callback-declarations/outer.reject.c",
   "returned-callback-declarations/repeats.accept.c",
@@ -2704,6 +2725,15 @@ title = "Generic selection"
 scope = "leaf"
 owner = 3421
 tests = [
+  "enum-object-bridges/selection-clang.run.c",
+  "enum-object-bridges/selection-gcc.run.c",
+  "enum-object-bridges/selection-spec.run.c",
+  "tag-controllers-fields/incomplete.reject.c",
+  "tag-controllers-fields/missing.reject.c",
+  "tag-controllers-fields/pair.accept.c",
+  "tag-controllers-types/distinct.reject.c",
+  "tag-controllers-types/duplicate.reject.c",
+  "tag-controllers-types/prior.accept.c",
   "enum-result-definitions/selection-spec.run.c",
   "enum-result-definitions/selection-gcc.run.c",
   "enum-result-definitions/selection-clang.run.c",
@@ -3000,6 +3030,10 @@ scope = "leaf"
 owner = 3419
 related = [3421, 3424]
 tests = [
+  "enum-redefinitions-unsigned/ordinary.run.c",
+  "enum-redefinitions-unsigned/fixed.run.c",
+  "enum-redefinitions-unsigned/wrap.run.c",
+  "enum-redefinitions-unsigned/signed.reject.c",
   "allocation-arguments/guards.run.c",
   "allocation-arguments/incompatible.reject.c",
   "allocation-arguments/release.run.c",
@@ -6653,6 +6687,16 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "enum-tentative/alias.run.c",
+  "enum-tentative/conflict.reject.c",
+  "enum-tentative/tag.run.c",
+  "enum-pointer-objects/depth.reject.c",
+  "enum-pointer-objects/distinct.reject.c",
+  "enum-pointer-objects/hue.run.c",
+  "enum-pointer-objects/reverse.run.c",
+  "enum-redefinitions-fixed/base.reject.c",
+  "enum-redefinitions-fixed/equivalent.accept.c",
+  "enum-redefinitions-fixed/forwarded.run.c",
   "assert-enumerators/equal.accept.c",
   "assert-enumerators/false-message.reject.c",
   "assert-enumerators/signed.accept.c",
@@ -6806,6 +6850,26 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "tag-controllers-shadow/forward.run.c",
+  "tag-controllers-shadow/outer.reject.c",
+  "tag-controllers-shadow/visible.run.c",
+  "tag-groups-head/inline.run.c",
+  "tag-groups-head/incomplete.run.c",
+  "tag-groups-head/conflict.reject.c",
+  "tag-groups-tnode/alias.run.c",
+  "tag-groups-tnode/tagged.run.c",
+  "tag-groups-tnode/conflict.reject.c",
+  "enum-redefinitions-references/previous.run.c",
+  "enum-redefinitions-references/scope.run.c",
+  "enum-redefinitions-references/other.reject.c",
+  "enum-redefinitions-references/duplicate.reject.c",
+  "enum-redefinitions-references/object.reject.c",
+  "enum-redefinitions-ordinary/identity.run.c",
+  "enum-redefinitions-ordinary/reordered.run.c",
+  "enum-redefinitions-ordinary/implicit.accept.c",
+  "enum-redefinitions-ordinary/changed.reject.c",
+  "enum-redefinitions-ordinary/extra.reject.c",
+  "enum-redefinitions-ordinary/missing.reject.c",
   "opaque-pointer-objects/first-extern.run.c",
   "opaque-pointer-objects/first-kind.reject.c",
   "opaque-pointer-objects/first-static.run.c",
@@ -7355,6 +7419,13 @@ title = "Pointer declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "enum-pointer-objects/depth.reject.c",
+  "enum-pointer-objects/distinct.reject.c",
+  "enum-pointer-objects/hue.run.c",
+  "enum-pointer-objects/reverse.run.c",
+  "enum-object-composite/pointer-base.reject.c",
+  "enum-object-composite/pointer-enum-first.accept.c",
+  "enum-object-composite/pointer-integer-first.accept.c",
   "inline-record-pointer/compatible.run.c",
   "inline-record-pointer/conflict.reject.c",
   "inline-record-pointer/ordered-pointer/opaque.run.c",
@@ -8507,6 +8578,11 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "enum-redefinitions-alias/ordinary.run.c",
+  "enum-redefinitions-alias/fixed.run.c",
+  "enum-redefinitions-alias/distinct.reject.c",
+  "enum-redefinitions-alias/conflict.reject.c",
+  "enum-redefinitions-alias/wrong-kind.reject.c",
   "alias-objects/designated.run.c",
   "alias-objects/hidden.run.c",
   "alias-objects/qualified.reject.c",
@@ -9800,6 +9876,9 @@ title = "Static assertions"
 scope = "leaf"
 owner = 3421
 tests = [
+  "tag-controllers-block/assertions.run.c",
+  "tag-controllers-block/false.reject.c",
+  "tag-controllers-block/runtime.reject.c",
   "assert-enumerators/equal.accept.c",
   "assert-enumerators/false-message.reject.c",
   "assert-enumerators/header.accept.c",
@@ -10536,6 +10615,14 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "ordered-enum-objects/enum-provider/objects.run.c",
+  "ordered-enum-objects/int-provider/objects.run.c",
+  "enum-tentative/alias.run.c",
+  "enum-tentative/tag.run.c",
+  "enum-pointer-objects/hue.run.c",
+  "enum-pointer-objects/reverse.run.c",
+  "enum-object-composite/reverse.run.c",
+  "enum-object-composite/storage.run.c",
   "opaque-pointer-objects/condition.run.c",
   "opaque-pointer-objects/equal.run.c",
   "opaque-pointer-objects/ordered/extern.run.c",

@@ -583,6 +583,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
              kind(at) == kw_bool || kind(at) == kw_unsigned || kind(at) == kw_signed;
     }
     return kind(at) == kw_struct || kind(at) == kw_union || kind(at) == kw_enum || kind(at) == kw_typedef ||
+           (kind(at) == kw_static_assert && local_types) ||
            kind(at) == kw_extern || (statics && kind(at) == kw_static) ||
            kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_double ||
            kind(at) == kw_signed || kind(at) == kw_unsigned || kind(at) == kw_char || kind(at) == kw_short ||
@@ -1710,6 +1711,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
+    // N3096 §§6.7.11, 6.8.2. A static assertion observes the current
+    // bindings but declares no local and introduces no lifetime barrier.
+    if (kind(at) == kw_static_assert && local_types) {
+      auto cursor = begin + at;
+      if (!local_types->check_assertion(cursor, call_context()))
+        return failure(unsupported_local_declarator, at);
+      return success(std::pair{builder.add(ast::DeclStmt{builder.list({})}, cursor - begin - at), cursor - begin});
+    }
     // N3096 §§6.2.3, 6.7.2.3. A standalone forward declaration
     // introduces a block tag even if a different outer tag is visible.
     // It allocates no local and creates no jump or lifetime barrier.

@@ -16,12 +16,21 @@ add_test(NAME daemon.constant_diagnostics
 add_test(NAME daemon.c23_row_fields
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_row_fields.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_row_fields PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_record_pointer_groups
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_record_pointer_groups.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_record_pointer_groups PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_record_objects
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_record_objects.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_record_objects PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_enum_redefinitions
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_enum_redefinitions.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_enum_redefinitions PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_enum_definitions
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_enum_definitions.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_enum_definitions PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_enum_objects
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_enum_objects.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_enum_objects PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_pointer_fields
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_pointer_fields.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_pointer_fields PROPERTIES LABELS "daemon;compat")
@@ -127,6 +136,9 @@ set_tests_properties(daemon.c23_block_tagless_records PROPERTIES LABELS "daemon;
 add_test(NAME daemon.c23_block_record_definitions
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_record_definitions.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_record_definitions PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_tag_controllers
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_tag_controllers.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_tag_controllers PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_block_tag_forwards
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_tag_forwards.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_tag_forwards PROPERTIES LABELS "daemon;compat")

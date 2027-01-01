@@ -288,7 +288,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
   // its same-scope synonym before comparing nominated namespaces.
   const auto consider = [&](ast::DeclSema candidate) {
     if (elaborated && !aliases) {
-      prefer_class_tag(candidate, name);
+      prefer_type_tag(candidate, name);
       if (has_found && found.entity != candidate.entity &&
           types().canonical(found.type) != types().canonical(candidate.type)) {
         if (type_at) diag(*type_at, Diag::ambiguous_name, name);
@@ -322,7 +322,7 @@ auto Sema::class_name(NameId name, bool elaborated, bool aliases, std::optional<
     take(member_introduction->sema);
   if (!has_found && !elaborated && aliases) return builtin_type_name(name);
   if (!has_found || !is_type(found.kind)) return std::nullopt;
-  if (elaborated && !aliases && found.kind == ast::DeclKind::type_alias) prefer_class_tag(found, name);
+  if (elaborated && !aliases) prefer_type_tag(found, name);
   if (found.kind == ast::DeclKind::type_alias && !aliases) return std::nullopt;
   // A class template's name needs its arguments outside the template ([temp.names]).
   if (found.flags & decl_flag::template_) return std::nullopt;
