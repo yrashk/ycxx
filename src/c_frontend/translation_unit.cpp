@@ -3142,17 +3142,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const u32 enum_token = type_keyword;
       if (!native_layout) return failure(enum_token, unsupported_enum_target);
       if (!fixed) pos = enum_token + (ordinary_definition ? 3 : 2);
-      auto scope = file_scope;
-      scope.lookup_enumerator = LookupIntEnumerator{initializer_enumerator};
       // N3096 §§6.2.7/1, 6.7.2.3/1,4,7. Match by name, not position.
       // Parse a second list without publishing new entities or replacing
       // the first definition's source sites, even on a failed comparison.
-      std::unordered_map<ast::NameId, std::optional<u32>> members;
+      std::unordered_map<ast::NameId, std::optional<FileScopeEnumeratorSource>> members;
       if (repeated)
         for (const auto& entry : repeated->record.enumerators) members.emplace(entry.name, std::nullopt);
       const auto previous = [&](ast::NameId name) -> std::optional<ast::Loc> {
         if (const auto it = members.find(name); it != members.end()) {
-          if (it->second) return ast::Loc{source_item, *it->second};
+          if (it->second) return ast::Loc{source_item, it->second->token};
           return std::nullopt;
         }
         return prior_ordinary(name);
@@ -3164,9 +3162,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return;
         }
         auto [it, added] = members.try_emplace(name);
-        it->second = entry.token;
+        it->second = entry;
         if (added || entry.value != enumerator_names.at(name).value) matches = false;
       };
+      // N3096 §6.2.1/7. Before the defining enumerator ends, C = C
+      // resolves the earlier C. Subsequent initializers see this list.
+      const auto visible = [&](ast::NameId name, u32 use) -> std::optional<IntEnumerator> {
+        if (const auto it = members.find(name); it != members.end() && it->second)
+          return IntEnumerator{it->second->value, it->second->type};
+        return initializer_enumerator(name, use);
+      };
+      auto scope = file_scope;
+      scope.lookup_enumerator = LookupIntEnumerator{visible};
       auto parsed = read_enumerators(pos, u32(tokens.size() - 1), fixed, scope, previous, publish);
       if (!parsed) return std::unexpected(parsed.error());
       const auto& pending = *parsed;
