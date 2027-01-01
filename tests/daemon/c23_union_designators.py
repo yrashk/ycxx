@@ -47,6 +47,25 @@ def check_designators(world):
             check_error(world, source, overridden, options, '.other = p', 'p')
             check_error(world, source, unknown, options, '.absent', 'absent')
             assert valid(provider) == before, options
+            # Initializing a const integer is valid. Its declared
+            # qualification still prevents a later assignment.
+            field = world.scope / 'const-member.h'
+            definition = (directory / 'const-member.h').read_text()
+            field.write_text(definition)
+            const_init = (directory / 'const-member.run.c').read_text()
+            bad = (directory / 'const-store.reject.c').read_text()
+
+            def selected():
+                marks = marker_positions(const_init, ('return inspect(',))
+                return check_valid(world, source, const_init, options, ('select_full',), marks, normalize_ir)
+
+            initialized = selected()
+            check_error(world, source, bad, options, 'item.full =', 'full')
+            field.write_text(definition.replace('const int', 'int'))
+            selected()
+            check_valid(world, source, bad, options, ('bad',), marker_positions(bad, ('return inspect(',)), normalize_ir)
+            field.write_text(definition)
+            assert selected() == initialized, options
             world.same_daemon(f'C23 union designators in {profile}/{target}', pid)
 
 

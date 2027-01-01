@@ -4452,9 +4452,19 @@ void file_scope_extern_pointer_objects() {
     const auto defined = analyze(tentative.region);
     check(defined && defined->objects.size() == 1 && defined->objects.front().first_tentative &&
           !defined->objects.front().initializer, "one tentative structure definition");
+    // N3096 §6.7.6.2. The element must be complete even for an extern declaration.
+    constexpr std::string_view array_text = "struct End { int x; }; extern struct End slot[2];";
+    const auto array_input = pp::preprocess(session, array_text, file);
+    const auto array_unit = analyze(array_input.region);
+    const auto two = ast::int_value(in, target, target.size_type, 2);
+    check(array_input.diags.empty() && array_unit && array_unit->records.size() == 1 &&
+          array_unit->objects.size() == 1 && array_unit->objects.front().linkage == ast::Linkage::external &&
+          !array_unit->objects.front().first_tentative && !array_unit->objects.front().initializer &&
+          array_unit->objects.front().type == ast::array_of(in, target, array_unit->records.front().type, two),
+          array_text);
     for (const std::string_view deferred : {
              "extern struct End slot;", "struct End; struct End slot = {};",
-             "struct End { int x; }; extern struct End slot[2];",
+             "struct End; extern struct End slot[2];",
              "struct End; extern struct End slot, other;", "union End; extern union End slot;",
              "extern struct End *slot;", "typedef struct End Handle; extern Handle * const slot;",
              "typedef struct End Handle; extern Handle **slot;", "typedef struct End Handle; Handle *slot;",
@@ -12618,7 +12628,16 @@ void anonymous_enum_definitions() {
     reject(std::format("{} enum {{ A = 1 }};", declaration), "A", enumerator_name_conflict);
     reject(std::format("enum {{ A = 1 }}; {}", declaration), "A", enumerator_name_conflict);
   }
-  reject("enum { N = 2 }; typedef int A[N];", "N", unsupported_array_typedef_bound);
+  // N3096 §§6.2.1, 6.6 and 6.7.6.2. Only a visible enumerator can supply the bound.
+  constexpr std::string_view bounded = "enum { N = 2 }; typedef int A[N];";
+  const auto declaration = pp::preprocess(session, bounded, file);
+  const auto aliases = analyze(declaration.region);
+  const auto two = ast::int_value(in, target, target.size_type, 2);
+  check(declaration.diags.empty() && aliases && aliases->standalone_aliases.size() == 1 &&
+        in.names.spelling(aliases->standalone_aliases.front().name) == "A" &&
+        in.canonical(aliases->standalone_aliases.front().type) ==
+            ast::array_of(in, target, ast::builtin(in, ast::Builtin::int_), two), bounded);
+  reject("typedef int A[N]; enum { N = 2 };", "N]", undeclared_array_typedef_bound_name);
   reject("enum { A, A };", "A", enumerator_name_conflict);
   reject("enum { A = 2147483647, WIDER };", "WIDER", enumerator_out_of_range);
   reject("enum { A = -1U };", "-", enumerator_out_of_range);
