@@ -1160,6 +1160,9 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "inline-record-pointer/repeated-clang.run.c",
+  "inline-record-pointer/repeated-gcc.run.c",
+  "inline-record-pointer/repeated-spec.run.c",
   "ordered-enums/enum-provider/echo.run.c",
   "ordered-enums/int-provider/echo.run.c",
   "enum-result-definitions/unsigned-guard.run.c",
