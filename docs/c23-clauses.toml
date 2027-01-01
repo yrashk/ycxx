@@ -6251,6 +6251,11 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "inline-union-tagless/distinct.reject.c",
+  "inline-union-tagless/excess.reject.c",
+  "inline-union-tagless/tagless-union.run.c",
+  "inline-union-tagless/tagless.run.c",
+  "inline-union-tagless/union-inline.run.c",
   "inline-struct-object/designated.run.c",
   "inline-struct-object/duplicate.reject.c",
   "inline-struct-object/reuse.run.c",

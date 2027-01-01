@@ -1004,6 +1004,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return a.name == b.name && a.bit_width == b.bit_width &&
            a.written_alignment == b.written_alignment && in.same_type(a.type, b.type);
   };
+  // Distinguish repeated tagless definitions even when both claim
+  // the same object name. Unrelated names do not shift this ordinal.
+  std::unordered_map<ast::NameId, u32> unnamed_object_ordinals;
   const auto record_definition = [&](this auto&& parse, u32& pos, u32 keyword,
                                      std::vector<FileScopeRecord>& records, std::optional<ast::Fp128> parent,
                                      const auto& function_type, const IntCallContext* block = nullptr,
@@ -1407,8 +1410,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(pos) != semi) return failure(pos, has_alias ? unsupported_typedef_declarator : unsupported_record_use);
       ++pos;
     }
+    auto scope = parent;
+    if (object_base && !tagged) {
+      if (kind(pos) != identifier) return failure(pos, unsupported_record_use);
+      name_token = pos;
+      const auto domain = ast::mix(ast::seed("ycxx.c23.unnamed_record_object"), owner);
+      scope = ast::mix(domain, unnamed_object_ordinals[name_at(pos)]++);
+    }
     const auto entity = binding ? binding->entity : record_entity(
-        kind(name_token) == r_brace ? in.names.intern("") : name_at(name_token), false, is_union, parent);
+        kind(name_token) == r_brace ? in.names.intern("") : name_at(name_token), false, is_union, scope);
     const auto type = types.class_type(entity);
     // A compatible repeated definition need not append another shape.
     // Hand back its actual type before the early exit below.
@@ -3022,8 +3032,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       pos += 3;
       continue;
     }
-    const bool tagless = type_keyword != pos && record_keyed && kind(type_keyword + 1) == l_brace;
-    if (tagless || (tagged && kind(type_keyword + 2) == l_brace && (type_keyword != pos || key == kw_union))) {
+    if (type_keyword != pos && record_keyed && kind(type_keyword + (tagged ? 2 : 1)) == l_brace) {
       if (const auto record = record_definition(pos, type_keyword, result.records, std::nullopt, bind_function_type);
           !record)
         return std::unexpected(record.error());
@@ -3206,6 +3215,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         continue;
       } else if (const auto prior = conflicting_tag(pos)) {
         return failure(pos + 1, conflicting_tag_kind, prior);
+      } else if (!is_typedef && (token == kw_struct || token == kw_union) &&
+                 kind(pos + (kind(pos + 1) == identifier ? 2 : 1)) == l_brace) {
+        break;
       } else if ((token == kw_struct || (token == kw_union &&
                   (is_typedef || kind(pos + 2) == kw_const || (kind(pos + 2) == identifier &&
                    (kind(pos + 3) == l_paren || kind(pos + 3) == equal)))) ||
@@ -3259,7 +3271,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7, 6.7.2.1, 6.7.2.3. A record definition supplies
     // a declaration specifier. Its declarators share the ordinary
     // object path and see the completed layout from this point on.
-    const bool defines_record = !is_typedef && pos == begin && kind(pos) == kw_struct && kind(pos + 2) == l_brace;
+    const bool defines_record = !is_typedef && pos == begin && tag_specifier &&
+                                kind(pos + (kind(pos + 1) == identifier ? 2 : 1)) == l_brace;
     if (defines_record) {
       const auto keyword = pos;
       ast::QualType base{};
@@ -3546,7 +3559,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       // N3096 §6.7.8/3. A typedef preserves structure identity, even
       // without a tag. Only definitions require the visible layout.
-      const bool initialized_union = record_kind == kw_union && kind(pos + 1) == equal;
+      const bool initialized_union = kind(pos + 1) == equal &&
+          (record_kind == kw_union || (defines_record && kind(begin) == kw_union));
       const bool record_object = record_alias && (initialized_union || struct_referent(base_type, true)) &&
                                  record_object_name(pos, declarator == first, base_type);
       if (record_object && declarator == first && return_record_typedef)
