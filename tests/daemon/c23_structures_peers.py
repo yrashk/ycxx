@@ -55,7 +55,7 @@ def measure(world, work, row):
     if name in NATIVE:
         # PARITY: by design: the provisioned Darwin oracle and Linux packages
         # use different patch releases. Preserve the measured version per row.
-        versions = ('23.1.5', '23.1.8') if darwin else ('23.1.6', '23.1.8')
+        versions = ('23.1.5', '23.1.8') if darwin else ('23.1.6', '23.1.8', '23.1.9')
         native = [f"--target={row['target']}", '-nostdinc', '-fcompat=' + row['profile']]
         provider, *headers = NATIVE[name]
         sources = provider, 'observer.cpp'

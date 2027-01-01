@@ -16,6 +16,9 @@ add_test(NAME daemon.constant_diagnostics
 add_test(NAME daemon.c23_ordered_records
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_ordered_records.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_ordered_records PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_body_linkage
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_body_linkage.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_body_linkage PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_static_arrays
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_static_arrays.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_static_arrays PROPERTIES LABELS "daemon;compat")

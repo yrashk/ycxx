@@ -49,6 +49,14 @@ def check_paths(world):
             check_error(world, source, outside, options, '.a[3]', '3')
             check_error(world, source, overridden, options, '.a[1] = p', 'p')
             assert valid(provider, functions) == before, options
+            # N3096 §§6.2.1, 6.7.10. Changing the hiding declaration
+            # changes only the selected element in the direct case.
+            enums = (directory / 'enum-index.run.c').read_text()
+            both = ('direct', 'nested')
+            prior = valid(enums, both)
+            assert valid(enums.replace('I = 1', 'I = 0'), both) != prior, options
+            check_error(world, source, enums.replace('I = 1', 'I = 3'), options, '.a[I]', 'I')
+            assert valid(enums, both) == prior, options
             world.same_daemon(f'C23 automatic array paths in {profile}/{target}', pid)
 
 
