@@ -1819,8 +1819,9 @@ private:
           if (auto value = enumerator(name)) return std::move(*value);
           if (guard_enumerator_ == pos_) return failure(expected_guard_enumerator);
         }
-        // Only an unevaluated sizeof operand can use an object's type.
-        if (constant_ && !unevaluated_) return failure(unresolved_identifier);
+        // N3096 §§6.5.1.1 and 6.5.3.4. A generic controller,
+        // like sizeof, inspects the type without reading the object.
+        if (constant_ && !unevaluated_ && !generic_controller_) return failure(unresolved_identifier);
         if (constant_ && !resolve_ && (!calls_ || !calls_->lookup_object)) return failure(unsupported_identifier_operand);
         // N3096 §§6.5.3.3, 6.5.9, 6.5.13–14, 6.5.16.1. A predicate
         // reads the callback slot. An assignment keeps the qualified
@@ -1902,7 +1903,7 @@ private:
               const bool assigned_read = (guard_read || assigned_argument_ == pos_ || receiver) &&
                                          calls_->assigned_slot &&
                                          (*calls_->assigned_slot)(*slot);
-              if (use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
+              if (!generic_controller_ && use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
                   (!readable_record_pointer(local) && !assigned_read)))
                 return failure(unsupported_identifier_operand);
               ++pos_;
@@ -1963,7 +1964,7 @@ private:
           // N3096 §§6.3.2.1, 6.5.9. The same comparison path as
           // for a local can test the stored pointer without a layout.
           const bool pointer_read = record_pointer(in_, object->info.type) &&
-              (store || comparison_site_ == pos_ || negated_name_ == pos_ || assigned_argument_ == pos_ ||
+              (generic_controller_ || store || comparison_site_ == pos_ || negated_name_ == pos_ || assigned_argument_ == pos_ ||
                (record_operand_site_ == pos_ && pos_ && region_.tokens[pos_ - 1].kind == Tk::star &&
                 next == Tk::equal) ||
                (record_operand_site_ == pos_ && pos_ + 1 == end_) ||

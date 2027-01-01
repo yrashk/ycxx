@@ -47,9 +47,6 @@ std::string_view generic_diagnostic(IntExpressionProblem problem) {
     case expected_generic_open_paren: return "expected '(' after C _Generic";
     case expected_generic_comma: return "expected ',' after C _Generic controlling expression";
     case unsupported_generic_controller: return "unsupported C _Generic controlling type";
-    case unsupported_record_compatibility: return "unsupported structure compatibility comparison";
-    case unknown_callback_member: return "no such member in C record";
-    case unsupported_scalar_member_base: return "member access requires a complete supported C record";
     case invalid_generic_type: return "invalid C _Generic association type";
     case unsupported_generic_type: return "unsupported C _Generic association type";
     case expected_generic_colon: return "expected ':' after C _Generic association type or default";
@@ -264,6 +261,12 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
     std::string detail;
     if (const auto reason = generic_diagnostic(error.problem); !reason.empty())
       detail = std::format(": {}", reason);
+    else if (error.problem == IntExpressionProblem::unsupported_record_compatibility)
+      detail = ": unsupported structure compatibility comparison";
+    else if (error.problem == IntExpressionProblem::unknown_callback_member)
+      detail = ": no such member in C record";
+    else if (error.problem == IntExpressionProblem::unsupported_scalar_member_base)
+      detail = ": member access requires a complete supported C record";
     const auto previous = error.prior_token.transform([&](u32 token) { return ast::Loc{item, token}; });
     return std::unexpected(TranslationUnitError{{item, error.token}, previous,
                                                 StaticAssertionError{category, std::move(detail)}});
@@ -3733,10 +3736,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // before its referent. Tentative pointers use scalar zero-fill.
       // N3096 §6.7.2.3 example 3. In "struct tnode s, *sp"
       // the star belongs to sp alone. Each declarator starts from base_type.
-      const bool bare_pointer = pointer_object(declarator) &&
+      // A pointer typedef has already applied the star. Preserve any
+      // top-level qualifiers until lvalue conversion in the controller.
+      const bool external_alias = storage == ast::Storage::extern_ && record_pointer(in, base_type) &&
+                                  declarator == *site && declarator_end(pos + 1);
+      const bool bare_pointer = external_alias || (pointer_object(declarator) &&
           (record_kind == kw_struct || (declarator == first && kind(declarator + 2) == semi &&
                                         storage == ast::Storage::extern_ &&
-                                        (record_alias || ast::builtin_of(in, base_type).has_value())));
+                                        (record_alias || ast::builtin_of(in, base_type).has_value()))));
       const bool literal_pointer = record_alias && !record_object && kind(pos + 1) == equal &&
                                    record_pointer(in, object_type);
       if (record_alias && !record_object && !is_function && !bare_pointer && !literal_pointer)
