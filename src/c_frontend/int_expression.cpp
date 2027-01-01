@@ -134,9 +134,9 @@ static bool bound_record_object(const ast::Interners& in, const ast::LocalRec& l
 }
 
 // N3096 §§6.2.4, 6.3.2.1/2. A parameter has an incoming value.
-// An automatic pointer's slot exists even during its initializer.
+// An automatic object's slot exists even during its initializer.
 // Require a completed declaration whose initialization cannot be skipped.
-bool readable_record_pointer(const ast::LocalRec& local) {
+bool readable_automatic(const ast::LocalRec& local) {
   if (!sema::Sema::cv_within(ast::cv_of(local.type), ast::Cv::const_)) return false;
   if (local.flags & sema::local_flag::parameter) return true;
   return local.decl != ast::NodeId::none && ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
@@ -1182,11 +1182,13 @@ private:
           }
           if (*slot >= calls_->locals.size()) return fail(at, unsupported_argument);
           const auto& local = calls_->locals[*slot];
-          if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type))
-            return fail(at, unsupported_argument);
+          // N3096 §§6.3.2.1, 6.5.2.2. Only an initialized matching
+          // automatic may use the same direct load as a parameter.
+          if (!readable_automatic(local)) return fail(at, unsupported_argument);
           const auto type = ast::without_cv(local.type);
           if (!in_.same_type(type, parameter_type) &&
-              !(in_.same_type(type, int_type) && signed_enum_argument)) return fail(at, unsupported_argument);
+              !((local.flags & sema::local_flag::parameter) && in_.same_type(type, int_type) &&
+                signed_enum_argument)) return fail(at, unsupported_argument);
           ++pos_;
           arg_depth = 1;
           const auto value = integer_object_value(int_local_designator(builder_, local.type, *slot), type);
@@ -1880,7 +1882,7 @@ private:
                                     pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
             if ((load_slot || store_slot) && region_.tokens[pos_ - 1].kind == Tk::star &&
                 (local.flags & sema::local_flag::parameter) && record_double_pointer(in_, type) &&
-                readable_record_pointer(local)) {
+                readable_automatic(local)) {
               ++pos_;
               return int_local_designator(builder_, type, *slot);
             }
@@ -1935,7 +1937,7 @@ private:
                                          calls_->assigned_slot &&
                                          (*calls_->assigned_slot)(*slot);
               if (!generic_controller_ && use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
-                  (!readable_record_pointer(local) && !assigned_read)))
+                  (!readable_automatic(local) && !assigned_read)))
                 return failure(unsupported_identifier_operand);
               ++pos_;
               return int_local_designator(builder_, type, *slot);
