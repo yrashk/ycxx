@@ -3340,7 +3340,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7.2.3, 6.7.6.1. Recognize the same object
     // declarator after a definition, a first tag use or a typedef.
     const auto pointer_object = [&](u32 at) {
-      return kind(at) == star && kind(at + 1) == identifier && kind(at + 2) == semi;
+      return kind(at) == star && kind(at + 1) == identifier && declarator_end(at + 2);
     };
     std::optional<PrototypeStructTagUse> return_struct_tag;
     const bool enum_tag = kind(pos) == kw_enum;
@@ -3695,7 +3695,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §6.7.2.3 example 3. In "struct tnode s, *sp"
       // the star belongs to sp alone. Each declarator starts from base_type.
       const bool bare_pointer = pointer_object(declarator) &&
-          (record_kind == kw_struct || (declarator == first && storage == ast::Storage::extern_ &&
+          (record_kind == kw_struct || (declarator == first && kind(declarator + 2) == semi &&
+                                        storage == ast::Storage::extern_ &&
                                         (record_alias || ast::builtin_of(in, base_type).has_value())));
       const bool literal_pointer = record_alias && !record_object && kind(pos + 1) == equal &&
                                    record_pointer(in, object_type);

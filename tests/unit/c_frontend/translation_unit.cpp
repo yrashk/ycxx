@@ -4663,7 +4663,57 @@ void file_scope_extern_pointer_objects() {
             unit->objects.front().type == ast::pointer_to(in, unit->records.front().type) &&
             unit->objects.front().first_tentative && !unit->objects.front().initializer, text);
     }
+    // #4988–4989. N3096 §6.7.2.3 example 3 and §6.9.2. Each star
+    // belongs to one declarator, even when the same tag occurs in its body.
+    const auto mixed = [&](std::string_view text, std::initializer_list<std::string_view> sites) {
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      if (!words.diags.empty() || !unit || unit->records.empty() || unit->objects.size() != sites.size())
+        return false;
+      const auto type = unit->records.front().type;
+      const auto pointer = ast::pointer_to(in, type);
+      unsigned bodies = 0, aliases = 0;
+      for (const auto& record : unit->records) {
+        if (record.type != type) return false;
+        if (record.alias != ast::EntityId::none) {
+          if (words.region.site(record.alias_token).offset != text.find("TNODE")) return false;
+          ++aliases;
+        }
+        if (record.members.empty()) continue;
+        if (record.members.size() != 2 || in.canonical(record.members[0].type) != pointer ||
+            in.canonical(record.members[1].type) != pointer) return false;
+        ++bodies;
+      }
+      const auto linkage = text.starts_with("static") ? ast::Linkage::internal : ast::Linkage::external;
+      unsigned i = 0;
+      for (auto site : sites) {
+        const auto& object = unit->objects[i];
+        if (in.canonical(object.type) != (site.front() == '*' ? pointer : type) ||
+            object.linkage != linkage || object.initializer || object.first_tentative != object.first_token ||
+            words.region.site(object.first_token).offset != text.find(site) + 1) return false;
+        for (unsigned j = 0; j < i; ++j)
+          if (object.entity == unit->objects[j].entity) return false;
+        ++i;
+      }
+      return bodies == text.contains('{') && aliases == text.contains("TNODE");
+    };
+    check(mixed("struct tnode { struct tnode *left, *right; }; struct tnode s, *sp;", {" s,", "*sp"}),
+          "the tag names both the tentative structure and its pointer's referent");
+    check(mixed("typedef struct tnode { struct tnode *left, *right; } TNODE; TNODE s, *sp; "
+                "extern struct tnode s; extern struct tnode *sp;", {" s,", "*sp"}),
+          "the typedef and tag declarations coalesce independently for each object");
+    check(mixed("static struct tnode { struct tnode *left, *right; } *head, node, *tail; "
+                "extern struct tnode *tail;", {"*head", " node", "*tail"}),
+          "a pointer before and after the inline record object inherits the same internal linkage");
+    check(mixed("struct tnode; struct tnode *head, *tail;", {"*head", "*tail"}),
+          "the incomplete tag suffices for two independent tentative pointer definitions");
     for (const auto [text, expected] : std::array{
+             std::pair{std::string_view{"struct N { int id; }; struct N slot, *slot;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef struct N { int id; } Node; Node *slot, slot;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef int slot; struct N; struct N *head, *slot;"},
+                       Problem::object_name_conflict},
              std::pair{std::string_view{"extern struct End *slot; extern struct Other *slot;"},
                        Problem::incompatible_object_type},
              std::pair{std::string_view{"int slot(void); extern struct End *slot;"}, Problem::object_name_conflict},
