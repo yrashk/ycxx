@@ -6,4 +6,6 @@ void bad(const struct Pair *p)
 {
     slot = p;
 }
-//! error@7:10
+//! error[gcc]@7:10
+//! error[clang]@7:10
+//! error[ycxx]@7:12

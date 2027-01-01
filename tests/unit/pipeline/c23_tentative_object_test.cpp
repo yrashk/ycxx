@@ -6026,6 +6026,99 @@ void extern_record_edits(const ast::Target& target, ast::Compatibility mode) {
         "removing completion and definition restores the declaration-only image");
 }
 
+// #4972–#4975. N3096 §§6.2.1, 6.5.3.4, 6.5.16.1 and 6.7.2.1/23.
+void record_pointer_allocation(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const std::string declarations =
+      "extern int *p; void *reserve(unsigned long); void release(void *);\n";
+  const std::string record = "struct Packet { long key; int count; };\n";
+  const std::string local =
+      "int measure(void) { struct Packet *p = reserve(sizeof(*p) + sizeof(double)); return 0; }\n";
+  const std::string globals =
+      "struct Packet *active; extern struct Packet *other;\n"
+      "void acquire(void) { active = reserve(sizeof(struct Packet) + 64); }\n"
+      "void transfer(void) { *active = *other; }\n"
+      "void drop(void) { release(active); }\n";
+  const auto text = declarations + record + local + globals;
+  pl::Session s;
+  const auto install = [&](const std::string& code) {
+    s.set_source(tu, "allocate.c", code, "allocate.o", {}, config);
+  };
+  install(text);
+  const auto inspect = [&] {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 4 || unit.variables.size() != 1) return false;
+    const auto active = std::ranges::find(unit.entities, std::string_view("active"), &pl::Entity::name);
+    const auto other = std::ranges::find(unit.entities, std::string_view("other"), &pl::Entity::name);
+    if (active == unit.entities.end() || other == unit.entities.end() || active->id != unit.variables.front().entity ||
+        active->id == other->id || active->type != other->type) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto slots = in.seqs.elements(unit.functions.front().body.locals);
+    if (slots.size() != 1 || slots.front().type != active->type || !tree.is<ast::LocalVar>(slots.front().decl))
+      return false;
+    auto init = tree.get<ast::LocalVar>(slots.front().decl).init.id;
+    if (tree.is<ast::ImplicitConversion>(init)) init = tree.get<ast::ImplicitConversion>(init).operand.id;
+    if (!tree.is<ast::Call>(init)) return false;
+    const auto args = tree.children(tree.get<ast::Call>(init).args);
+    if (args.size() != 1 || !tree.is<ast::Binary>(args.front().id)) return false;
+    const auto sum = tree.get<ast::Binary>(args.front().id);
+    const auto size = ast::builtin(in, target.size_type);
+    const auto literal = [&](ast::NodeId id, unsigned bytes) {
+      return tree.is<ast::Literal>(id) && tree.get<ast::Literal>(id).info.type == size &&
+             tree.get<ast::Literal>(id).value == ast::int_value(in, target, size, bytes);
+    };
+    if (sum.op != ast::BinaryOp::add || sum.info.type != size || !literal(sum.lhs.id, 16) ||
+        !literal(sum.rhs.id, 8)) return false;
+    for (unsigned i = 0; i < unit.functions.size(); ++i) {
+      const auto& lowered = s.get<pl::FunctionIr>({tu, unit.functions[i].entity});
+      if (!lowered.body || !ir::verify(*lowered.body)) return false;
+      const auto& g = *lowered.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      const auto node = [&](ir::Op op) {
+        return ir::NodeId(std::ranges::find(g.nodes, op, &ir::Node::op) - g.nodes.begin());
+      };
+      if (count(ir::Op::call) != (i != 2) || count(ir::Op::load) != (i == 2 ? 2 : i == 3 ? 1 : 0)) return false;
+      const auto global = [&](ir::ValueId address, ast::EntityId expected) {
+        if (g.value(address).param) return false;
+        const auto base = ir::NodeId(g.value(address).def);
+        return g.node(base).op == ir::Op::global && g.imms_of(base).front() == std::to_underlying(expected);
+      };
+      if (i == 0 && count(ir::Op::global)) return false;
+      if (i == 1 && (count(ir::Op::store) != 1 || !global(g.operands_of(node(ir::Op::store))[1], active->id)))
+        return false;
+      if (i == 3 && !global(g.operands_of(node(ir::Op::load))[1], active->id)) return false;
+      if (i == 2) {
+        if (count(ir::Op::copy) != 1) return false;
+        const auto inputs = g.operands_of(node(ir::Op::copy));
+        for (unsigned j : {1u, 2u}) {
+          if (g.value(inputs[j]).param) return false;
+          const auto load = ir::NodeId(g.value(inputs[j]).def);
+          if (g.node(load).op != ir::Op::load ||
+              !global(g.operands_of(load)[1], j == 1 ? active->id : other->id)) return false;
+        }
+      }
+    }
+    return true;
+  };
+  const auto object = s.get<pl::Tu>({tu}).object;
+  check(object && inspect(), "measure the new pointee without a load and copy from other into active");
+  install(declarations + "struct Packet;\n" + local);
+  check(s.get<pl::TuFront>(tu).has_errors() && !s.get<pl::Tu>({tu}).object,
+        "the shadowed int pointer cannot supply a size for an incomplete Packet");
+  install(text);
+  check(object && s.get<pl::Tu>({tu}).object == object, "restoring the record restores the allocation and copy");
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "allocate.cpp", record + "extern int *p; Packet *reserve(unsigned long); void release(void *);\n" +
+                 local + globals, "allocate.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "a typed C++ allocator supports the same sizeof, copy and release");
+}
+
 // #4690. N3096 §§6.2.1, 6.3.2.1, 6.5.2.3 and 6.5.9.
 // A file-scope dot receiver supplies the address of the selected field.
 void published_record_reads(const ast::Target& target, ast::Compatibility mode) {
@@ -12135,6 +12228,7 @@ int main() {
       bool_bit_field_edits(*target, mode);
       for (bool nested : {false, true}) record_value_edits(*target, mode, nested);
       published_record_reads(*target, mode);
+      record_pointer_allocation(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);
       static_pointer_initializers(*target, mode);

@@ -49,6 +49,9 @@ set_tests_properties(daemon.c23_scalar_conversions PROPERTIES LABELS "daemon;com
 add_test(NAME daemon.c23_block_enumerators
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_block_enumerators.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_block_enumerators PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_record_allocation
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_record_allocation.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_record_allocation PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_flexible_copy
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_flexible_copy.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_flexible_copy PROPERTIES LABELS "daemon;compat")

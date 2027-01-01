@@ -6,4 +6,6 @@ int bad(void)
     struct Pair *p = request(*p);
     return 0;
 }
-//! error@6:30
+//! error[gcc]@6:30
+//! error[clang]@6:30
+//! error[ycxx]@6:31

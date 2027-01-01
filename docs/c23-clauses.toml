@@ -294,6 +294,7 @@ title = "Scopes of identifiers, type names, and compound literals"
 scope = "leaf"
 owner = 3420
 tests = [
+  "allocation-initializer/hidden.run.c",
   "returned-callback-definitions/inner.reject.c",
   "returned-callback-definitions/shadow.reject.c",
   "alias-objects/for-scope.run.c",
@@ -2993,6 +2994,10 @@ scope = "leaf"
 owner = 3419
 related = [3421, 3424]
 tests = [
+  "allocation-arguments/guards.run.c",
+  "allocation-arguments/incompatible.reject.c",
+  "allocation-arguments/release.run.c",
+  "allocation-initializer/evaluated.reject.c",
   "returned-callback-abi/arity.reject.c",
   "returned-callback-abi/direct-caller/apply.run.c",
   "returned-callback-abi/direct-provider/apply.run.c",
@@ -4091,6 +4096,10 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "allocation-initializer/incomplete.reject.c",
+  "allocation-initializer/local.run.c",
+  "allocation-sizes/invalid.reject.c",
+  "allocation-sizes/measure.run.c",
   "array-address/effects.run.c",
   "array-address/generic.run.c",
   "array-address/grouped.run.c",
@@ -5080,6 +5089,9 @@ title = "Simple assignment"
 scope = "leaf"
 owner = 3421
 tests = [
+  "allocation-stores/calls.run.c",
+  "allocation-stores/discard.reject.c",
+  "allocation-stores/hiding.run.c",
   "nested-anonymous-stores/active.run.c",
   "nested-anonymous-stores/global-prefix.run.c",
   "nested-anonymous-stores/hidden.reject.c",
