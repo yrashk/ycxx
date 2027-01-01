@@ -4378,7 +4378,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unknown_assignment_member: return "C record has no member with this name in assignment";
       case unmodifiable_assignment_member: return "C assignment requires a modifiable record member";
       case unsupported_indexed_member:
-        return "C indexed member access requires a fixed array of structures or supported integers, or a pointer to a supported integer";
+        return "C indexed member access requires a supported array or integer pointer field";
       case unsupported_assignment_member_type:
         return "C member assignment currently requires a nonvolatile integer, ordinary enum, "
                "integer pointer, void pointer, record pointer, or C function pointer field";

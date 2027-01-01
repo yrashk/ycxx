@@ -6,4 +6,4 @@ void bad(struct Samples *p)
 }
 //! error[gcc]@5:15
 //! error[clang]@5:18
-//! error[ycxx]@5:15
+//! error[ycxx]@5:18

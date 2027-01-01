@@ -4,4 +4,6 @@ void bad(struct Packet *p)
 {
     p->d[4.2] = 5.;
 }
-//! error@5:9
+//! error[gcc]@5:9
+//! error[clang]@5:9
+//! error[ycxx]@5:10

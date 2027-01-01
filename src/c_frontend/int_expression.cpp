@@ -250,7 +250,8 @@ ast::NodeId scalar_conversion(ast::Builder& builder, IntExpression from, ast::Qu
     value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type,
                                                 ast::ValueCategory::prvalue, from.bit_width), width);
   }
-  if (!prefix && from.type == to && conversion == ast::ConversionKind::integral) return value;
+  if (!prefix && from.type == to && (conversion == ast::ConversionKind::integral ||
+                                      conversion == ast::ConversionKind::floating)) return value;
   auto node = ast::builtin_conversion(value, conversion, to);
   node.operand.at = prefix;
   return builder.add(node, prefix + width);
@@ -2107,6 +2108,11 @@ private:
            ast::without_cv(type) == ast::builtin(in_, ast::Builtin::double_);
   }
 
+  ast::NodeId double_value(IntExpression source) {
+    const auto conversion = sema::arithmetic_conversion_kind(double_element(source.type), true, false);
+    return scalar_conversion(builder_, source, ast::builtin(in_, ast::Builtin::double_), conversion);
+  }
+
   bool indexed_scalar(ast::QualType type) const {
     return admitted_integer_object(in_, type) || double_element(type);
   }
@@ -2263,7 +2269,8 @@ private:
       // N3096 §§6.5.2.1, 6.5.16. Check modifiability on the pointed-to
       // element, independently of top-level const on the pointer field.
       if (member->field.bit_width) return reject(unsupported_indexed_member);
-    } else if (use == FieldUse::indexed_member || (indexed_read && array && types.is_class(types.rec(type).inner))) {
+    } else if (use == FieldUse::indexed_member ||
+               (indexed_read && array && (types.is_class(types.rec(type).inner) || double_element(types.rec(type).inner)))) {
       // A fixed record array uses the element layout visible at the
       // subscript below, rather than the scalar placement table.
       if (!array || member->field.bit_width)
@@ -2395,7 +2402,7 @@ private:
     const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar || use == FieldUse::comparison;
     // N3096 §§6.5.2.3, 6.5.16.1. Use the record receiver for both
     // store forms. Only arrow reads a pointer value.
-    const bool member_store = use == FieldUse::store && pos_ + 1 < end_ &&
+    const bool member_store = (use == FieldUse::store || use == FieldUse::indexed_member) && pos_ + 1 < end_ &&
                              (region_.tokens[pos_ + 1].kind == Tk::arrow || region_.tokens[pos_ + 1].kind == Tk::period);
     auto value = primary(depth, read || member_store ? PrimaryUse::field_receiver : PrimaryUse::ordinary);
     record_operand_site_ = saved;
@@ -2530,7 +2537,7 @@ private:
     if (member_read && left && !integer_pointer_field(left->type)) {
       sema::Types types(in_, target_);
       if (!left->array_type || (!record_pointer(in_, left->type) &&
-                                !admitted_integer_object(in_, types.innermost_array_element(*left->array_type))))
+                                !indexed_scalar(types.innermost_array_element(*left->array_type))))
         return failure(IntExpressionProblem::unsupported_identifier_operand);
     }
     while (left && (kind() == Tk::l_square || step(kind()))) {
@@ -2581,7 +2588,12 @@ private:
       if (indexed_member && double_element(left->type)) {
         // N3096 §§6.5.2.1, 6.5.16.1. Keep the indexed lvalue and
         // its single index evaluation. Never route it to integer update.
-        if (discarded_root_ == begin && kind() == Tk::equal) return left;
+        if (discarded_root_ == begin && kind() == Tk::equal) {
+          if (sema::Types::is_const(left->type))
+            return failure(IntExpressionProblem::unmodifiable_assignment_member);
+          return left;
+        }
+        if (member_read) return left;
         return failure(IntExpressionProblem::unsupported_identifier_operand);
       }
       if (indexed_member && !record && !left->array_type) {
@@ -3099,6 +3111,8 @@ private:
         operand.error().problem == IntExpressionProblem::unresolved_identifier)
       return failure_at(operand.error().token, IntExpressionProblem::unsupported_address_operand);
     if (!operand) return operand;
+    if (at != begin && double_element(operand->type))
+      return failure_at(begin, IntExpressionProblem::unsupported_unary_operator);
     // Fold prefixes from the inside out without recursing per token. A
     // parenthesized operand has already consumed part of the depth budget.
     while (at != begin) {
@@ -3874,12 +3888,7 @@ private:
           if (ast::is_pointer(in_, value->type)) return failure_at(rhs, unsupported_identifier_operand);
         }
         if (target.op == A::assign) {
-          if (double_element(type)) {
-            const auto conversion = sema::arithmetic_conversion_kind(double_element(value->type), true, false);
-            converted = value->type == type ? value->node : scalar_conversion(builder_, *value, type, conversion);
-          } else {
-            converted = integer_store_value(in_, builder_, *value, type);
-          }
+          converted = double_element(type) ? double_value(*value) : integer_store_value(in_, builder_, *value, type);
         } else if (pointer) {
           // The shared pointer operation scales the promoted offset.
           converted = convert_int_expression(builder_, *value, promote(*value));
@@ -4077,6 +4086,14 @@ private:
     comparison_site_ = saved_comparison;
     record_operand_site_ = saved_site;
     if (!left) return left;
+    // N3096 §§6.3.1.8, 6.5.9. A real array element can supply
+    // one equality operand. Reject other consumers before promotion.
+    if (double_element(left->type) && !(discarded_root_ == begin && kind() == Tk::equal)) {
+      const auto op = sema::common_binary_operator(kind());
+      if (!op || op->precedence != BinaryPrecedence::equality ||
+          minimum_precedence > std::to_underlying(op->precedence))
+        return failure(IntExpressionProblem::unsupported_infix_operator);
+    }
     while (const auto op = sema::common_binary_operator(kind())) {
       const auto precedence = std::to_underlying(op->precedence);
       if (precedence < minimum_precedence) break;
@@ -4085,6 +4102,16 @@ private:
       // N3096 §§6.3.2.1/4, 6.5.9. A visible function name on
       // the right decays before the usual callback compatibility check.
       auto right = [&]() -> Expression {
+        if (double_element(left->type)) {
+          right_depth = 1;
+          auto operand = kind() == Tk::float_lit ? double_literal() : unary(right_depth);
+          if (!operand) return operand;
+          if (!double_element(operand->type) && !admitted_integer_object(in_, operand->type))
+            return failure_at(right_at, IntExpressionProblem::unsupported_identifier_operand);
+          if (auto next = sema::common_binary_operator(kind()); next && std::to_underlying(next->precedence) > precedence)
+            return failure(IntExpressionProblem::unsupported_infix_operator);
+          return operand;
+        }
         if (op->precedence == BinaryPrecedence::equality && callback_pointer(left->type) &&
             left->member_declaration && kind() == Tk::identifier && predicate_name(precedence + 1) == pos_) {
           const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
@@ -4192,9 +4219,12 @@ private:
       }
       const bool comparison = op->precedence == BinaryPrecedence::equality ||
                               op->precedence == BinaryPrecedence::relational;
-      const auto [type, operand] = arithmetic_types(*left, *right, op->precedence == BinaryPrecedence::shift);
-      const auto lhs = convert_int_expression(builder_, *left, type);
-      const auto rhs = convert_int_expression(builder_, *right, operand);
+      const bool real = double_element(left->type);
+      const auto unqualified = ast::without_cv(left->type);
+      const auto [type, operand] = real ? std::pair{unqualified, unqualified}
+          : arithmetic_types(*left, *right, op->precedence == BinaryPrecedence::shift);
+      const auto lhs = real ? double_value(*left) : convert_int_expression(builder_, *left, type);
+      const auto rhs = real ? double_value(*right) : convert_int_expression(builder_, *right, operand);
       const auto result_type = comparison ? ast::builtin(in_, ast::Builtin::bool_) : type;
       const ast::ExprInfo info{result_type, ast::ValueCategory::prvalue, 0};
       // The operands are unsequenced, and the shared signed lowering carries their overflow
