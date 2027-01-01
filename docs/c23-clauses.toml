@@ -1156,6 +1156,10 @@ tags = ["implementation-defined", "unspecified"]
 tests = [
   "ordered-enums/enum-provider/echo.run.c",
   "ordered-enums/int-provider/echo.run.c",
+  "enum-result-definitions/unsigned-guard.run.c",
+  "enum-result-definitions/selection-spec.run.c",
+  "enum-result-definitions/selection-gcc.run.c",
+  "enum-result-definitions/selection-clang.run.c",
   "enum-result-definitions/after.run.c",
   "enum-result-definitions/before.run.c",
   "enum-result-definitions/bridge-clang.accept.c",
@@ -2678,6 +2682,9 @@ title = "Generic selection"
 scope = "leaf"
 owner = 3421
 tests = [
+  "enum-result-definitions/selection-spec.run.c",
+  "enum-result-definitions/selection-gcc.run.c",
+  "enum-result-definitions/selection-clang.run.c",
   "array-address/generic.run.c",
   "atomic/atomic-types.accept.c",
   "declarations/scalar-specifiers/duplicate-qualifiers.accept.c",

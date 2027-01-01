@@ -754,7 +754,7 @@ void enum_call_returning_guards() {
               inspect(warm, *target, text, edited, eq, 29) && inspect(cold, *target, text, edited, eq, 29),
               "editing only the right enumerator updates the typed comparison and target object equally cold and resident");
 
-        constexpr auto wrong_result = "C enum call requires an unqualified result compatible with int and a matching destination for a tagged result";
+        constexpr auto wrong_result = "C enum call requires an unqualified result compatible with int";
         const auto rejects = [&](pl::Session& session, const std::string& rejected, std::string_view at,
                                  std::string_view reason) {
           install(session, rejected);
@@ -792,7 +792,7 @@ void enum_call_returning_guards() {
               front.messages.front().offset == text.rfind(marker) &&
               (reason.empty() || front.messages.front().text == reason), text);
       };
-      constexpr auto wrong_rhs = "C enum call guard requires a visible int enumerator";
+      constexpr auto wrong_rhs = "C enum call guard requires a supported integer literal or visible int enumerator";
       reject(layout, program("fetch_response(code) < ExpectedResponse"), "< Expected", "C enum call guard requires '==' or '!='");
       put_header(warm, layout);
       install(warm, program("fetch_response(code) == 13"));
@@ -1027,8 +1027,8 @@ void discarded_enum_calls() {
       };
       const auto callee = original.find("publish_reply");
       rejects(unsigned_record, original, callee,
-              "C enum call requires an unqualified result compatible with int and a matching destination for a tagged result");
-      rejects(mixed, original, callee, "C enum call requires identical adjusted prototypes", true);
+              "C enum call requires an unqualified result compatible with int");
+      rejects(mixed, original, callee, "mixed C enum calls require an int-compatible result and at most one int-compatible parameter", true);
       put_header(warm, records);
       install(warm, replacing(original, "&observed", "(int *)0"));
       check(object(warm).has_value(), "a matching typed null pointer can be passed to an enum call");

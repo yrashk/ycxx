@@ -955,7 +955,7 @@ private:
     const bool discarded_void = returns_void && accepts_void(begin);
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
     const auto ulong_type = ast::builtin(in_, ast::Builtin::unsigned_long);
-    // N3096 §§6.2.7, 6.5.2.2. Admit only a direct root call.
+    // N3096 §§6.2.7, 6.5.2.2. Resolve direct calls at their point of use.
     // The composite alone cannot reveal an intervening compatible
     // integer declaration. Ask for the visible group's witness.
     const bool enum_guard = enum_guard_start_ == begin;
@@ -975,9 +975,8 @@ private:
       if (result.distinct)
         return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                           std::nullopt, std::nullopt, result.distinct);
-      // N3096 §§6.7.2.2, 6.8.6.4. An identical destination supplies
-      // the nominal type even when the enum has a tag. Retain the
-      // narrower admission for discarded calls and comparison guards.
+      // N3096 §§6.7.2.2, 6.8.6.4. A matching destination supplies
+      // its nominal type. Other uses check the group at the call site.
       const auto integer = enum_result && calls_->lookup_enum_integer && ast::cv_of(fn.ret) == ast::Cv::none
           ? (*calls_->lookup_enum_integer)(fn.ret) : result.argument_integer;
       if (integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);

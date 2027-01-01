@@ -4330,13 +4330,13 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::record_store_operator)
       return "C record pointer first assignment requires '='";
     if (*problem == IntExpressionProblem::unsupported_enum_call_result)
-      return "C enum call requires an unqualified result compatible with int and a matching destination for a tagged result";
+      return "C enum call requires an unqualified result compatible with int";
     if (*problem == IntExpressionProblem::mixed_enum_call_prototypes)
-      return "C enum call requires identical adjusted prototypes";
+      return "mixed C enum calls require an int-compatible result and at most one int-compatible parameter";
     if (*problem == IntExpressionProblem::expected_enum_guard_equality)
       return "C enum call guard requires '==' or '!='";
     if (*problem == IntExpressionProblem::expected_guard_enumerator)
-      return "C enum call guard requires a visible int enumerator";
+      return "C enum call guard requires a supported integer literal or visible int enumerator";
     if (*problem == IntExpressionProblem::trailing_enum_guard_operand)
       return "unexpected token after C enum call comparison";
     if (*problem == IntExpressionProblem::record_store_cast)
