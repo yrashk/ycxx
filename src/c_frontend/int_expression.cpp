@@ -343,8 +343,9 @@ public:
     // N3096 §§6.8.3, 6.8.5.3. Discarding a result does not restrict
     // its operators. Only a root void call or cast needs context here.
     if (use == ExpressionUse::discarded_operation) discarded_root_ = pos_;
-    returning_int_ = use == ExpressionUse::returned_value && calls_ &&
-                     calls_->destination == ast::builtin(in_, ast::Builtin::int_);
+    int_destination_ = (use == ExpressionUse::returned_value || use == ExpressionUse::integer_value) &&
+                       calls_ && calls_->destination &&
+                       ast::without_cv(*calls_->destination) == ast::builtin(in_, ast::Builtin::int_);
     constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::constant_prefix;
     // N3096 §§6.8.4.1, 6.8.5. An entire controlling expression can
     // be a pointer. A subexpression still needs its own operator.
@@ -998,14 +999,14 @@ private:
       return fail(begin, unsupported_argument);
     const bool enum_result = enum_result_site_ && enum_result_site_->first == begin &&
                              in_.same_type(enum_result_site_->second, fn.ret);
-    // N3096 §§6.3.1.1, 6.8.6.4. A signed enum contributes its
-    // promoted value to an integer return expression. Preserve the
+    // N3096 §§6.3.1.1, 6.7.10, 6.8.6.4. A signed enum contributes
+    // its promoted value to an int initializer or return. Preserve the
     // nominal call itself and any more local assignment destination.
     const auto short_type = ast::builtin(in_, ast::Builtin::short_);
     const auto signed_formal = [&](std::optional<ast::QualType> rep) {
       return rep == int_type || rep == short_type;
     };
-    const bool integer_operand = returning_int_ && !enum_formal && !enum_result && !enum_guard &&
+    const bool integer_operand = int_destination_ && !enum_formal && !enum_result && !enum_guard &&
         in_.types.is<ast::TEnum>(fn.ret) && calls_->lookup_enum_integer &&
         (signed_integer_signature(in_, type, *calls_->lookup_enum_integer) ||
          (calls_->object_integer && (*calls_->object_integer)(fn.ret) == short_type));
@@ -4405,7 +4406,7 @@ private:
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;
   std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_, row_argument_;
-  bool returning_int_ = false;
+  bool int_destination_ = false;
   std::optional<u32> enum_guard_start_, guard_enumerator_;
   bool assigned_guard_ = false;
   std::optional<std::pair<u32, ast::QualType>> enum_result_site_;
