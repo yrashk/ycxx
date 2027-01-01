@@ -5817,5 +5817,5 @@ gcc = "Reject both repetitions."
 clang = "Accept matching child definitions and reject the changed field type."
 gcc_observed = "GCC 16.2.0 rejects both repetitions with -std=c23 -pedantic-errors."
 clang_observed = "Clang 23.1.6 accepts matching children and rejects the changed field type with -std=c23 -pedantic-errors."
-limits = "One level of named inline tagless members in tagged structures. Anonymous member injection is separate."
-evidence = ["tests/unit/c_frontend/translation_unit.cpp", "https://github.com/yrashk/ycxx/issues/4074"]
+limits = "Named inline tagless members in tagged structures, including nested anonymous containers (#5009). Anonymous members alone may repeat in every mode."
+evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/own/c23/nested-tagless-repeats/nested-spec.reject.c", "tests/own/c23/nested-tagless-repeats/nested-gcc.reject.c", "tests/own/c23/nested-tagless-repeats/nested-clang.accept.c", "https://github.com/yrashk/ycxx/issues/4074"]

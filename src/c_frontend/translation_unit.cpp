@@ -1471,6 +1471,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // §§6.2.7/1, 6.7.2.3/1,4). Compare canonical types even when
       // one member spells a tag directly and the other uses a synonym.
       const auto& first = records[prior->second.index];
+      // N3096 §§6.2.7/1, 6.7.2.3 example 1. At every depth a
+      // named inline field has a distinct tagless type. Only Clang
+      // accepts matching definitions of those fields (#4074, #5009).
+      const auto matching_inline = [&](const RecordMember& a, const RecordMember& b) {
+        return a.inline_record.has_value() == b.inline_record.has_value() &&
+               (!a.inline_record || a.name == in.names.intern("") || compatibility == ast::Compatibility::clang);
+      };
       const auto matches = [&](const RecordMember& a, const RecordMember& b) {
         if (!same_field(a, b)) {
           // Clang 23.1.6 keeps the first Pack definition even when a
@@ -1484,16 +1491,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return ast::cv_of(left) == ast::cv_of(right) &&
                  named_record_kind(left) == kw_struct && named_record_kind(right) == kw_struct;
         }
-        if (!a.inline_record && !b.inline_record) return true;
-        // N3096 §§6.2.7/1, 6.7.2.3 example 1. Matching anonymous
-        // members may repeat. Only Clang also accepts named fields
-        // whose tagless types are otherwise distinct (#4074).
-        if (!a.inline_record || !b.inline_record) return false;
-        if (a.name != in.names.intern("") && compatibility != ast::Compatibility::clang) return false;
+        if (!matching_inline(a, b)) return false;
+        if (!a.inline_record) return true;
         const auto& left = first.inline_records[*a.inline_record];
         const auto& right = children[*b.inline_record];
         const auto same_children = [&](this auto&& equal, const FileScopeRecord& x, const FileScopeRecord& y) -> bool {
-          if (x.unnamed_bit_fields != y.unnamed_bit_fields || !std::ranges::equal(x.members, y.members, same_field))
+          const auto member = [&](const RecordMember& l, const RecordMember& r) {
+            return same_field(l, r) && matching_inline(l, r);
+          };
+          if (x.unnamed_bit_fields != y.unnamed_bit_fields || !std::ranges::equal(x.members, y.members, member))
             return false;
           return std::ranges::equal(x.inline_records, y.inline_records, equal);
         };
