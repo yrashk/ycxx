@@ -1230,13 +1230,21 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // any earlier slot. Validate every written clause and fill
       // omissions only after visiting the entire list.
       if (kind(pos) == r_brace) continue;
-      if (chained || (child && kind(pos) != l_brace)) {
+      if (child && !is_static && !chained && record_operand_at(pos)) {
+        const auto copy = initialize_record_operand(name, type, pos);
+        if (!copy) return std::unexpected(copy.error());
+        elements[i] = {copy->node, copy->at - init};
+      } else if (chained || (child && kind(pos) != l_brace)) {
         // N3096 §6.7.10. Elision and a path both continue in the child.
         // A new brace pair below instead replaces the entire child.
         if (!child || is_static) return failure(unsupported_local_initializer, pos + 1);
         if (!chained && (kind(pos) == period || child->members.empty() || !simple_integer_record(*child)))
           return failure(unsupported_local_initializer, pos);
         const Initializer prior{type, elements[i].id, init + elements[i].at};
+        if (chained && prior.node != ast::NodeId::none &&
+            ast::kind_of(prior.node) != ast::Nodes::index_of<ast::InitList>() &&
+            ast::kind_of(prior.node) != ast::Nodes::index_of<ast::ValueInit>())
+          return failure(unsupported_local_initializer, pos);
         const auto field = parse(name, *child, pos, false, &prior);
         if (!field) return std::unexpected(field.error());
         elements[i] = {field->node, field->at - init};

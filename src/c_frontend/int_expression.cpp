@@ -366,7 +366,9 @@ public:
         in_.types.is<ast::TClass>(in_.canonical(*calls_->destination))) {
       using enum IntExpressionProblem;
       const auto type = in_.canonical(*calls_->destination);
-      const auto* limits = calls_->lookup_member ? calls_->lookup_member->complete(type) : nullptr;
+      // N3096 §6.7.10. A union subobject can take a whole union
+      // value. Copy the representation without choosing a member.
+      const auto* limits = calls_->lookup_member ? calls_->lookup_member->complete_record(type, true) : nullptr;
       if (!limits) return failure(incompatible_structure_initializer);
       if (limits->flexible && kind() != Tk::star && kind() != Tk::identifier)
         return failure(unsupported_flexible_structure_copy);
