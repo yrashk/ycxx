@@ -1166,6 +1166,8 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "ordered-enum-objects/enum-provider/objects.run.c",
+  "ordered-enum-objects/int-provider/objects.run.c",
   "enum-object-composite/pointer-base.reject.c",
   "enum-object-composite/pointer-enum-first.accept.c",
   "enum-object-composite/pointer-integer-first.accept.c",
@@ -10613,6 +10615,8 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "ordered-enum-objects/enum-provider/objects.run.c",
+  "ordered-enum-objects/int-provider/objects.run.c",
   "enum-tentative/alias.run.c",
   "enum-tentative/tag.run.c",
   "enum-pointer-objects/hue.run.c",

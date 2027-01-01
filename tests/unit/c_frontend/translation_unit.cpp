@@ -12759,6 +12759,92 @@ void file_scope_enum_typedefs(const ast::Target& target) {
         check(inspect(), text);
       }
     }
+    // #5000–5001. N3096 §§6.5.3.2, 6.7.2.2, 6.7.6.1, 6.7.8 and 6.9.2.
+    // Both declarators use the same nominal enum, independent of star placement.
+    for (bool alias : {false, true}) {
+      const std::string text = std::string(alias ?
+          "typedef enum { dark = -1, light } Hue; static Hue *cursor, shade; extern Hue shade;" :
+          "enum Hue { dark = -1, light }; enum Hue shade, *cursor; extern enum Hue *cursor;") +
+          " int paint(void) { cursor = &shade; *cursor = 1; return shade; }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto unit = analyze(words.region);
+      const auto inspect = [&] {
+        if (!words.diags.empty() || !unit || unit->enums.size() != 1 || unit->objects.size() != 2 ||
+            unit->functions.size() != 1 || !unit->functions.front().definition) return false;
+        const auto& hue = unit->enums.front();
+        if (alias) {
+          if (unit->standalone_aliases.size() != 1 || !in.same_type(unit->standalone_aliases.front().type, hue.type) ||
+              words.region.site(unit->standalone_aliases.front().first_token).offset != text.find("Hue")) return false;
+        } else if (!hue.tag_token || words.region.site(*hue.tag_token).offset != text.find("Hue")) return false;
+        const auto& scalar = unit->objects[alias ? 1 : 0];
+        const auto& pointer = unit->objects[alias ? 0 : 1];
+        const auto link = alias ? ast::Linkage::internal : ast::Linkage::external;
+        if (scalar.entity == pointer.entity || !in.same_type(scalar.type, hue.type) ||
+            in.canonical(pointer.type) != ast::pointer_to(in, hue.type) ||
+            scalar.linkage != link || pointer.linkage != link || scalar.initializer || pointer.initializer ||
+            scalar.first_tentative != scalar.first_token || pointer.first_tentative != pointer.first_token ||
+            words.region.site(scalar.first_token).offset != text.find("shade") ||
+            words.region.site(pointer.first_token).offset != text.find("cursor")) return false;
+        const auto& fn = *unit->functions.front().definition;
+        const auto strip = [&](ast::NodeId id) {
+          while (in.ast.is<ast::ImplicitConversion>(id)) id = in.ast.get<ast::ImplicitConversion>(id).operand.id;
+          return id;
+        };
+        const auto refers = [&](ast::NodeId id, const auto& object) {
+          id = strip(id);
+          if (!in.ast.is<ast::DeclRef>(id)) return false;
+          const auto ref = in.ast.get<ast::DeclRef>(id);
+          return ref.entity == object.entity && in.same_type(ref.info.type, object.type);
+        };
+        const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+        if (stmts.size() != 3 || !in.ast.is<ast::ExprStmt>(stmts.front().id) ||
+            !in.ast.is<ast::Return>(stmts.back().id) || !refers(returned_expression(in, fn), scalar)) return false;
+        const auto set = strip(in.ast.get<ast::ExprStmt>(stmts.front().id).expr.id);
+        if (!in.ast.is<ast::ScalarAssign>(set)) return false;
+        const auto assignment = in.ast.get<ast::ScalarAssign>(set);
+        const auto rhs = strip(assignment.rhs.id);
+        if (!refers(assignment.lhs.id, pointer) || !in.ast.is<ast::Unary>(rhs)) return false;
+        const auto address = in.ast.get<ast::Unary>(rhs);
+        return address.op == ast::UnaryOp::address_of && refers(address.operand.id, scalar);
+      };
+      check(inspect(), text);
+    }
+
+    // #5002. N3096 §§6.2.7 and 6.9.2. The first incompatible enum
+    // remains the witness even if the compatible integer intervenes.
+    for (const auto star : {"", "*"}) {
+      for (const auto order : {"EI", "IE", "EF", "EIF", "IEF"}) {
+        std::string text = "enum E : int { low }; enum F : int { high };\n";
+        const std::string_view sequence = order;
+        for (unsigned i = 0; i < sequence.size(); ++i) {
+          const auto type = sequence[i] == 'I' ? "int" : sequence[i] == 'E' ? "enum E" : "enum F";
+          text += std::format("{}{} {}slot;\n", i == 1 ? "" : "extern ", type, star);
+        }
+        const auto words = pp::preprocess(session, text, path);
+        const auto unit = analyze(words.region);
+        const auto first = text.find("slot");
+        const auto second = text.find("slot", first + 1);
+        if (sequence == "EF" || (sequence.size() == 3 && !clang)) {
+          const auto* issue = unit ? nullptr : std::get_if<c23::TranslationUnitProblem>(&unit.error().failure);
+          check(words.diags.empty() && issue && *issue == incompatible_object_type && unit.error().previous &&
+                words.region.site(unit.error().at.offset).offset == text.rfind("slot") &&
+                words.region.site(unit.error().previous->offset).offset == (sequence.front() == 'I' ? second : first),
+                text);
+          continue;
+        }
+        const auto inspect = [&] {
+          if (!words.diags.empty() || !unit || unit->objects.size() != 1 || unit->enums.size() != 2) return false;
+          const auto type = clang ? ast::builtin(in, ast::Builtin::int_) : unit->enums.front().type;
+          const auto& object = unit->objects.front();
+          return in.canonical(object.type) == (*star ? ast::pointer_to(in, type) : type) &&
+                 object.linkage == ast::Linkage::external && !object.initializer && object.first_tentative &&
+                 words.region.site(object.first_token).offset == first &&
+                 words.region.site(*object.first_tentative).offset == second;
+        };
+        check(inspect(), text);
+      }
+    }
+
     // #4946. The adjusted signature drops const, the parameter object keeps it.
     for (const auto tag : {"enum Level { low = -1 }; ", "enum Level : int; ", "enum Level : int { low }; "}) {
       const auto text = std::string(tag) + "typedef int Level; int test(enum Level); "
