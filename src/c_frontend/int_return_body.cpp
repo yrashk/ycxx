@@ -2269,7 +2269,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                        expression_at);
       }
       const auto object = locals[*slot].type;
-      if (!record_pointer(in, object) || !readable_record_pointer(locals[*slot]))
+      if (!record_pointer(in, object) || !readable_automatic(locals[*slot]))
         return failure(unsupported_record_pointer_return_operand, expression_at);
       // N3096 §§6.5.16.1, 6.8.6.4. A return converts as for
       // initialization. In particular the referent may gain const
