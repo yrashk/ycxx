@@ -884,19 +884,22 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (standalone) result.standalone_aliases.push_back({name, alias, entity, token});
     return entity;
   };
-  // Only completed, nonfixed enums have a selected integer
-  // in this translation unit. Representation is not nominal identity.
+  // N3096 §6.7.2.2. Record representation separately from nominal
+  // identity. Fixed tags are complete from the first declaration.
   struct EnumInteger {
     ast::QualType compatible;
     bool tagless;
+    bool fixed = false;
   };
   std::unordered_map<ast::EntityId, EnumInteger> enum_integers;
-  const auto enum_integer = [&](ast::QualType type) -> std::optional<ast::QualType> {
+  const auto compatible_integer = [&](ast::QualType type, bool allow_fixed) -> std::optional<ast::QualType> {
     if (!types.is_enum(type)) return std::nullopt;
     const auto found = enum_integers.find(types.enum_of(type));
-    if (found == enum_integers.end()) return std::nullopt;
+    if (found == enum_integers.end() || (found->second.fixed && !allow_fixed)) return std::nullopt;
     return found->second.compatible;
   };
+  const auto enum_integer = [&](ast::QualType type) { return compatible_integer(type, false); };
+  const auto signature_integer = [&](ast::QualType type) { return compatible_integer(type, true); };
   // N3096 §§6.2.3, 6.7.2.3. Fields, results and local declarations
   // share tag lookup. Each context checks the compatible type separately.
   const auto visible_enum = [&](u32 token) -> std::optional<EnumTag> {
@@ -904,7 +907,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (tag == file_tags.end() || tag->second.key != kw_enum) return std::nullopt;
     const auto& entry = result.enums[*tag->second.enum_index];
     result.enum_tag_uses.emplace_back(token, tag->second.first);
-    return EnumTag{entry.type, *entry.record.underlying};
+    return EnumTag{entry.type, *entry.record.underlying, entry.record.fixed};
   };
   file_scope.enum_tag = visible_enum;
   file_scope.lookup_enum_integer = enum_integer;
@@ -912,7 +915,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto group = functions.lookup(name);
     const auto found = enum_integers.find(types.enum_of(type));
     return EnumCallResult{
-        group && found != enum_integers.end() && found->second.tagless && ast::cv_of(type) == ast::Cv::none
+        group && found != enum_integers.end() && ast::cv_of(type) == ast::Cv::none &&
+            (found->second.tagless || found->second.compatible == types.builtin(ast::Builtin::int_))
             ? std::optional{found->second.compatible} : std::nullopt,
         group && group->first_distinct ? std::optional{group->first_distinct->at.offset} : std::nullopt};
   };
@@ -1893,7 +1897,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return std::nullopt;
       return alias->second.at.offset;
     };
-    const auto parameter_tag = [&](u32 token) {
+    const auto parameter_tag = [&](u32 token) -> std::optional<PrototypeStructBinding> {
+      // N3096 §§6.2.3, 6.7.2.3. Record the tag reference exactly as
+      // for a result. An enum is neither a class nor a typedef use.
+      if (kind(token - 1) == kw_enum) {
+        const auto tag = visible_enum(token);
+        if (!tag || !signature_integer(tag->type)) return std::nullopt;
+        return PrototypeStructBinding{tag->type, result.enum_tag_uses.back().second};
+      }
       return prototype_struct(token, kind(token - 1));
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
@@ -2309,7 +2320,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
     const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
                                           storage, definition, nothrow, gnu_purity, asm_label},
-                                         LookupEnumInteger{enum_integer}, va_list_parameter, AdmitsRecordParameter{admits_record});
+                                         LookupEnumInteger{signature_integer}, va_list_parameter, AdmitsRecordParameter{admits_record});
     if (!group) {
       const auto& error = group.error();
       const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
@@ -2339,10 +2350,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::u16 flags = sema::decl_flag::lang_c;
     if (definition) flags |= sema::decl_flag::definition;
     if (function.variadic) flags |= sema::decl_flag::variadic;
-    // Bind enum-result providers from their first declaration. A later
+    // Bind direct enum providers from their first declaration. A later
     // composite type never changes the World key of a scalar-first group.
     const auto first_type = in.types.get<ast::TFunction>(in.canonical(group->first.type));
-    const auto entity = bind && (group->first_enum_component != group->first || types.is_enum(first_type.ret))
+    const auto entity = bind && (group->first_enum_component != group->first || types.is_enum(first_type.ret) ||
+        std::ranges::any_of(in.seqs.elements(first_type.params), [&](auto p) { return types.is_enum(p); }))
         ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
     auto attributes = in.intern_seq(std::span<const ast::NodeId>{});
     if (!attribute_nodes.empty())
@@ -2513,7 +2525,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define,
                                                                              note_designator, define_enumerators, note_enumerator,
                                                                              declare_tag, restore_tags},
-                                          LookupEnumInteger{enum_integer}, LookupEnumCall{enum_call});
+                                          LookupEnumInteger{signature_integer}, LookupEnumCall{enum_call});
       if (record_error) return std::unexpected(*record_error);
       if (!sema) {
         if (const auto* problem = std::get_if<IntReturnBodyProblem>(&sema.error().problem);
@@ -3052,6 +3064,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                 .record = {.fixed = true, .underlying = underlying, .promotion = {}, .enumerators = {}},
                                 .sources = {}, .tag_token = tag_token});
         fixed = &result.enums.back();
+        if (*builtin == ast::Builtin::int_ || *builtin == ast::Builtin::unsigned_int)
+          enum_integers.emplace(entity, EnumInteger{underlying, false, true});
       }
       if (kind(pos) == semi) {
         ++pos;
@@ -3237,7 +3251,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto token = pos + 1;
       const auto result_type = visible_enum(token);
-      if (!result_type || !enum_integer(result_type->type)) return failure(token, unsupported_enum_declarator);
+      if (!result_type || !signature_integer(result_type->type)) return failure(token, unsupported_enum_declarator);
       pos += 2;
       if (specifiers.qualifiers() != ast::Cv::none || kind(pos) == kw_const || kind(pos) == kw_volatile)
         return failure(token, unsupported_qualified_enum_result, ast::Loc{source_item, result.enum_tag_uses.back().second});

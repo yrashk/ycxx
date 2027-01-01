@@ -970,7 +970,7 @@ private:
       // the nominal type even when the enum has a tag. Retain the
       // narrower admission for discarded calls and comparison guards.
       const auto integer = enum_result && calls_->lookup_enum_integer && ast::cv_of(fn.ret) == ast::Cv::none
-          ? (*calls_->lookup_enum_integer)(fn.ret) : result.tagless_integer;
+          ? (*calls_->lookup_enum_integer)(fn.ret) : result.argument_integer;
       if (integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
@@ -1063,8 +1063,11 @@ private:
           if (formal.distinct)
             return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                               std::nullopt, std::nullopt, formal.distinct);
-          if (!formal.tagless_integer) return fail(designator.token, unsupported_prototype);
-          if (kind() != Tk::l_paren && kind() != Tk::identifier) return fail(at, unsupported_argument);
+          if (!formal.argument_integer) return fail(designator.token, unsupported_prototype);
+          const bool literal = kind() == Tk::int_lit ||
+              (kind() == Tk::minus && at + 1 < end_ && region_.tokens[at + 1].kind == Tk::int_lit);
+          if (kind() != Tk::l_paren && kind() != Tk::identifier && !(formal.argument_integer == int_type && literal))
+            return fail(at, unsupported_argument);
         } else if (!pointer_param && !admitted_integer_value(in_, param)) {
           return fail(designator.token, unsupported_prototype);
         }
@@ -1114,6 +1117,12 @@ private:
         // directly. Its parameter conversion needs no arithmetic promotion.
         const auto enum_argument = [&]() -> Expression {
           if (kind() == Tk::l_paren) return unary(arg_depth, SlotAddress::none, parameter_type);
+          if (kind() == Tk::int_lit || kind() == Tk::minus) {
+            auto literal = unary(arg_depth, SlotAddress::none);
+            if (!literal) return literal;
+            if (literal->type != int_type) return fail(at, unsupported_argument);
+            return IntExpression{integer_store_value(in_, builder_, *literal, parameter_type), parameter_type};
+          }
           if (!named_argument || !calls_->find_slot) return fail(at, unsupported_argument);
           const auto actual = in_.names.intern(region_.name(region_.tokens[at]));
           // N3096 §§6.5.2.2, 6.5.16.1. Ordinary enumerators are int
@@ -1126,11 +1135,18 @@ private:
           const auto slot = (*calls_->find_slot)(actual);
           if (!slot || *slot >= calls_->locals.size()) return fail(at, unsupported_argument);
           const auto& local = calls_->locals[*slot];
-          if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type) ||
-              !in_.same_type(ast::without_cv(local.type), parameter_type)) return fail(at, unsupported_argument);
+          if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type))
+            return fail(at, unsupported_argument);
+          const auto type = ast::without_cv(local.type);
+          if (!in_.same_type(type, parameter_type) &&
+              !(in_.same_type(type, int_type) && calls_->lookup_enum_integer &&
+                (*calls_->lookup_enum_integer)(parameter_type) == int_type)) return fail(at, unsupported_argument);
           ++pos_;
           arg_depth = 1;
-          return integer_object_value(int_local_designator(builder_, local.type, *slot), parameter_type);
+          const auto value = integer_object_value(int_local_designator(builder_, local.type, *slot), type);
+          if (in_.same_type(type, parameter_type)) return value;
+          ++arg_depth;
+          return IntExpression{integer_store_value(in_, builder_, value, parameter_type), parameter_type};
         };
         const auto arg = record ? structure_value(ast::without_cv(parameter_type), arg_depth, CopyUse::argument)
                        : enumeration ? enum_argument()

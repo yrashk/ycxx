@@ -12227,6 +12227,35 @@ void file_scope_enum_typedefs(const ast::Target& target) {
         check(inspect(), text);
       }
     }
+    // #4946. The adjusted signature drops const, the parameter object keeps it.
+    for (const auto tag : {"enum Level { low = -1 }; ", "enum Level : int; ", "enum Level : int { low }; "}) {
+      const auto text = std::string(tag) + "typedef int Level; int test(enum Level); "
+          "int test(const enum Level n) { return n; }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto unit = analyze(words.region);
+      const auto inspect = [&] {
+        if (!words.diags.empty() || !unit || unit->functions.size() != 2 || unit->enums.size() != 1) return false;
+        const auto type = unit->enums.front().type;
+        const auto signature = ast::function_type(in, ast::builtin(in, ast::Builtin::int_), std::array{type},
+                                                  {.linkage = ast::LangLinkage::c});
+        for (const auto& fn : unit->functions)
+          if (fn.declaration.type != signature || fn.written_parameters.size() != 1 ||
+              fn.written_parameters.front().enum_typedef) return false;
+        const auto& fn = unit->functions.back();
+        if (!fn.definition) return false;
+        const auto slots = in.seqs.elements(fn.definition->body.locals);
+        return slots.size() == 1 && in.canonical(slots.front().type) == ast::with_cv(type, ast::Cv::const_);
+      };
+      check(inspect(), text);
+    }
+    for (const auto text : {"typedef int Level; int test(enum Level);",
+                            "union Level; int test(enum Level);",
+                            "enum Level : int; int test(const enum Level n) { n = 1; return n; }",
+                            "int test(enum Level { low = -1 } n);",
+                            "enum Level : int; typedef int (*Callback)(enum Level);"}) {
+      const auto words = pp::preprocess(session, text, path);
+      check(words.diags.empty() && !analyze(words.region), text);
+    }
     // #3870. N3096 §§6.2.7/1–4, 6.7.2.2/12 and 6.7.6.3/14.
     // Each declaration refines a different component of the signature.
     const auto grouped = aliases +

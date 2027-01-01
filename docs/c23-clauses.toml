@@ -761,6 +761,10 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "enum-tag-formals/constant.reject.c",
+  "enum-tag-formals/spaces.run.c",
+  "enum-tag-formals/visible.run.c",
+  "enum-tag-formals/wrong-kind.reject.c",
   "alias-parameters/scope.accept.c",
   "alias-results/later.reject.c",
   "alias-results/spaces.accept.c",
@@ -7875,6 +7879,10 @@ title = "Function declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "enum-tag-formals/constant.reject.c",
+  "enum-tag-formals/spaces.run.c",
+  "enum-tag-formals/visible.run.c",
+  "enum-tag-formals/wrong-kind.reject.c",
   "alias-parameters/callback-const.reject.c",
   "alias-parameters/callback-hidden.reject.c",
   "alias-parameters/callback.accept.c",

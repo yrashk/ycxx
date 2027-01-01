@@ -281,6 +281,7 @@ using LookupIntEnumerator = std::function_ref<std::optional<IntEnumerator>(ast::
 struct EnumTag {
   ast::QualType type;
   ast::QualType underlying;
+  bool fixed = false;
 };
 using LookupEnumTag = std::function_ref<std::optional<EnumTag>(ast::u32)>;
 
@@ -299,7 +300,7 @@ struct RecordStoreContext {
 };
 
 struct EnumCallResult {
-  std::optional<ast::QualType> tagless_integer;
+  std::optional<ast::QualType> argument_integer;
   std::optional<ast::u32> distinct;
 };
 using LookupEnumCall = std::function_ref<EnumCallResult(ast::NameId, ast::QualType)>;
