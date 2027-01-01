@@ -758,7 +758,7 @@ void enum_pointer_prototype_fences(ast::Compatibility mode) {
   set(type + scalar + call);
   check(session.get<pl::Tu>({tu}).object.has_value(), "the same null call to the ordinary unsigned pointer emits an object");
   rejects(type + scalar + call + enumeration,
-          "C prototypes with an enum parameter or result are currently unsupported after a use of the function",
+          "unsupported change to a C enum signature after a use of the function",
           4, 12, 3, call.find("consume") + 1);
   set(type + enumeration);
   const auto declarations = session.get<pl::Tu>({tu}).object;
@@ -773,14 +773,14 @@ void enum_pointer_prototype_fences(ast::Compatibility mode) {
   rejects(type + body, "C functions with a pointer to an enum parameter are currently supported only in prototypes",
           2, body.find("TaskStatus") + 1, 1, type.find("TaskStatus") + 1);
   rejects(type + enumeration + "int consume(unsigned int *status) { return 7; }\n",
-          "C definitions with mixed integer and enum prototypes are unsupported", 3, 5, 2, 12);
+          "mixed C enum definitions require an int-compatible result and at most one int-compatible parameter", 3, 5, 2, 12);
   // #4852. Even when the visible type is an integer pointer, a written
   // enum pointer in either position keeps the group declaration-only.
   for (const auto& pair : {scalar + enumeration, enumeration + scalar}) {
     rejects(type + pair + call, "calls to C functions with a pointer to an enum parameter are unsupported",
             4, call.find("consume") + 1);
     rejects(type + pair + "int consume(unsigned int *status) { return 7; }\n",
-            "C definitions with mixed integer and enum prototypes are unsupported", 4, 5, 2, 12);
+            "mixed C enum definitions require an int-compatible result and at most one int-compatible parameter", 4, 5, 2, 12);
     set(type + pair);
     check(declarations && session.get<pl::Tu>({tu}).object == declarations,
           "removing the definition recovers the mixed prototype object");
@@ -790,6 +790,46 @@ void enum_pointer_prototype_fences(ast::Compatibility mode) {
   set(type + enumeration);
   check(declarations && session.get<pl::Tu>({tu}).object == declarations,
         "removing a forbidden use restores declaration-only emission");
+}
+
+// #4946. N3096 §§6.2.3, 6.7.2.3 and 6.7.6.3. Only the tag
+// can supply either parameter type, even when the typedef is visible.
+void enum_parameter_tag_edits(const ast::Target& target, ast::Compatibility mode) {
+  constexpr auto file = "/enum-parameter/use.c";
+  constexpr auto header = "/enum-parameter/tag.h";
+  const std::string source =
+      "#include \"tag.h\"\n"
+      "int inspect(enum State);\n"
+      "int inspect(const enum State value) { return value; }\n"
+      "int forward(int value) { return inspect(value); }\n";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  pl::Session warm;
+  const auto edit = [&](pl::Session& session, const std::string& text) {
+    session.db().set<pp::FileContent>(pp::path_id(header), text);
+    session.set_source(c, file, source, "use.o", {}, config);
+  };
+  const std::string ordinary = "typedef int State;\nenum State { Start = -3 };\n";
+  for (const std::string& text : {ordinary, std::string{"typedef int State;\n\nenum State : int;\n"},
+                                  std::string{"typedef int State;\nenum State : int { Start = 1 };\n"}, ordinary}) {
+    pl::Session cold;
+    for (auto* session : {&warm, &cold}) {
+      edit(*session, text);
+      for (const auto use : {source.find("State"), source.rfind("State")}) {
+        const auto site = definition(*session, c, file, use + 2);
+        check(site && site->path == header && site->offset == text.rfind("State"),
+              "the prototype and definition both point to the current enum tag");
+      }
+    }
+    const auto& object = warm.get<pl::Tu>({c}).object;
+    check(object && object == cold.get<pl::Tu>({c}).object,
+          "a direct call with a visible enum parameter agrees with a fresh compilation");
+    edit(warm, "typedef int State;\nstruct State;\n");
+    check(warm.get<pl::TuFront>(c).has_errors() && !warm.get<pl::Tu>({c}).object,
+          "a wrong-kind tag invalidates both the declaration and the previous object");
+  }
 }
 
 // #3852. N3096 §§6.2.7, 6.7/4, 6.7.2.2/12 and 6.7.6.3/14.
@@ -2315,6 +2355,7 @@ int main() {
       callback_definition_edits(*target, mode);
       enum_pointer_prototype_source_facts(*target, mode);
       if (target == &ast::x86_64_linux) enum_pointer_prototype_fences(mode);
+      enum_parameter_tag_edits(*target, mode);
       enum_prototype_source_facts(*target, mode, false);
       enum_prototype_source_facts(*target, mode, true);
       record_typedef_references(*target, mode);

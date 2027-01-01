@@ -12237,6 +12237,160 @@ void file_scope_enum_typedefs(const ast::Target& target) {
         check(inspect(), text);
       }
     }
+    // #4946. The adjusted signature drops const, the parameter object keeps it.
+    for (const auto tag : {"enum Level { low = -1 }; ", "enum Level : int; ", "enum Level : int { low }; "}) {
+      const auto text = std::string(tag) + "typedef int Level; int test(enum Level); "
+          "int test(const enum Level n) { return n; }";
+      const auto words = pp::preprocess(session, text, path);
+      const auto unit = analyze(words.region);
+      const auto inspect = [&] {
+        if (!words.diags.empty() || !unit || unit->functions.size() != 2 || unit->enums.size() != 1) return false;
+        const auto type = unit->enums.front().type;
+        const auto signature = ast::function_type(in, ast::builtin(in, ast::Builtin::int_), std::array{type},
+                                                  {.linkage = ast::LangLinkage::c});
+        for (const auto& fn : unit->functions)
+          if (fn.declaration.type != signature || fn.written_parameters.size() != 1 ||
+              fn.written_parameters.front().enum_typedef) return false;
+        const auto& fn = unit->functions.back();
+        if (!fn.definition) return false;
+        const auto slots = in.seqs.elements(fn.definition->body.locals);
+        return slots.size() == 1 && in.canonical(slots.front().type) == ast::with_cv(type, ast::Cv::const_);
+      };
+      check(inspect(), text);
+    }
+    for (const auto text : {"typedef int Level; int test(enum Level);",
+                            "union Level; int test(enum Level);",
+                            "enum Level : int; int test(const enum Level n) { n = 1; return n; }",
+                            "int test(enum Level { low = -1 } n);",
+                            "enum Level : int; typedef int (*Callback)(enum Level);"}) {
+      const auto words = pp::preprocess(session, text, path);
+      check(words.diags.empty() && !analyze(words.region), text);
+    }
+    for (const auto tag : {"enum Phase { idle = -1 }; ", "enum Phase : int { idle }; "}) {
+      for (const auto code : {"int step(int); int step(enum Phase n) { return n; }",
+                              "int step(enum Phase); int step(int n) { return n; }"}) {
+        const auto text = std::string(tag) + code + " int run(void) { return step(3); }";
+        const auto words = pp::preprocess(session, text, path);
+        check(words.diags.empty() && analyze(words.region).has_value(), text);
+      }
+    }
+    // #4947. N3096 §§6.2.7, 6.5.2.2, 6.7.6.3 and 6.9.1.
+    // A later composite cannot change an earlier argument conversion.
+    for (bool enum_body : {false, true}) {
+      for (bool body_first : {false, true}) {
+        const auto body = std::format("int send({} value) {{ return value; }} ", enum_body ? "View" : "int");
+        const auto declaration = std::format("int send({}); ", enum_body ? "int" : "Status");
+        const auto text = aliases + (body_first ? body : declaration) +
+            "int before(void) { return send(7); } " + (body_first ? declaration : body) +
+            "int after(int n) { return send(n); }";
+        const auto words = pp::preprocess(session, text, path);
+        const auto unit = analyze(words.region);
+        const auto inspect = [&] {
+          if (!words.diags.empty() || !unit || unit->functions.size() != 4 || unit->enums.empty()) return false;
+          const auto integer = ast::builtin(in, ast::Builtin::int_);
+          const auto status = unit->enums.front().type;
+          const auto signature = [&](ast::QualType type) {
+            return ast::function_type(in, integer, std::array{type}, {.linkage = ast::LangLinkage::c});
+          };
+          const auto& functions = unit->functions;
+          for (unsigned i : {0u, 2u}) {
+            const bool defining = body_first == (i == 0);
+            const auto written = defining == enum_body ? status : integer;
+            const auto visible = i == 0 ? written : clang ? integer : status;
+            const auto& fn = functions[i];
+            if (fn.declaration.type != signature(written) || fn.group.visible.type != signature(visible) ||
+                fn.declaration.entity != functions.front().declaration.entity || bool(fn.definition) != defining)
+              return false;
+            if (defining) {
+              const auto locals = in.seqs.elements(fn.definition->body.locals);
+              if (locals.size() != 1 || in.canonical(locals.front().type) != written) return false;
+            }
+            if (!functions[i + 1].definition) return false;
+            const auto id = returned_expression(in, *functions[i + 1].definition);
+            if (!in.ast.is<ast::Call>(id)) return false;
+            const auto call = in.ast.get<ast::Call>(id);
+            const auto args = in.ast.children(call.args);
+            if (call.function != fn.declaration.entity || args.size() != 1) return false;
+            auto arg = args.front().id;
+            if (visible == status) {
+              if (!in.ast.is<ast::ImplicitConversion>(arg)) return false;
+              const auto cast = in.ast.get<ast::ImplicitConversion>(arg);
+              if (cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != status)
+                return false;
+              arg = cast.operand.id;
+            }
+            if (i == 0) {
+              if (!in.ast.is<ast::Literal>(arg) || in.ast.get<ast::Literal>(arg).info.type != integer) return false;
+            } else if (!in.ast.is<ast::ImplicitConversion>(arg) ||
+                       in.ast.get<ast::ImplicitConversion>(arg).conversion != ast::ConversionKind::lvalue_to_rvalue)
+              return false;
+          }
+          return true;
+        };
+        check(inspect(), text);
+      }
+    }
+    for (const auto tag : {"enum Phase { idle = -1 }; ", "enum Phase : int { idle }; "}) {
+      for (const auto code : {"int step(int); enum Phase step(int n) { return n; }",
+                              "enum Phase step(int); int step(int n) { return n; }"}) {
+        const auto text = std::string(tag) + code + " int run(void) { return step(3); }";
+        const auto words = pp::preprocess(session, text, path);
+        check(words.diags.empty() && analyze(words.region).has_value(), text);
+      }
+    }
+    // #4948. A return statement converts to the result written on the
+    // definition. A call takes the result visible at its own source site.
+    for (bool enum_result : {false, true}) {
+      for (bool body_first : {false, true}) {
+        const std::string body = enum_result ? "View send(int n) { return 7; } " : "int send(Status n) { return 7; } ";
+        const std::string declaration = enum_result ? "int send(Status); " : "View send(int); ";
+        const auto text = aliases + (body_first ? body : declaration) +
+            "int before(void) { return send(ready); } " + (body_first ? declaration : body) +
+            "int after(void) { return send(ready); }";
+        const auto words = pp::preprocess(session, text, path);
+        const auto unit = analyze(words.region);
+        const auto inspect = [&] {
+          if (!words.diags.empty() || !unit || unit->functions.size() != 4 || unit->enums.empty()) return false;
+          const auto integer = ast::builtin(in, ast::Builtin::int_);
+          const auto status = unit->enums.front().type;
+          const auto& functions = unit->functions;
+          for (unsigned i : {0u, 2u}) {
+            const bool defining = body_first == (i == 0);
+            const auto result_type = defining == enum_result ? status : integer;
+            const auto parameter = defining == enum_result ? integer : status;
+            const auto composite = clang ? integer : status;
+            const auto visible = i == 0 ? result_type : composite;
+            const auto& fn = functions[i];
+            if (bool(fn.definition) != defining || !functions[i + 1].definition ||
+                in.canonical(fn.written_return_type) != result_type ||
+                fn.group.visible.type != ast::function_type(in, visible, std::array{i == 0 ? parameter : composite},
+                                                            {.linkage = ast::LangLinkage::c})) return false;
+            if (defining) {
+              auto value = returned_expression(in, *fn.definition);
+              if (enum_result) {
+                if (!in.ast.is<ast::ImplicitConversion>(value)) return false;
+                const auto cast = in.ast.get<ast::ImplicitConversion>(value);
+                if (cast.conversion != ast::ConversionKind::integral || in.canonical(cast.info.type) != status)
+                  return false;
+                value = cast.operand.id;
+              }
+              if (!in.ast.is<ast::Literal>(value)) return false;
+            }
+            auto id = returned_expression(in, *functions[i + 1].definition);
+            if (visible == status) {
+              if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+              const auto cast = in.ast.get<ast::ImplicitConversion>(id);
+              if (cast.conversion != ast::ConversionKind::integral || cast.info.type != integer) return false;
+              id = cast.operand.id;
+            }
+            if (!in.ast.is<ast::Call>(id) || in.canonical(in.ast.get<ast::Call>(id).info.type) != visible)
+              return false;
+          }
+          return true;
+        };
+        check(inspect(), text);
+      }
+    }
     // #3870. N3096 §§6.2.7/1–4, 6.7.2.2/12 and 6.7.6.3/14.
     // Each declaration refines a different component of the signature.
     const auto grouped = aliases +
@@ -12422,6 +12576,10 @@ void file_scope_enum_typedefs(const ast::Target& target) {
       check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.rfind(site) &&
             unit.error().previous && words.region.site(unit.error().previous->offset).offset == text.find(site), text);
     };
+    reject_provider(aliases + "int send(Status); int send(unsigned int n) { return 0; }", "send(");
+    reject_provider(aliases + "int send(int n) { return n; } int send(Mode);", "send(");
+    reject_provider(aliases + "typedef enum { other = -1 } Other; int send(Status); "
+                    "int send(Other n) { return 0; }", "send(");
     reject_provider(aliases + "typedef enum { fail = -2, ok = 1 } Other; "
                     "Status read(void); Other read(void) { return fail; }", "read(");
     reject_provider(aliases + "struct Input; Status read(const struct Input *); "
@@ -12430,14 +12588,18 @@ void file_scope_enum_typedefs(const ast::Target& target) {
     const auto provider = pp::preprocess(session, aliases + "Status read(Mode mode) { return 0; }", path);
     check(provider.diags.empty() && analyze(provider.region).has_value(),
           "a parameter and result can have different completed enum types");
-    // Keep the mixed enum/integer guard, including refinements after use.
+    // Compatible signed results also compose across parameterless declarations.
     for (const auto code : {"Status read(void); int read(void); int caller(void) { return read(); }",
                             "int read(void); int caller(void) { return read(); } Status read(void);",
                             "Status read(void); int read(void) { return 0; }",
                             "Status read(void); int read(void); Status read(void) { return ready; }",
                             "Status read(void) { return ready; } int read(void);",
-                            "int read(void) { return 0; } View read(void);",
-                            "typedef enum : int { Off, On } Fixed; Fixed read(void) { return On; }",
+                            "int read(void) { return 0; } View read(void);"}) {
+      const auto tokens = pp::preprocess(session, aliases + code, path);
+      check(tokens.diags.empty() && analyze(tokens.region).has_value(), code);
+    }
+    reject_provider(aliases + "Status read(void); unsigned int read(void) { return 0; }", "read(");
+    for (const auto code : {"typedef enum : int { Off, On } Fixed; Fixed read(void) { return On; }",
                             "typedef View (*Callback)(void);"}) {
       const auto tokens = pp::preprocess(session, aliases + code, path);
       check(tokens.diags.empty() && !analyze(tokens.region), code);

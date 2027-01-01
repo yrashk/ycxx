@@ -90,9 +90,12 @@ def check_overrides(world):
 
 
 if __name__ == '__main__':
+    if not __debug__:
+        sys.exit("C23 record checks require Python assertions")
     world = Env(os.path.abspath(sys.argv[1]))
     try:
         check_overrides(world)
     finally:
+        world.pids.clear()  # close queries the current daemon before shutdown
         world.close()
     sys.exit(bool(failures))

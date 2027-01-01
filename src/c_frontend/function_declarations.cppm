@@ -81,6 +81,10 @@ struct FunctionDeclarationError {
 
 using LookupEnumInteger = std::function_ref<std::optional<ast::QualType>(ast::QualType)>;
 
+// N3096 §§6.2.7, 6.7.6.3. Direct scalar ABI shared by an enum
+// and its compatible signed integer, after parameter adjustment.
+bool signed_integer_signature(ast::Interners& in, ast::QualType signature, LookupEnumInteger integer);
+
 // The defining TU checks the record visible at the declaration point.
 using AdmitsRecordParameter = std::function_ref<bool(ast::QualType)>;
 

@@ -1771,6 +1771,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         specs.add(kind(pos), pos);
         ++pos;
       }
+      // A fixed enum in a direct signature does not yet enable
+      // fixed enum object declarations in block scope (#4946).
+      if (enumeration->fixed) return failure(unsupported_local_declarator, pos);
       *resolved = in.qualified(enumeration->type, specs.qualifiers());
     }
     LocalStructBinding record_binding{};

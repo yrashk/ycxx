@@ -217,7 +217,8 @@ private:
     // N3096 §§6.2.1/4, 6.2.3/1, 6.7.2.3/12–13. Ordinary names do
     // not hide tags. A first use here would introduce a prototype-scope
     // tag, so only look up tags already visible at this declaration.
-    if (kind() == Tk::kw_struct || kind() == Tk::kw_union) {
+    const bool enum_tag = kind() == Tk::kw_enum && context_ == PrototypeContext::direct_declaration;
+    if (enum_tag || kind() == Tk::kw_struct || kind() == Tk::kw_union) {
       const bool union_tag = kind() == Tk::kw_union;
       if (context_ == PrototypeContext::callback)
         return failure(PrototypeProblem::unsupported_callback_signature, token());
@@ -227,7 +228,7 @@ private:
       const auto use = token();
       if (!take(Tk::identifier)) return failure(PrototypeProblem::unsupported_parameter_type, use);
       const auto tag = lookup_struct_ ? (*lookup_struct_)(use) : std::nullopt;
-      if (!tag && union_tag) return failure(PrototypeProblem::unsupported_parameter_type, use - 1);
+      if (!tag && (union_tag || enum_tag)) return failure(PrototypeProblem::unsupported_parameter_type, use - 1);
       if (!tag) return failure(PrototypeProblem::unknown_parameter_struct_tag, use);
       while (kind() == Tk::kw_const || kind() == Tk::kw_volatile) {
         specifiers.add(kind(), token());
@@ -236,14 +237,14 @@ private:
       if (restrict_qualifier(kind())) return failure(PrototypeProblem::unsupported_parameter_restrict, token());
       if (specifiers.add(kind(), token()))
         return Result(std::unexpect, BuiltinSpecifierError{token(), BuiltinSpecifierProblem::incompatible});
-      // A direct union parameter, like a structure, needs a layout
-      // at the definition or call. Keep derived declarators separate.
-      if (union_tag && kind() != Tk::star &&
+      // Direct enum tags are admitted by value. A union may
+      // additionally appear as the referent of a pointer.
+      if ((enum_tag || (union_tag && kind() != Tk::star)) &&
           (context_ != PrototypeContext::direct_declaration ||
            (kind() != Tk::identifier && kind() != Tk::comma && kind() != Tk::r_paren)))
         return failure(PrototypeProblem::unsupported_parameter_declarator, token(), tag->declaration_token);
       *base = in_.qualified(tag->type, specifiers.qualifiers());
-      struct_tag = PrototypeStructTagUse{use, tag->declaration_token};
+      if (!enum_tag) struct_tag = PrototypeStructTagUse{use, tag->declaration_token};
     }
     if (!*base) {
       const auto problem = kind() == Tk::eof || kind() == Tk::comma || kind() == Tk::r_paren
@@ -272,7 +273,7 @@ private:
     // typedef spelling, including under one direct enum pointer.
     std::optional<PrototypeTypedefUse> record_typedef, enum_typedef;
     const bool enumeration = in_.types.is<ast::TEnum>(in_.canonical(type));
-    if (!struct_tag && (enumeration || in_.types.is<ast::TClass>(in_.canonical(type)))) {
+    if (!enum_tag && !struct_tag && (enumeration || in_.types.is<ast::TClass>(in_.canonical(type)))) {
       if (!alias_site || !nominal_typedef_site_) return failure(PrototypeProblem::unsupported_parameter_type, begin);
       const auto declaration = (*nominal_typedef_site_)(*alias_site);
       if (!declaration) return failure(PrototypeProblem::unsupported_parameter_type, begin);
@@ -359,6 +360,8 @@ private:
     // not the outer pointer introduced by parameter adjustment.
     if (!grouped && !restrict_tokens.empty() && kind() == Tk::l_square)
       return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
+    if (enum_tag && (kind() == Tk::l_square || kind() == Tk::l_paren))
+      return failure(PrototypeProblem::unsupported_parameter_declarator, token());
     if (enum_typedef && (kind() == Tk::l_square || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, ast::is_pointer(in_, type) ? declarator : token(),
                      enum_typedef->declaration_token);

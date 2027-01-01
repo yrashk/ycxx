@@ -3,6 +3,7 @@ module ycxx.c23.int_expression;
 import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
+import ycxx.c23.function_declarations;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
@@ -331,6 +332,8 @@ public:
     // N3096 §§6.8.3, 6.8.5.3. Discarding a result does not restrict
     // its operators. Only a root void call or cast needs context here.
     if (use == ExpressionUse::discarded_operation) discarded_root_ = pos_;
+    returning_int_ = use == ExpressionUse::returned_value && calls_ &&
+                     calls_->destination == ast::builtin(in_, ast::Builtin::int_);
     constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::constant_prefix;
     // N3096 §§6.8.4.1, 6.8.5. An entire controlling expression can
     // be a pointer. A subexpression still needs its own operator.
@@ -952,25 +955,30 @@ private:
     const bool discarded_void = returns_void && accepts_void(begin);
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
     const auto ulong_type = ast::builtin(in_, ast::Builtin::unsigned_long);
-    // N3096 §§6.2.7, 6.5.2.2. Admit only a direct root call.
+    // N3096 §§6.2.7, 6.5.2.2. Resolve direct calls at their point of use.
     // The composite alone cannot reveal an intervening compatible
     // integer declaration. Ask for the visible group's witness.
     const bool enum_guard = enum_guard_start_ == begin;
     const bool enum_result = enum_result_site_ && enum_result_site_->first == begin &&
                              in_.same_type(enum_result_site_->second, fn.ret);
+    // N3096 §§6.3.1.1, 6.8.6.4. A signed enum contributes its
+    // promoted value to an integer return expression. Preserve the
+    // nominal call itself and any more local assignment destination.
+    const bool integer_operand = returning_int_ && !enum_result && !enum_guard &&
+        in_.types.is<ast::TEnum>(fn.ret) && calls_->lookup_enum_integer &&
+        signed_integer_signature(in_, type, *calls_->lookup_enum_integer);
     const bool enum_call = !indirect && begin == designator.token && calls_->enum_call &&
-                           (enum_guard || enum_result || discarded_root_ == begin) &&
+                           (enum_guard || enum_result || integer_operand || discarded_root_ == begin) &&
                            in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
     if (enum_call) {
       const auto result = (*calls_->enum_call)(name, in_.canonical(fn.ret));
       if (result.distinct)
         return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                           std::nullopt, std::nullopt, result.distinct);
-      // N3096 §§6.7.2.2, 6.8.6.4. An identical destination supplies
-      // the nominal type even when the enum has a tag. Retain the
-      // narrower admission for discarded calls and comparison guards.
+      // N3096 §§6.7.2.2, 6.8.6.4. A matching destination supplies
+      // its nominal type. Other uses check the group at the call site.
       const auto integer = enum_result && calls_->lookup_enum_integer && ast::cv_of(fn.ret) == ast::Cv::none
-          ? (*calls_->lookup_enum_integer)(fn.ret) : result.tagless_integer;
+          ? (*calls_->lookup_enum_integer)(fn.ret) : result.argument_integer;
       if (integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
@@ -1063,8 +1071,11 @@ private:
           if (formal.distinct)
             return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                               std::nullopt, std::nullopt, formal.distinct);
-          if (!formal.tagless_integer) return fail(designator.token, unsupported_prototype);
-          if (kind() != Tk::l_paren && kind() != Tk::identifier) return fail(at, unsupported_argument);
+          if (!formal.argument_integer) return fail(designator.token, unsupported_prototype);
+          const bool literal = kind() == Tk::int_lit ||
+              (kind() == Tk::minus && at + 1 < end_ && region_.tokens[at + 1].kind == Tk::int_lit);
+          if (kind() != Tk::l_paren && kind() != Tk::identifier && !(formal.argument_integer == int_type && literal))
+            return fail(at, unsupported_argument);
         } else if (!pointer_param && !admitted_integer_value(in_, param)) {
           return fail(designator.token, unsupported_prototype);
         }
@@ -1114,6 +1125,12 @@ private:
         // directly. Its parameter conversion needs no arithmetic promotion.
         const auto enum_argument = [&]() -> Expression {
           if (kind() == Tk::l_paren) return unary(arg_depth, SlotAddress::none, parameter_type);
+          if (kind() == Tk::int_lit || kind() == Tk::minus) {
+            auto literal = unary(arg_depth, SlotAddress::none);
+            if (!literal) return literal;
+            if (literal->type != int_type) return fail(at, unsupported_argument);
+            return IntExpression{integer_store_value(in_, builder_, *literal, parameter_type), parameter_type};
+          }
           if (!named_argument || !calls_->find_slot) return fail(at, unsupported_argument);
           const auto actual = in_.names.intern(region_.name(region_.tokens[at]));
           // N3096 §§6.5.2.2, 6.5.16.1. Ordinary enumerators are int
@@ -1126,11 +1143,18 @@ private:
           const auto slot = (*calls_->find_slot)(actual);
           if (!slot || *slot >= calls_->locals.size()) return fail(at, unsupported_argument);
           const auto& local = calls_->locals[*slot];
-          if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type) ||
-              !in_.same_type(ast::without_cv(local.type), parameter_type)) return fail(at, unsupported_argument);
+          if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type))
+            return fail(at, unsupported_argument);
+          const auto type = ast::without_cv(local.type);
+          if (!in_.same_type(type, parameter_type) &&
+              !(in_.same_type(type, int_type) && calls_->lookup_enum_integer &&
+                (*calls_->lookup_enum_integer)(parameter_type) == int_type)) return fail(at, unsupported_argument);
           ++pos_;
           arg_depth = 1;
-          return integer_object_value(int_local_designator(builder_, local.type, *slot), parameter_type);
+          const auto value = integer_object_value(int_local_designator(builder_, local.type, *slot), type);
+          if (in_.same_type(type, parameter_type)) return value;
+          ++arg_depth;
+          return IntExpression{integer_store_value(in_, builder_, value, parameter_type), parameter_type};
         };
         const auto arg = record ? structure_value(ast::without_cv(parameter_type), arg_depth, CopyUse::argument)
                        : enumeration ? enum_argument()
@@ -1290,7 +1314,7 @@ private:
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
     }
-    if (enum_call && !enum_guard && pos_ != end_) {
+    if (enum_call && !enum_guard && !integer_operand && pos_ != end_) {
       // N3096 §§6.5.1, 6.5.16. A returned assignment may be grouped.
       // Leave its delimiters to the enclosing parser. The call must
       // still supply the whole value, without a trailing operation.
@@ -1303,13 +1327,17 @@ private:
       const auto op = sema::common_binary_operator(kind());
       if (!op || op->precedence != BinaryPrecedence::equality)
         return failure(IntExpressionProblem::expected_enum_guard_equality);
-      if (pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::identifier)
-        return failure_at(pos_ + 1, IntExpressionProblem::expected_guard_enumerator);
-      auto after = pos_ + 2;
+      const auto rhs = pos_ + 1;
+      const bool negative = rhs < end_ && region_.tokens[rhs].kind == Tk::minus;
+      const auto number = rhs + negative;
+      const bool literal = !assigned_guard_ && number < end_ && region_.tokens[number].kind == Tk::int_lit;
+      if (!literal && (rhs >= end_ || region_.tokens[rhs].kind != Tk::identifier))
+        return failure_at(rhs, IntExpressionProblem::expected_guard_enumerator);
+      auto after = literal ? number + 1 : rhs + 1;
       if (assigned_guard_)
         while (after < end_ && region_.tokens[after].kind == Tk::r_paren) ++after;
       if (after != end_) return failure_at(pos_ + 2, IntExpressionProblem::trailing_enum_guard_operand);
-      guard_enumerator_ = pos_ + 1;
+      if (!literal) guard_enumerator_ = rhs;
     }
     const auto callee = indirect ? pointer_value(*indirect).node : decay_function(name, *decl, begin, designator.token);
     const auto entity = indirect ? ast::EntityId::none : decl->entity;
@@ -1325,10 +1353,10 @@ private:
       return builder_.add(Node{info, entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
     };
     // Preserve the nominal result at the ABI boundary. Only the
-    // comparison promotes it (N3096 §§6.3.1.1, 6.3.1.8).
+    // consuming expression promotes it (N3096 §§6.3.1.1, 6.3.1.8).
     const IntExpression call{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
     if (factory) return this->call(depth, {designator.token, pos_}, {.indirect = &call});
-    return enum_call && enum_guard ? integer_object_value(call, int_type) : call;
+    return enum_call && (enum_guard || integer_operand) ? integer_object_value(call, int_type) : call;
   }
 
   struct GenericType {
@@ -4128,6 +4156,7 @@ private:
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;
   std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_, row_argument_;
+  bool returning_int_ = false;
   std::optional<u32> enum_guard_start_, guard_enumerator_;
   bool assigned_guard_ = false;
   std::optional<std::pair<u32, ast::QualType>> enum_result_site_;

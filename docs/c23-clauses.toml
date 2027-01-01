@@ -48,6 +48,8 @@ title = "Program structure"
 scope = "leaf"
 owner = 3419
 tests = [
+  "ordered-enums/enum-provider/echo.run.c",
+  "ordered-enums/int-provider/echo.run.c",
   "first-native/link/c-to-c/increment.run.c",
   "ordered-records/opaque/relay.run.c",
   "ordered-records/tagged/roundtrip.run.c",
@@ -761,6 +763,12 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "enum-tag-formals/second-int.run.c",
+  "enum-tag-formals/opaque-unsigned.accept.c",
+  "enum-tag-formals/constant.reject.c",
+  "enum-tag-formals/spaces.run.c",
+  "enum-tag-formals/visible.run.c",
+  "enum-tag-formals/wrong-kind.reject.c",
   "alias-parameters/scope.accept.c",
   "alias-results/later.reject.c",
   "alias-results/spaces.accept.c",
@@ -1146,6 +1154,28 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "ordered-enums/enum-provider/echo.run.c",
+  "ordered-enums/int-provider/echo.run.c",
+  "enum-result-definitions/unsigned-guard.run.c",
+  "enum-result-definitions/selection-spec.run.c",
+  "enum-result-definitions/selection-gcc.run.c",
+  "enum-result-definitions/selection-clang.run.c",
+  "enum-result-definitions/after.run.c",
+  "enum-result-definitions/before.run.c",
+  "enum-result-definitions/bridge-clang.accept.c",
+  "enum-result-definitions/bridge-gcc.reject.c",
+  "enum-result-definitions/bridge-spec.reject.c",
+  "enum-result-definitions/crossed.run.c",
+  "enum-result-definitions/distinct.reject.c",
+  "enum-result-definitions/integer-first.run.c",
+  "enum-parameter-definitions/recursive.run.c",
+  "enum-parameter-definitions/after.run.c",
+  "enum-parameter-definitions/before.run.c",
+  "enum-parameter-definitions/bridge-clang.accept.c",
+  "enum-parameter-definitions/bridge-gcc.reject.c",
+  "enum-parameter-definitions/bridge-spec.reject.c",
+  "enum-parameter-definitions/distinct.reject.c",
+  "enum-parameter-definitions/integer-first.run.c",
   "block-array/alias.run.c",
   "block-array/first.run.c",
   "block-array/inherited.run.c",
@@ -2652,6 +2682,9 @@ title = "Generic selection"
 scope = "leaf"
 owner = 3421
 tests = [
+  "enum-result-definitions/selection-spec.run.c",
+  "enum-result-definitions/selection-gcc.run.c",
+  "enum-result-definitions/selection-clang.run.c",
   "array-address/generic.run.c",
   "atomic/atomic-types.accept.c",
   "declarations/scalar-specifiers/duplicate-qualifiers.accept.c",
@@ -2943,6 +2976,8 @@ scope = "leaf"
 owner = 3419
 related = [3421, 3424]
 tests = [
+  "ordered-enums/enum-provider/echo.run.c",
+  "ordered-enums/int-provider/echo.run.c",
   "byte-range/discard-byte-const.reject.c",
   "byte-strings/inferred.run.c",
   "byte-strings/pointer.reject.c",
@@ -7876,6 +7911,10 @@ title = "Function declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "enum-tag-formals/constant.reject.c",
+  "enum-tag-formals/spaces.run.c",
+  "enum-tag-formals/visible.run.c",
+  "enum-tag-formals/wrong-kind.reject.c",
   "alias-parameters/callback-const.reject.c",
   "alias-parameters/callback-hidden.reject.c",
   "alias-parameters/callback.accept.c",
@@ -10296,6 +10335,21 @@ scope = "leaf"
 owner = 3419
 tags = ["unspecified"]
 tests = [
+  "enum-result-definitions/after.run.c",
+  "enum-result-definitions/before.run.c",
+  "enum-result-definitions/bridge-clang.accept.c",
+  "enum-result-definitions/bridge-gcc.reject.c",
+  "enum-result-definitions/bridge-spec.reject.c",
+  "enum-result-definitions/crossed.run.c",
+  "enum-result-definitions/distinct.reject.c",
+  "enum-result-definitions/integer-first.run.c",
+  "enum-parameter-definitions/after.run.c",
+  "enum-parameter-definitions/before.run.c",
+  "enum-parameter-definitions/bridge-clang.accept.c",
+  "enum-parameter-definitions/bridge-gcc.reject.c",
+  "enum-parameter-definitions/bridge-spec.reject.c",
+  "enum-parameter-definitions/distinct.reject.c",
+  "enum-parameter-definitions/integer-first.run.c",
   "declarations/array-record-parameters/caller.run.c",
   "declarations/array-record-parameters/packed-caller.run.c",
   "declarations/array-record-parameters/packed-check.run.c",

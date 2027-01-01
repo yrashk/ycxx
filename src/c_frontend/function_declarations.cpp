@@ -95,6 +95,17 @@ bool supported_prototype(ast::Interners& in, ast::QualType type, PrototypeUse us
 
 }  // namespace
 
+bool signed_integer_signature(ast::Interners& in, ast::QualType signature, LookupEnumInteger integer) {
+  const auto fn = in.types.get<ast::TFunction>(signature);
+  const auto params = in.seqs.elements(fn.params);
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto compatible = [&](ast::QualType type) {
+    return type == int_type || (in.types.is<ast::TEnum>(type) && integer(type) == int_type);
+  };
+  return !fn.variadic && compatible(fn.ret) &&
+         (params.empty() || (params.size() == 1 && compatible(params.front())));
+}
+
 bool supported_scalar_prototype(ast::Interners& in, ast::QualType type) {
   return supported_prototype(in, type, PrototypeUse::callback);
 }
@@ -221,14 +232,17 @@ std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunct
       composite.params = in_.intern_seq(std::span<const ast::QualType>(merged));
       visible = in_.intern_type(composite);
     }
-    // N3096 §§6.2.7, 6.9.1. Prototype-only groups may compose
-    // compatible integer and enum spellings. Keep mixed spellings out
-    // of provider definitions until the mixed ABI is verified (#4511).
+    // N3096 §§6.2.7, 6.9.1. After reconciliation every prior
+    // spelling of a signed int slot must itself be int or a compatible
+    // enum. Pointer composites (including Clang's int *) cannot qualify.
     const bool mixed = group.first_distinct || canonical != in_.canonical(group.first.type);
-    if (mixed && (enum_component || group.first_enum_component) && (group.definition || declaration.definition))
-      return failure(unsupported_enum_prototype_definition, group.definition.value_or(group.first));
-    if (first_use && mixed && (enum_component || group.first_enum_component))
-      return failure(unsupported_enum_prototype_after_use, PrototypeSite{group.first.type, *first_use});
+    if (mixed && (enum_component || group.first_enum_component) &&
+        !(lookup_enum_integer && signed_integer_signature(in_, visible, *lookup_enum_integer))) {
+      if (group.definition || declaration.definition)
+        return failure(unsupported_enum_prototype_definition, group.definition.value_or(group.first));
+      if (first_use)
+        return failure(unsupported_enum_prototype_after_use, PrototypeSite{group.first.type, *first_use});
+    }
     if (declaration.gnu_purity && group.first_gnu_purity &&
         declaration.gnu_purity->kind != group.first_gnu_purity->kind) {
       const PrototypeSite current{declaration.prototype.type, declaration.gnu_purity->at};
