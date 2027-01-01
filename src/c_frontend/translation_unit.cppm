@@ -106,6 +106,8 @@ enum class TranslationUnitProblem {
   unsupported_member_array_bound,
   variably_modified_member,
   unsupported_flexible_member,
+  flexible_member_without_prefix,
+  flexible_member_in_union,
   flexible_record_element,
   unsupported_member_array_rank,
   expected_member_array_close,

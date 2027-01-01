@@ -1356,8 +1356,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             // N3096 §6.7.2.1/3,20. Keep the bound absent. Placement
             // reserves no elements but preserves the element alignment.
             // The offset can precede the end of the padded structure.
-            if (is_union || members.empty() || kind(pos + 2) != semi || kind(pos + 3) != r_brace)
+            if (is_union) return failure(pos, flexible_member_in_union);
+            if (kind(pos + 2) != semi || kind(pos + 3) != r_brace)
               return failure(pos, unsupported_flexible_member);
+            if (names.empty()) return failure(pos, flexible_member_without_prefix);
             flexible = true;
             field_type = types.array_unknown(field_type);
             field = ast::array_placed(field, 0, ast::ptrdiff_max_bytes(target));
@@ -3981,7 +3983,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
       case variably_modified_member: return "a C structure or union member cannot have variably modified type";
       case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
-      case unsupported_flexible_member: return "expected a final flexible array after a named C structure member";
+      case flexible_member_in_union: return "a flexible array cannot be a member of a C union";
+      case flexible_member_without_prefix: return "a flexible array requires at least one earlier named C structure member";
+      case unsupported_flexible_member: return "a flexible array must be the final C structure member";
       case flexible_record_element: return "C structure member cannot contain a flexible array through a record";
       case unsupported_member_array_rank: return "unsupported C member array rank for this element type";
       case expected_member_array_close: return "expected ']' after C array member bound";
