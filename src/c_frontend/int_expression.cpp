@@ -2831,7 +2831,7 @@ private:
     while (ast::is_pointer(in_, element)) element = ast::pointee_of(in_, element);
     if (ast::is_array(in_, element)) return measure_value(operand, begin, type_at, bounds);
     const auto base = ast::builtin_of(in_, element);
-    if (!base || (*base != ast::Builtin::void_ && !ast::is_integral(*base)))
+    if (!base || (*base != ast::Builtin::void_ && !ast::is_arithmetic(*base)))
       return failure_at(type_at, unsupported);
     return measure_value(operand, begin, type_at, bounds);
   }
