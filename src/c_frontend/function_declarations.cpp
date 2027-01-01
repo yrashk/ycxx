@@ -102,7 +102,8 @@ bool signed_integer_signature(ast::Interners& in, ast::QualType signature, Looku
   const auto compatible = [&](ast::QualType type) {
     return type == int_type || (in.types.is<ast::TEnum>(type) && integer(type) == int_type);
   };
-  return !fn.variadic && fn.ret == int_type && params.size() == 1 && compatible(params.front());
+  return !fn.variadic && compatible(fn.ret) &&
+         (params.empty() || (params.size() == 1 && compatible(params.front())));
 }
 
 bool supported_scalar_prototype(ast::Interners& in, ast::QualType type) {

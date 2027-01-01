@@ -3913,15 +3913,7 @@ void enum_call_stores() {
           if (!error.empty()) {
             check(front.has_errors() && !object(*s) && !front.messages.empty() &&
                   front.messages.front().offset == text.rfind(error), text);
-            if (layout == mixed && !front.messages.empty()) {
-              const auto& diagnostic = front.messages.front();
-              check(diagnostic.text == "C enum call requires identical adjusted prototypes" &&
-                    diagnostic.notes.size() == 1 && diagnostic.notes.front().source &&
-                    diagnostic.notes.front().source->file == header &&
-                    diagnostic.notes.front().source->first.line == 3 &&
-                    diagnostic.notes.front().source->first.column == 8, "the conflicting declaration is identified");
-            }
-          } else if (text == nested)
+          } else if (text == nested || layout == mixed)
             check(object(*s).has_value(), text);
           else
             check(object(*s) && inspect(*s, text, layout), layout);
@@ -3938,13 +3930,13 @@ void enum_call_stores() {
       const auto original_size = object(warm);
       verify(narrow, aliases);
       verify(pointer, decl);
-      verify(size, mixed, "simple");
+      verify(size, mixed);
       verify(size, distinct, "simple");
       verify(size, "typedef enum { Failed = 3, Done = 7 } Status; Status simple(int);", "simple");
       verify(include + "unsigned long probe(int n) { Status s; s = simple(n) + 1; return s; }", decl, "+ 1");
       verify(size, decl);
       check(original_size && original_size == object(warm), "a repaired prototype restores the size result");
-      verify(root, mixed, "simple");
+      verify(root, mixed);
       verify(root, distinct, "simple");
       verify(root, "typedef enum { Failed = 3, Done = 7 } Status; Status simple(int);", "simple");
       verify(hidden, decl, "simple");
@@ -4207,7 +4199,8 @@ void enum_call_initializers() {
           s->db().set<pp::FileContent>(pp::path_id(header), layout);
           s->set_source(tu, file, text, "use.o", {}, config);
           const auto& front = s->get<pl::TuFront>(tu);
-          if (error.empty()) check(object(*s) && inspect(*s, layout), layout);
+          if (layout == mixed) check(object(*s).has_value(), layout);
+          else if (error.empty()) check(object(*s) && inspect(*s, layout), layout);
           else check(front.has_errors() && !object(*s) && !front.messages.empty() &&
                      front.messages.front().offset == text.find(error), text);
         }
@@ -4217,7 +4210,7 @@ void enum_call_initializers() {
       const auto before = object(warm);
       verify(root, alias);
       verify(root, distinct, "get(");
-      verify(root, mixed, "get(");
+      verify(root, mixed);
       verify(root, "typedef enum { Error = 1, Done = 2 } Result; Result get(int);", "get(");
       verify(hidden, original, "get(");
       verify(frozen, original, "r = Done");
@@ -7550,7 +7543,7 @@ constexpr auto field_include = "#include \"layout.h\"\n";
 template<class Inspect>
 void field_edits(const std::string& root, const std::string& first, const std::string& moved,
                  std::initializer_list<std::pair<std::string, std::string_view>> rejected, Inspect inspect,
-                 const std::string& cpp_root = {}) {
+                 const std::string& cpp_root = {}, const std::string& compatible = {}) {
   namespace ast = ycxx::ast;
   const auto object = [](pl::Session& s) { return s.get<pl::Tu>({tu}).object; };
   for (auto target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
@@ -7566,7 +7559,10 @@ void field_edits(const std::string& root, const std::string& first, const std::s
           s->db().set<pp::FileContent>(pp::path_id(field_header), layout);
           s->set_source(tu, field_file, root, "use.o", {}, config);
           const auto& front = s->get<pl::TuFront>(tu);
-          if (error.empty()) {
+          if (!compatible.empty() && layout == compatible) {
+            // #4948. The updated parameter changes the argument conversion in some profiles.
+            check(!front.has_errors() && object(*s), layout);
+          } else if (error.empty()) {
             check(!front.has_errors() && object(*s) && inspect(*s, layout), layout);
           } else {
             check(front.has_errors() && !object(*s) && !front.messages.empty() &&
@@ -7579,6 +7575,7 @@ void field_edits(const std::string& root, const std::string& first, const std::s
       const auto before = object(warm);
       verify(moved);
       check(before && object(warm) && before != object(warm), "the edited header changes native code");
+      if (!compatible.empty()) verify(compatible);
       for (const auto& [layout, error] : rejected) verify(layout, error);
       verify(first);
       check(before && before == object(warm), "repair restores the original field accesses");
@@ -12594,8 +12591,10 @@ void enum_call_field_stores() {
     check(front.has_errors() && !s.get<pl::Tu>({tu}).object && !front.messages.empty() &&
           front.messages.front().offset == text.rfind(token), text);
   };
-  reject(types + box + "Status compute(int); Status compute(Status); "
-         "int f(struct Box *p) { p->status = compute(1); return 0; }", "compute");
+  const auto literal = types + box + "Status compute(int); Status compute(Status); "
+      "int f(struct Box *p) { p->status = compute(1); return 0; }";
+  source(s, field_file, literal);
+  check(s.get<pl::Tu>({tu}).object.has_value(), literal);
   reject(first + "int f(struct Box *p, int compute) { p->status = compute(p); return 0; }", "compute");
   reject(first + "int f(struct Box *p) { p->status = compute(p) + 1; return 0; }", "+");
 }
@@ -12789,8 +12788,7 @@ void forward_enum_call_results() {
   field_edits(root, first, moved,
       {{"typedef enum { Failed = 0, Done = 7 } Status;\n" + api + "#define CODE 3\n", "send"},
        {status + types + "typedef enum { Bad = -1, Good = 7 } Other; Other send" + args +
-            "Status simple(int);\n#define CODE 3\n", "send"},
-       {first + "Status simple(Status);\n", "simple"}},
+            "Status simple(int);\n#define CODE 3\n", "send"}},
       [&](pl::Session& s, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     if (unit.front_failed || unit.functions.size() != 2) return false;
@@ -12847,7 +12845,7 @@ void forward_enum_call_results() {
         if (g.value(inputs[j + 1]).type != ir::Ty::of(in.canonical(formals[j]))) return false;
     }
     return true;
-  });
+  }, {}, first + "Status simple(Status);\n");
   pl::Session s;
   for (auto body : {"Status f(int simple) { return simple(1); }", "Status f(void) { return simple(1) + 1; }"}) {
     const auto text = first + body;
@@ -12873,8 +12871,7 @@ void named_enum_call_results() {
       "int update(struct Box *p, int n) { p->status = compute(n); return 0; }\n";
   field_edits(root, first, moved,
       {{tag + box + "enum Other { Bad = -1, Good = 3 }; enum Other compute(int);\n", "compute"},
-       {"enum Result { Failed = 0, Ready = 3 };\n" + box + decl, "compute"},
-       {first + "typedef enum { Low = -1, High = 3 } Mode; enum Result compute(Mode);\n", "compute"}},
+       {"enum Result { Failed = 0, Ready = 3 };\n" + box + decl, "compute"}},
       [&](pl::Session& s, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     const auto& shapes = s.get<pl::TuFront>(tu).shapes.enums;
@@ -12932,7 +12929,7 @@ void named_enum_call_results() {
       }
     }
     return true;
-  });
+  }, {}, first + "typedef enum { Low = -1, High = 3 } Mode; enum Result compute(Mode);\n");
   pl::Session s;
   const auto late = tag + "enum Result forward(int n) { return compute(n); }\n" + decl;
   source(s, field_file, late);
@@ -13645,8 +13642,7 @@ void assigned_enum_comparisons() {
       "int different(int x) { int ok; ok = (run(x) != Good); return ok; }\n";
   field_edits(root, first, moved,
       {{"typedef enum { Bad = -1, Other = 0 } Status;\n" + decl, "Good"},
-       {"typedef enum { Bad = 1, Good = 0 } Status;\n" + decl, "run"},
-       {first + "Status run(Status);\n", "run"}},
+       {"typedef enum { Bad = 1, Good = 0 } Status;\n" + decl, "run"}},
       [&](pl::Session& s, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     const auto callee = std::ranges::find(unit.entities, std::string_view("run"), &pl::Entity::name);
@@ -13715,7 +13711,7 @@ void assigned_enum_comparisons() {
       if (writes != 1) return false;
     }
     return true;
-  });
+  }, {}, first + "Status run(Status);\n");
   pl::Session s;
   for (auto name : {"Good", "run"}) {
     const auto text = first + "int f(int x) { int ok; int " + name + " = 0; ok = (run(x) == Good); return ok; }";
@@ -13738,8 +13734,7 @@ void short_circuit_enum_assignments() {
       "int both(int seed, int x) { int ok = seed; ok = ok && (run(x) == Good); return ok; }\n"
       "int either(int seed, Action x) { int ok = seed; ok = ok || (step(x) == Good); return ok; }\n";
   field_edits(root, first, moved,
-      {{first + "Status run(Status);\n", "run"},
-       {"typedef enum { Bad = -1, Other = 0 } Status;\n" + api, "Good"}},
+      {{"typedef enum { Bad = -1, Other = 0 } Status;\n" + api, "Good"}},
       [&](pl::Session& s, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     if (unit.front_failed || unit.functions.size() != 2) return false;
@@ -13812,7 +13807,7 @@ void short_circuit_enum_assignments() {
         return false;
     }
     return true;
-  });
+  }, {}, first + "Status run(Status);\n");
   pl::Session s;
   for (auto name : {"run", "Good"}) {
     const auto text = first + "int f(int x) { int " + name +
@@ -14124,8 +14119,7 @@ void fallthrough_enum_conditions() {
       "int run(Action mode, void *ctx) { if (step(mode) != Good) { cleanup(ctx); } return 0; }\n"
       "int loop(int n) { while (poll(n) == Good) { n = 0; } return n; }\n";
   field_edits(root, first, moved,
-      {{first + "Status poll(Status);\n", "poll"},
-       {"typedef enum { Failed = -1, Other = 0 } Status;\n" + api, "Good"}},
+      {{"typedef enum { Failed = -1, Other = 0 } Status;\n" + api, "Good"}},
       [&](pl::Session& s, const std::string& layout) {
     const auto& unit = s.get<pl::TuUnit>(tu);
     const auto cleanup = std::ranges::find(unit.entities, std::string_view("cleanup"), &pl::Entity::name);
@@ -14187,7 +14181,7 @@ void fallthrough_enum_conditions() {
       }
     }
     return true;
-  });
+  }, {}, first + "Status poll(Status);\n");
   pl::Session s;
   const auto reject = [&](const std::string& text, std::string_view token) {
     source(s, field_file, text);

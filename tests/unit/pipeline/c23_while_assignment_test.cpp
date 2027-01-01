@@ -794,7 +794,11 @@ void enum_call_returning_guards() {
       };
       constexpr auto wrong_rhs = "C enum call guard requires a visible int enumerator";
       reject(layout, program("fetch_response(code) < ExpectedResponse"), "< Expected", "C enum call guard requires '==' or '!='");
-      reject(layout, program("fetch_response(code) == 13"), "13)", wrong_rhs);
+      put_header(warm, layout);
+      install(warm, program("fetch_response(code) == 13"));
+      check(object(warm).has_value(), "a signed enum result compares with an int literal");
+      install(warm, "#include \"signals.h\"\nint probe(int code) { return fetch_response(code); }\n");
+      check(object(warm).has_value(), "a direct return converts the signed enum result to int");
       reject(layout, program("fetch_response(code) != Missing"), "Missing", wrong_rhs);
       reject(layout, program("fetch_response(code) == ExpectedResponse", "int code, int ExpectedResponse"),
              "ExpectedResponse", wrong_rhs);
@@ -824,21 +828,14 @@ void enum_call_returning_guards() {
                                  "C enum result qualifiers are unsupported in prototypes");
 
       const auto mixed = replacing(layout, "Response fetch_response(int);", "Response fetch_response(Response);");
-      reject(mixed, equal, "fetch_response", "C enum call requires identical adjusted prototypes");
-      const auto& front = warm.get<pl::TuFront>(tu);
-      if (front.messages.size() == 1) {
-        const auto& notes = front.messages.front().notes;
-        const auto witness = mixed.find("Response fetch_response(Response);");
-        const auto line = std::ranges::count(std::string_view(mixed).substr(0, witness), '\n') + 1;
-        check(notes.size() == 1 && notes.front().source && notes.front().source->file == header &&
-              notes.front().source->first.line == line, "mixed visible prototypes identify the distinct declaration");
-      }
+      put_header(warm, mixed);
+      install(warm, equal);
+      check(object(warm).has_value(), "a signed enum parameter composes with the earlier int parameter");
       auto enum_formals = replacing(layout, "fetch_response(Payload)", "fetch_response(Reply)");
       enum_formals = replacing(enum_formals, "fetch_response(int)", "fetch_response(Response)");
       put_header(warm, enum_formals);
       install(warm, equal);
-      check(warm.get<pl::TuFront>(tu).has_errors() && !object(warm),
-            "identical enum-parameter declarations keep their unsupported formal restriction");
+      check(object(warm).has_value(), "matching enum parameters accept a forwarded int in the guard");
       auto variadic = replacing(layout, "fetch_response(Payload)", "fetch_response(Payload, ...)");
       variadic = replacing(variadic, "fetch_response(int)", "fetch_response(int, ...)");
       put_header(warm, variadic);
@@ -858,8 +855,7 @@ void enum_call_returning_guards() {
       install(warm, equal + "Reply fetch_response(int);\n");
       check(object(warm).has_value(), "an identical prototype after the guard preserves the nominal result");
       install(warm, equal + "int fetch_response(int);\n");
-      check(warm.get<pl::TuFront>(tu).has_errors() && !object(warm),
-            "a compatible integer declaration cannot change an already used enum signature");
+      check(object(warm).has_value(), "a later int result preserves the earlier enum guard");
       install(warm, equal);
       check(object(warm) && inspect(warm, *target, equal, layout, true, -13),
             "a valid identical declaration group is unaffected by the rejected edits");
