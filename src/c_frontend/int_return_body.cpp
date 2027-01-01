@@ -1162,12 +1162,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           }
         }
       }
-      // A later partial update cannot discard the other fields of a
-      // copied row. Keep that case diagnosed until it can retain the read.
-      if (chained && prior.node != ast::NodeId::none &&
-          ast::kind_of(prior.node) != ast::Nodes::index_of<ast::InitList>() &&
-          ast::kind_of(prior.node) != ast::Nodes::index_of<ast::ValueInit>())
-        return failure(unsupported_local_initializer, pos);
       const auto row = copy
           ? initialize_record_operand(name, element, pos)
           : parse(name, record, pos, is_static, elided ? &prior : nullptr);
@@ -1204,6 +1198,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
     return Initializer{type, builder.add(ast::InitList{info, builder.list(rows)}, pos - init), init};
   };
+  // A subsequent designator may replace the last projection of a
+  // copied value. Track its producer only within this analysis, so
+  // replacement can still evaluate it once without reading a member.
+  std::unordered_map<ast::NodeId, ast::NodeId> copy_producers;
   // N3096 §6.7.10. Each brace pair owns its child offsets. Positional
   // union lists expose only the first member. As for automatic arrays,
   // choose declaration order for the indeterminately sequenced surviving
@@ -1224,14 +1222,54 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     } else {
       if (record.members.size() > remaining_elements) return failure(unsupported_local_initializer, init);
       remaining_elements -= u32(record.members.size());
-      // Preserve the original source base for surviving expressions,
-      // just as for an overwritten element of a multidimensional array.
+      const bool overlay = kind(pos) == period;
       if (partial && partial->node != ast::NodeId::none &&
           ast::kind_of(partial->node) == ast::Nodes::index_of<ast::InitList>()) {
-        init = partial->at;
         const auto old = builder.children(builder.get<ast::InitList>(partial->node).elems);
-        elements.assign(old.begin(), old.end());
-      } else elements.resize(record.members.size());
+        // N3096 §6.7.10/18–22. Positional continuation onto a
+        // previously copied row replaces the copy. A braced row
+        // preserves explicit siblings. GCC has already discarded
+        // the producer and keeps the explicitly patched fields.
+        if (!overlay && std::ranges::any_of(old, [&](auto child) { return copy_producers.contains(child.id); })) {
+          elements.resize(record.members.size());
+        } else {
+          init = partial->at;
+          elements.assign(old.begin(), old.end());
+        }
+      } else {
+        elements.resize(record.members.size());
+        // N3096 §6.7.10 and WG14 DR 413. A leaf designator
+        // overrides that field only. An elided positional initializer
+        // of the row itself starts a fresh aggregate instead.
+        if (partial && overlay && partial->node != ast::NodeId::none &&
+            ast::kind_of(partial->node) != ast::Nodes::index_of<ast::ValueInit>()) {
+          const auto integer = ast::builtin(in, ast::Builtin::int_);
+          if (record.union_ || record.flexible || record.members.size() != 2 ||
+              !std::ranges::all_of(record.members, [&](const auto& member) {
+                return !member.bit_width && in.canonical(member.type) == integer;
+              }))
+            return failure(unsupported_local_initializer, pos);
+          // #4934. GCC 16 discards the copy. Spec and Clang keep
+          // exactly one field. Materialize once using the same node
+          // as a trivial C++ temporary, at the original copy site.
+          if (!statics || statics->compatibility != ast::Compatibility::gcc) {
+            if (!lookup_member || kind(pos + 1) != identifier) return failure(unsupported_local_initializer, pos);
+            const auto selected = lookup_member->find(record.type, name_at(pos + 1), false);
+            if (!selected || selected->ordinal >= 2) return failure(unsupported_local_initializer, pos + 1);
+            const u32 keep = 1 - selected->ordinal;
+            const auto width = builder.width(partial->node);
+            init = partial->at;
+            const ast::ExprInfo object{ast::without_cv(record.type), ast::ValueCategory::xvalue, 0};
+            const auto base = builder.add(ast::Materialize{object, ast::EntityId::none, 0, {partial->node, 0}}, width);
+            const ast::ExprInfo field{integer, ast::ValueCategory::xvalue, 0};
+            const auto access = sema::field_access_node(field, record.members[keep], keep, false, false, {base, 0});
+            const auto read = ast::builtin_conversion(builder.add(access, width), ast::ConversionKind::lvalue_to_rvalue,
+                                                       integer);
+            elements[keep] = {builder.add(read, width), 0};
+            copy_producers.emplace(elements[keep].id, base);
+          }
+        }
+      }
     }
     // N3096 §6.7.10. A designator selects a physical slot, including
     // after the last positional field. Validate overwritten clauses
@@ -1338,10 +1376,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!chained && (kind(pos) == period || child->members.empty() || !simple_integer_record(*child)))
           return failure(unsupported_local_initializer, pos);
         const Initializer prior{type, elements[i].id, init + elements[i].at};
-        if (chained && prior.node != ast::NodeId::none &&
-            ast::kind_of(prior.node) != ast::Nodes::index_of<ast::InitList>() &&
-            ast::kind_of(prior.node) != ast::Nodes::index_of<ast::ValueInit>())
-          return failure(unsupported_local_initializer, pos);
         const auto field = parse(name, *child, pos, false, &prior);
         if (!field) return std::unexpected(field.error());
         elements[i] = {field->node, field->at - init};
@@ -1437,7 +1471,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         }
         const auto field = automatic_initializer(name, type, *range);
         if (!field) return std::unexpected(field.error());
-        elements[i] = {field->node, field->at - init};
+        if (const auto prior = copy_producers.find(elements[i].id); prior != copy_producers.end()) {
+          // N3096 §6.7.10. Spec and Clang evaluate a whole copy
+          // retained by a partial override, even if later field
+          // designators ultimately replace all its members (#4934).
+          const auto producer = prior->second;
+          const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+          const ast::OrderedBinary comma{info, ast::OrderedOp::comma, {producer, 0}, {field->node, field->at - init}};
+          elements[i] = {builder.add(comma, range->next - init), 0};
+          copy_producers.emplace(elements[i].id, producer);
+        } else elements[i] = {field->node, field->at - init};
         pos = range->next;
       }
       // N3096 §6.7.10. Without braces, the next designator belongs
