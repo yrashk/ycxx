@@ -642,6 +642,12 @@ title = "Linkages of identifiers"
 scope = "leaf"
 owner = 3420
 tests = [
+  "inline-record-storage/declaration.run.c",
+  "inline-record-storage/inherited.run.c",
+  "inline-record-storage/internal.run.c",
+  "inline-record-storage/linkage.reject.c",
+  "inline-record-storage/repeated.run.c",
+  "inline-record-storage/tentative.run.c",
   "address-offsets/imported.run.c",
   "block-address/imported.run.c",
   "block-array/alias.run.c",
@@ -10446,6 +10452,12 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "inline-record-storage/declaration.run.c",
+  "inline-record-storage/inherited.run.c",
+  "inline-record-storage/internal.run.c",
+  "inline-record-storage/linkage.reject.c",
+  "inline-record-storage/repeated.run.c",
+  "inline-record-storage/tentative.run.c",
   "block-array/first.run.c",
   "block-array/inherited.run.c",
   "block-array/mixed.run.c",

@@ -3271,20 +3271,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.7, 6.7.2.1, 6.7.2.3. A record definition supplies
     // a declaration specifier. Its declarators share the ordinary
     // object path and see the completed layout from this point on.
-    const bool defines_record = !is_typedef && pos == begin && tag_specifier &&
+    const bool defines_record = !is_typedef && tag_specifier &&
                                 kind(pos + (kind(pos + 1) == identifier ? 2 : 1)) == l_brace;
     if (defines_record) {
+      if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto keyword = pos;
       ast::QualType base{};
       if (const auto parsed = record_definition(pos, keyword, result.records, std::nullopt, bind_function_type,
                                                 nullptr, &base); !parsed)
         return std::unexpected(parsed.error());
       if (kind(pos) == semi) {
+        if (keyword != begin) return failure(keyword, unsupported_record_use);
         ++pos;
         continue;
       }
-      if (kind(pos) != identifier || kind(pos + 1) != equal) return failure(pos, unsupported_record_use);
-      *type = base;
+      if (kind(pos) != identifier || (kind(pos + 1) != equal && kind(pos + 1) != semi))
+        return failure(pos, unsupported_record_use);
+      *type = in.qualified(base, specifiers.qualifiers());
     } else if (enum_tag) {
       // N3096 §§6.2.3, 6.7.2.3, 6.7.6.3. A result tag uses the
       // tag namespace. As for a field, retain the reference separately
