@@ -33,6 +33,7 @@ RECORDS = {
     'nested_transport': ('transport.run.c', 'provider.h'),
     'union_transport': ('transport.run.c', 'provider.h'),
     'union_bit_fields': ('union.run.c', 'access.h'),
+    'bool_bit_fields': ('bool.run.c', 'access.h'),
     'record_factory_callback': ('factory.run.c', 'factory.h'),
     'record_call_init': ('read.run.c', 'read.h'),
     'record_call_assign': ('assign.run.c', 'assign.h'),
@@ -182,7 +183,7 @@ def matrix(world, scope, peers_only, records=False, callbacks=False):
     if not unique:
         return False
     if native:
-        controls, mixed = (12, 144) if callbacks else (44, 528)
+        controls, mixed = (12, 144) if callbacks else (48, 576)
         abi = 0 if peers_only else mixed
         return (len(seen) == controls + abi
                 and passed == dict(peer=controls, wide=0, abi=abi)
