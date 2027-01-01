@@ -627,8 +627,14 @@ void file_scope_assertions() {
         const auto& fn = *parsed->functions.front().definition;
         if (!in.seqs.elements(fn.body.locals).empty() || !in.ast.is<ast::Compound>(fn.body.tree)) return false;
         const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
-        if (stmts.size() != 1 || !in.ast.is<ast::Return>(stmts.front().id) ||
-            words.region.site(fn.begin + stmts.front().at).offset != text.find("return")) return false;
+        const unsigned declarations = forward ? 6u : 5u;
+        if (stmts.size() != declarations + 1 || !in.ast.is<ast::Return>(stmts.back().id) ||
+            words.region.site(fn.begin + stmts.back().at).offset != text.find("return")) return false;
+        for (unsigned i = 0; i < declarations; ++i) {
+          const auto id = stmts[i].id;
+          if (!in.ast.is<ast::DeclStmt>(id) || !in.ast.children(in.ast.get<ast::DeclStmt>(id).decls).empty())
+            return false;
+        }
         const auto value = returned_expression(in, fn);
         return in.ast.is<ast::Literal>(value) && in.ast.get<ast::Literal>(value).value ==
                ast::int_value(in, target, ast::Builtin::int_, 17);
