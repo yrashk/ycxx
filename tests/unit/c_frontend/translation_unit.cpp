@@ -1926,9 +1926,9 @@ void direct_call_statements() {
 
   // #4833. N3096 §6.5.2.2. Even a plain argument read is not
   // sequenced after the call producing the function pointer.
-  {
-    constexpr std::string_view text =
-        "typedef int (*Action)(int); Action pick(void); int apply(int n) { return pick()(n); }";
+  for (const std::string_view text : {
+           "typedef int (*Action)(int); Action pick(void); int apply(int n) { return pick()(n); }",
+           "int (*pick(void))(int x); int apply(int n) { return pick()(n); }"}) {
     const auto input = pp::preprocess(session, text, file);
     const auto tu = analyze(input.region);
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
@@ -2903,6 +2903,113 @@ void nested_pointer_objects() {
       check(tokens.diags.empty() && result && result->functions.size() == 1 &&
             result->functions.front().declaration.type == type, code);
     }
+  }
+}
+
+// #4964–#4966. N3096 §§6.2.1, 6.2.7, 6.7.6.3, 6.8.6.4 and 6.9.1.
+void direct_callback_results() {
+  constexpr auto file = "/c23-unit/returned-callback.c";
+  const auto& target = ast::x86_64_linux;
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    ast::Interners in;
+    HeaderHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, ast::seed(file), ast::ItemId{1}, region, &arena);
+    };
+    const auto integer = ast::builtin(in, ast::Builtin::int_);
+    const auto callback = ast::function_type(in, integer, std::array{integer}, {.linkage = ast::LangLinkage::c});
+    const auto pointer = ast::pointer_to(in, callback);
+    const auto factory = ast::function_type(in, pointer, std::array{integer}, {.linkage = ast::LangLinkage::c});
+
+    // The name in the returned prototype cannot hide the function in the body.
+    for (bool direct_first : {false, true}) {
+      const std::string prefix = "typedef int (*Action)(int); int twice(int); ";
+      const std::string body = "int (*pick(int n))(int twice) { if (n) return twice; return nullptr; } ";
+      const std::string proto = "Action pick(int); ";
+      const auto text = prefix + (direct_first ? body + proto : proto + body);
+      const auto input = pp::preprocess(session, text, file);
+      const auto unit = analyze(input.region);
+      const auto inspect = [&] {
+        if (!input.diags.empty() || !unit || unit->functions.size() != 3 || !unit->objects.empty()) return false;
+        const auto& functions = unit->functions;
+        for (unsigned i : {1u, 2u}) {
+          const auto& fn = functions[i];
+          if (fn.declaration.type != factory || fn.group.visible.type != factory ||
+              fn.declaration.linkage != ast::Linkage::external || fn.group.identity != functions[1].group.identity ||
+              fn.declaration.entity != functions[1].declaration.entity || fn.written_parameters.size() != 1 ||
+              input.region.site(fn.group.visible.at.offset).offset != (i == 1 ? text.find("pick") : text.rfind("pick")))
+            return false;
+        }
+        const auto& fn = functions[direct_first ? 1 : 2];
+        if (!fn.definition || !fn.written_parameters.front().name ||
+            input.region.site(*fn.written_parameters.front().name).offset != text.find("n))(int twice)")) return false;
+        const auto locals = in.seqs.elements(fn.definition->body.locals);
+        const auto& tree = in.ast;
+        if (locals.size() != 1 || locals.front().type != integer || in.names.spelling(locals.front().name) != "n" ||
+            !tree.is<ast::Compound>(fn.definition->body.tree)) return false;
+        const auto stmts = tree.children(tree.get<ast::Compound>(fn.definition->body.tree).stmts);
+        if (stmts.size() != 2 || !tree.is<ast::If>(stmts.front().id) || !tree.is<ast::Return>(stmts.back().id))
+          return false;
+        const auto early = tree.get<ast::If>(stmts.front().id).then_.id;
+        if (!tree.is<ast::Return>(early)) return false;
+        const auto yes = tree.get<ast::Return>(early).value.id;
+        const auto no = tree.get<ast::Return>(stmts.back().id).value.id;
+        if (!tree.is<ast::ImplicitConversion>(yes) || !tree.is<ast::ImplicitConversion>(no)) return false;
+        const auto decay = tree.get<ast::ImplicitConversion>(yes);
+        const auto null = tree.get<ast::ImplicitConversion>(no);
+        return decay.conversion == ast::ConversionKind::function_to_pointer && in.same_type(decay.info.type, pointer) &&
+               tree.is<ast::DeclRef>(decay.operand.id) &&
+               tree.get<ast::DeclRef>(decay.operand.id).entity == functions.front().declaration.entity &&
+               null.conversion == ast::ConversionKind::null_pointer && in.same_type(null.info.type, pointer);
+      };
+      check(inspect(), text);
+    }
+
+    // The typedef is visible again in the returned prototype and the following declaration.
+    constexpr std::string_view scopes =
+        "typedef long Rank; typedef int (*F)(long); int (*pick(int Rank))(Rank Rank); F pick(int); Rank next(void);";
+    const auto words = pp::preprocess(session, scopes, file);
+    const auto unit = analyze(words.region);
+    const auto rank = ast::builtin(in, ast::Builtin::long_);
+    const auto ranked = ast::function_type(in, integer, std::array{rank}, {.linkage = ast::LangLinkage::c});
+    const auto expected = ast::function_type(in, ast::pointer_to(in, ranked), std::array{integer},
+                                              {.linkage = ast::LangLinkage::c});
+    check(words.diags.empty() && unit && unit->functions.size() == 3 &&
+          unit->functions[0].declaration.type == unit->functions[1].declaration.type &&
+          unit->functions[0].declaration.type == expected &&
+          in.canonical(unit->functions.back().written_return_type) == rank, scopes);
+
+    for (const std::string_view text : {
+             "typedef int (*F)(long); F pick(int); int (*pick(int))(int);",
+             "int (*pick(int))(int); typedef int (*F)(int); F pick(long);",
+             "int (*pick(void))(int); long (*pick(void))(int);"}) {
+      const auto input = pp::preprocess(session, text, file);
+      const auto result = analyze(input.region);
+      const auto* error = result ? nullptr : std::get_if<c23::FunctionDeclarationError>(&result.error().failure);
+      check(input.diags.empty() && error && error->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+            input.region.site(result.error().at.offset).offset == text.rfind("pick") && result.error().previous &&
+            input.region.site(result.error().previous->offset).offset == text.find("pick"), text);
+    }
+    const auto reject = [&](std::string_view text, std::string_view marker) {
+      const auto input = pp::preprocess(session, text, file);
+      const auto result = analyze(input.region);
+      check(input.diags.empty() && !result && result.error().at.offset < input.region.tokens.size() &&
+            input.region.site(result.error().at.offset).offset == text.rfind(marker), text);
+    };
+    reject("int (*pick(void))(int x, int x);", "x");
+    reject("typedef int T; int (*pick(int n))(int T, T arg);", "T arg");
+    reject("int (*pick(void))(int, );", ")");
+    reject("int (*pick(void);", ";");
+    reject("int (*pick(void))(int;", ";");
+    reject("int (*pick(int n))(int inner) { return inner; }", "inner");
+    reject("int wrong(long); int (*pick(void))(int) { return wrong; }", "wrong");
+    reject("int (*pick(void))(int) { return 1; }", "1");
   }
 }
 
@@ -14694,6 +14801,7 @@ int main() {
     file_scope_record_value_prototypes(*target);
   }
   nested_pointer_objects();
+  direct_callback_results();
   callback_structure_results();
   block_extern_objects();
   for_storage_declarations();

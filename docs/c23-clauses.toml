@@ -292,6 +292,8 @@ title = "Scopes of identifiers, type names, and compound literals"
 scope = "leaf"
 owner = 3420
 tests = [
+  "returned-callback-definitions/inner.reject.c",
+  "returned-callback-definitions/shadow.reject.c",
   "alias-objects/for-scope.run.c",
   "alias-objects/hidden.run.c",
   "alias-parameters/callback-hidden.reject.c",
@@ -10237,6 +10239,8 @@ title = "The return statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "returned-callback-definitions/select.run.c",
+  "returned-callback-definitions/signature.reject.c",
   "declarations/automatic-enum-objects/values.run.c",
   "declarations/enum-provider/provider.run.c",
   "declarations/record-result-definitions/bare.reject.c",
@@ -10386,6 +10390,8 @@ scope = "leaf"
 owner = 3419
 tags = ["unspecified"]
 tests = [
+  "returned-callback-definitions/immediate.run.c",
+  "returned-callback-definitions/select.run.c",
   "enum-result-definitions/after.run.c",
   "enum-result-definitions/before.run.c",
   "enum-result-definitions/bridge-clang.accept.c",
