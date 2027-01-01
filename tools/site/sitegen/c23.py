@@ -183,9 +183,22 @@ def page(checkout, current=None):
             paragraph(f'{host_name} · {len(controls[host])} controls · {counts}')
     else:
         paragraph('Complete verified control results are unavailable for this site revision.')
+    heading('Native C and C++ interoperability', 'native-abi')
+    abi = current.get('native_abi') if current else None
+    if abi:
+        paragraph('Each count includes native execution with GCC and Clang at -O0 and -O2. '
+                  'Record checks include 28 peer controls and 336 mixed runs. Callback checks include '
+                  '12 peer controls and 144 mixed runs. Mixed runs cover both directions, three '
+                  'compatibility profiles and cold and resident compilation.')
+        for host, host_name in HOSTS.items():
+            record, callback = abi['record'][host], abi['callback'][host]
+            paragraph(f"{host_name} · records {record['passed']}/{record['total']} · "
+                      f"callbacks {callback['passed']}/{callback['total']}")
+    else:
+        paragraph('Complete native ABI results are unavailable for this site revision.')
     heading('First native build on x86-64 Linux', 'native')
-    paragraph('Three focused tests passed outside the regular corpus. Native execution on other targets, '
-              'the full hosted library and freestanding support remain unmeasured here.')
+    paragraph('Three focused tests passed outside the regular corpus. That first build did not measure '
+              'execution on other targets, the full hosted library or freestanding support.')
     html.append('<ul>')
     for name, path, note in NATIVE:
         html.append(f'<li><a href="{source}{path}"><code>{name}</code></a> · {escape(note)}</li>')

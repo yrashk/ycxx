@@ -165,9 +165,9 @@ def api(path, limit=2 << 20):
                 process.kill()
 
 
-def read_report(artifact, run):
+def read_member(artifact, run, filename, limit):
     ref = artifact['workflow_run']
-    require(ref['id'] == run['id'] and ref['head_sha'] == run['head_sha'] and ref['head_branch'] == 'main'
+    require(type(artifact['size_in_bytes']) is int and ref['id'] == run['id'] and ref['head_sha'] == run['head_sha'] and ref['head_branch'] == 'main'
             and ref['head_repository_id'] == ref['repository_id'] == run['repository']['id']
             and artifact['expired'] is False and 0 < artifact['size_in_bytes'] <= MAX_ARCHIVE
             and type(artifact['id']) is int and artifact['id'] > 0)
@@ -175,15 +175,115 @@ def read_report(artifact, run):
     require(len(data) == artifact['size_in_bytes'] and 'sha256:' + hashlib.sha256(data).hexdigest() == artifact['digest'])
     # Read one member in memory. Never extract paths from the archive.
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        require(archive.namelist().count('report.json') == 1)
-        entry = archive.getinfo('report.json')
-        require(entry.orig_filename == 'report.json' and entry.file_size <= MAX_REPORT
+        require(archive.namelist().count(filename) == 1)
+        entry = archive.getinfo(filename)
+        require(entry.orig_filename == filename and entry.file_size <= limit
                 and entry.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
         # Bound the inflated bytes independently of the size declared by the ZIP.
         with archive.open(entry) as member:
-            raw = member.read(MAX_REPORT + 1)
+            raw = member.read(limit + 1)
         require(len(raw) == entry.file_size)
-        return json.loads(raw)
+        return raw
+
+
+# Keep the publication inventory independent of the observations. Each fixture
+# has four peer controls and 48 mixed-language runs on each host (#4943).
+ABI_TARGETS = {'linux-x86_64': 'x86_64-pc-linux-gnu', 'linux-arm64': 'aarch64-unknown-linux-gnu',
+               'darwin-arm64': 'arm64-apple-darwin'}
+ABI_SOURCES = {
+    'record': {
+        'value_bit_fields': ('values.run.c', 'values.h'),
+        'array_transport': ('transport.run.c', 'provider.h'),
+        'pointer_transport': ('transport.run.c', 'provider.h'),
+        'nested_transport': ('transport.run.c', 'provider.h'),
+        'union_transport': ('transport.run.c', 'provider.h'),
+        'union_bit_fields': ('union.run.c', 'access.h'),
+        'record_factory_callback': ('factory.run.c', 'factory.h'),
+    },
+    'callback': {name: ('mixed.run.c', 'provider.h', 'checks.h')
+                 for name in ('callback-storage', 'linked-callbacks', 'callback-parameter-bounds')},
+}
+ABI_ARTIFACTS = {f'c23-{suite}-abi-{host}': (suite, host) for suite in ABI_SOURCES for host in ABI_TARGETS}
+
+
+def abi_cases(suite):
+    for name in ABI_SOURCES[suite]:
+        for peer in ('gcc', 'clang'):
+            for opt in ('-O0', '-O2'):
+                yield name, peer, opt, 'peer', peer, peer, '', 'peer'
+                for provider, consumer in ((peer, 'ycxx'), ('ycxx', peer)):
+                    for profile in ('spec', 'gcc', 'clang'):
+                        for mode in ('cold', 'resident'):
+                            yield name, peer, opt, 'abi', provider, consumer, profile, mode
+
+
+def collect_abi(revision, reports, repo=None):
+    require(re.fullmatch('[a-f0-9]{40}', revision) and reports.keys() == ABI_ARTIFACTS.keys())
+    result = {suite: {} for suite in ABI_SOURCES}
+    inputs = {}
+    compilers = {}
+    for key, (suite, host) in ABI_ARTIFACTS.items():
+        remaining = set(abi_cases(suite))
+        rows = reports[key]
+        require(isinstance(rows, list) and len(rows) == len(remaining))
+        passed = 0
+        images = {}
+        for row in rows:
+            require(isinstance(row, dict) and row.get('revision') == revision
+                    and row.get('target') == ABI_TARGETS[host] and row.get('wide') is False
+                    and type(row.get('passed')) is bool)
+            cell = tuple(row.get(k) for k in ('name', 'peer', 'opt', 'kind', 'provider', 'consumer', 'profile', 'mode'))
+            require(all(isinstance(field, str) for field in cell) and cell in remaining)
+            remaining.remove(cell)
+            if not row['passed']:
+                continue
+            name = row['name']
+            source, *headers = ABI_SOURCES[suite][name]
+            status = row.get('status')
+            require(row.get('stage') == 'run' and 'error' not in row and isinstance(status, dict)
+                    and status.keys() == {source, 'observer.cpp', 'link', 'run'}
+                    and all(type(rc) is int and rc == 0 for rc in status.values()))
+            files, objects = row.get('inputs'), row.get('objects')
+            require(isinstance(files, dict) and files.keys() == {source, 'observer.cpp', 'api.h', *headers}
+                    and isinstance(objects, dict) and objects.keys() == {Path(source).stem + '.o', 'observer.o'})
+            digests = [*files.values(), *objects.values(), row.get('sha256')]
+            if row['kind'] == 'abi':
+                compiler = row.get('compiler_sha256')
+                digests.append(compiler)
+                require(compilers.setdefault(host, compiler) == compiler)
+                # The peer runner requires identical objects and executables
+                # for each successful cold/resident pair, regardless of row order.
+                image = objects, row.get('sha256')
+                require(images.setdefault(cell[:-1], image) == image)
+                if row['mode'] == 'resident':
+                    require(type(row.get('pid')) is int and row['pid'] > 0)
+            require(all(isinstance(d, str) and re.fullmatch('[a-f0-9]{64}', d) for d in digests))
+            if name not in inputs and repo is not None:
+                root = repo / 'tests/own/c23/expressions' / name
+                inputs[name] = {f: hashlib.sha256((root / f).read_bytes()).hexdigest() for f in files}
+            require(inputs.setdefault(name, files) == files)
+            passed += 1
+        require(not remaining)
+        result[suite][host] = dict(passed=passed, total=len(rows))
+    return result
+
+
+def native_abi(repo, revision, artifacts, run):
+    reports = {}
+    for artifact in artifacts:
+        key = artifact['name']
+        if key not in ABI_ARTIFACTS:
+            continue
+        require(key not in reports)
+        suite, _ = ABI_ARTIFACTS[key]
+        raw = read_member(artifact, run, f'{suite}-abi.jsonl', 4 << 20)
+        count = len(ABI_SOURCES[suite]) * 52
+        lines = raw.split(b'\n', count)
+        if lines[-1] == b'':
+            lines.pop()
+        require(len(lines) == count and all(0 < len(line) <= 65536 for line in lines))
+        reports[key] = [json.loads(line) for line in lines]
+    return collect_abi(revision, reports, repo)
 
 
 def measure(repo, revision):
@@ -204,13 +304,18 @@ def measure(repo, revision):
         key = artifact['name']
         if key in HOSTS:
             require(key not in reports)
-            reports[key] = read_report(artifact, run)
+            reports[key] = json.loads(read_member(artifact, run, 'report.json', MAX_REPORT))
     current = dict(revision=revision, run=run['id'], date=run['updated_at'],
                    results=collect(inventory(repo), revision, reports))
     try:
         current['controls'] = collect_controls(control_inventory(repo), revision, reports)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
         print('site: no complete verified C++26 controls for this checkout', file=sys.stderr)
+    try:
+        current['native_abi'] = native_abi(repo, revision, listing['artifacts'], run)
+    except (OSError, EOFError, subprocess.SubprocessError, zipfile.BadZipFile, RuntimeError, zlib.error,
+            ValueError, TypeError, KeyError, AttributeError, IndexError):
+        print('site: no complete verified native ABI reports for this checkout', file=sys.stderr)
     return current
 
 
