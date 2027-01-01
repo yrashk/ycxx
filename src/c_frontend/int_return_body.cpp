@@ -493,6 +493,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     scope.lookup_member = lookup_member;
     scope.lookup_tag = lookup_tag;
     scope.lookup_enum_integer = lookup_enum_integer;
+    if (local_types) scope.object_integer = local_types->object_integer;
     if (local_types) scope.enum_tag = local_types->enum_tag;
     scope.hidden.emplace(hidden);
     if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);

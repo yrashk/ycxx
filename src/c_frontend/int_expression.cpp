@@ -2913,6 +2913,14 @@ private:
     const auto resolved = type_name_base(specs, pos_, *type, alignment || kind() == Tk::kw_union || kind() == Tk::kw_enum);
     if (!resolved) return failure(invalid);
     auto operand = in_.canonical(*resolved);
+    // N3096 §§6.5.3.4, 6.7.2.2, 6.7.8. A typedef retains the
+    // nominal type. Measure its representation as for an explicit tag.
+    if (calls_ && in_.types.is<ast::TEnum>(ast::without_cv(operand))) {
+      const auto& lookup = calls_->object_integer ? calls_->object_integer : calls_->lookup_enum_integer;
+      if (lookup)
+        if (auto base = (*lookup)(ast::without_cv(operand)))
+          operand = in_.qualified(*base, ast::cv_of(operand));
+    }
     const auto tokens = std::span(region_.tokens).first(end_);
     std::optional<ast::QualType> grouped_pointer;
     if (kind() == Tk::l_paren) {

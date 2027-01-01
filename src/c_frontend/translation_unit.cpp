@@ -935,6 +935,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return EnumTag{entry.type, *entry.record.underlying, entry.record.fixed};
   };
   file_scope.enum_tag = visible_enum;
+  file_scope.object_integer = object_integer;
   file_scope.lookup_enum_integer = enum_integer;
   const auto enum_call = [&](ast::NameId name, ast::QualType type) {
     const auto group = functions.lookup(name);
