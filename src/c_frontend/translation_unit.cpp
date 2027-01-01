@@ -3273,6 +3273,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       return specifiers.qualifiers() == ast::Cv::none && ast::cv_of(in.canonical(type)) == ast::Cv::none &&
              visible_record(type, true);
     };
+    // N3096 §§6.7.2.3, 6.7.6.1. Recognize the same object
+    // declarator after a definition, a first tag use or a typedef.
+    const auto pointer_object = [&](u32 at) {
+      return kind(at) == star && kind(at + 1) == identifier && kind(at + 2) == semi;
+    };
     std::optional<PrototypeStructTagUse> return_struct_tag;
     const bool enum_tag = kind(pos) == kw_enum;
     // N3096 §§6.7, 6.7.2.1, 6.7.2.3. A record definition supplies
@@ -3291,8 +3296,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ++pos;
         continue;
       }
-      if (!record_object_name(pos, base) && !(kind(pos) == star && kind(pos + 1) == identifier &&
-                                              kind(pos + 2) == semi && kind(keyword) == kw_struct))
+      if (!record_object_name(pos, base) && !(kind(keyword) == kw_struct && pointer_object(pos)))
         return failure(pos, unsupported_record_use);
       *type = in.qualified(base, specifiers.qualifiers());
     } else if (enum_tag) {
@@ -3338,9 +3342,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (factory && tag.first != token) result.result_struct_tags.push_back({token, tag.first});
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
-        // N3096 §6.7.2.3. A first tag use in an extern object
-        // declaration introduces an incomplete type at file scope.
-        if (storage == ast::Storage::extern_ && kind(pos) == identifier && declarator_end(pos + 1))
+        // N3096 §6.7.2.3. An extern record or a pointer object
+        // can introduce its own incomplete tag at file scope.
+        if ((storage == ast::Storage::extern_ && kind(pos) == identifier && declarator_end(pos + 1)) ||
+            (kind(keyword) == kw_struct && pointer_object(pos)))
           publish_forward(keyword, bind_tag(token));
         const auto tag = prototype_struct(token, kind(keyword));
         if (kind(pos) != star && !(tag && record_object_name(pos, tag->type)) &&
@@ -3612,8 +3617,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       // N3096 §§6.2.5, 6.7.6.1, 6.9.2. A pointer is complete even
       // before its referent. Tentative pointers use scalar zero-fill.
-      const bool bare_pointer = declarator == first && kind(pos + 1) == semi &&
-          kind(declarator) == star && *site == declarator + 1 &&
+      const bool bare_pointer = declarator == first && pointer_object(declarator) &&
           ((storage == ast::Storage::extern_ && (record_alias || ast::builtin_of(in, base_type).has_value())) ||
            record_kind == kw_struct);
       const bool literal_pointer = record_alias && !record_object && kind(pos + 1) == equal &&

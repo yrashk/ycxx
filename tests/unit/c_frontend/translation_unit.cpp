@@ -4508,6 +4508,39 @@ void file_scope_extern_pointer_objects() {
               return object.type == unit->records.front().type && !object.initializer && !object.first_tentative;
             }), text);
     }
+    // #4958, #4963. N3096 §§6.2.2, 6.7.2.3 and 6.9.2. The first
+    // pointer declaration introduces the tag independently of storage.
+    for (const std::string_view prefix : {"extern ", "", "static "}) {
+      const auto first = std::format("{}struct End *slot;", prefix);
+      const auto later = prefix == "extern " ? "struct End *slot;" : "extern struct End *slot;";
+      const auto complete = first + " struct End { int key; }; " + later;
+      for (const auto& text : {first, complete}) {
+        const auto words = pp::preprocess(session, text, file);
+        const auto unit = analyze(words.region);
+        const auto inspect = [&] {
+          if (!words.diags.empty() || !unit || unit->objects.size() != 1 || unit->records.empty()) return false;
+          const auto& object = unit->objects.front();
+          const auto type = unit->records.front().type;
+          unsigned tags = 0, bodies = 0;
+          for (const auto& record : unit->records) {
+            if (record.type != type) return false;
+            if (record.declaration_token) {
+              if (words.region.site(*record.declaration_token).offset != text.find("End")) return false;
+              ++tags;
+            }
+            if (!record.members.empty()) ++bodies;
+          }
+          const auto linkage = prefix == "static " ? ast::Linkage::internal : ast::Linkage::external;
+          if (tags != 1 || bodies != (text == complete ? 1u : 0u) || object.initializer ||
+              object.linkage != linkage || in.canonical(object.type) != ast::pointer_to(in, type) ||
+              words.region.site(object.first_token).offset != text.find("slot")) return false;
+          if (prefix == "extern " && text == first) return !object.first_tentative;
+          const auto tentative = prefix == "extern " ? text.rfind("slot") : text.find("slot");
+          return object.first_tentative && words.region.site(*object.first_tentative).offset == tentative;
+        };
+        check(inspect(), text);
+      }
+    }
     // #4960. Only the pointer object is tentative, its referent is complete.
     for (const auto text : {"struct Item { int id; } *slot; extern struct Item *slot;",
                             "struct Item { int id; }; extern struct Item *slot; struct Item *slot;"}) {
@@ -4518,6 +4551,10 @@ void file_scope_extern_pointer_objects() {
             unit->objects.front().first_tentative && !unit->objects.front().initializer, text);
     }
     for (const auto [text, expected] : std::array{
+             std::pair{std::string_view{"extern struct End *slot; extern struct Other *slot;"},
+                       Problem::incompatible_object_type},
+             std::pair{std::string_view{"int slot(void); extern struct End *slot;"}, Problem::object_name_conflict},
+             std::pair{std::string_view{"typedef int slot; struct End *slot;"}, Problem::object_name_conflict},
              std::pair{std::string_view{"struct A { int n; } slot = { 1 }, slot = { 2 };"},
                        Problem::duplicate_initialized_object},
              std::pair{std::string_view{"union A { int n; } slot = { 1 }; union A slot = { 2 };"},
@@ -4631,7 +4668,7 @@ void file_scope_extern_pointer_objects() {
     for (const std::string_view deferred : {
              "struct End; struct End slot = {};",
              "struct End; extern struct End slot[2];",
-             "extern struct End *slot;", "typedef struct End Handle; extern Handle * const slot;",
+             "typedef struct End Handle; extern Handle * const slot;",
              "typedef struct End Handle; extern Handle **slot;",
              "typedef struct End Handle; extern Handle *slot = nullptr;",
              "typedef struct End Handle; extern Handle *slot[2];",
@@ -10781,6 +10818,9 @@ void record_definitions() {
   reject("union Layout { int a; char b; }; union Layout { char b; int a; };",
          "Layout", incompatible_union_definition, true);
   reject("extern struct Tag item; union Tag { int n; };", "Tag", conflicting_tag_kind, true);
+  reject("extern struct Tag *item; union Tag { int n; };", "Tag", conflicting_tag_kind, true);
+  reject("union Tag; extern struct Tag *item;", "Tag", conflicting_tag_kind, true);
+  reject("extern struct Unknown *lookup(void);", "Unknown", unknown_return_struct_tag);
   reject("struct Tag; typedef union Tag Alias;", "Tag", conflicting_tag_kind, true);
   reject("struct Tag; typedef union Tag { int value; } Alias;", "Tag", conflicting_tag_kind, true);
   reject("union Tag; enum Tag : unsigned int;", "Tag", conflicting_tag_kind, true);

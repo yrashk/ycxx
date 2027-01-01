@@ -6751,6 +6751,10 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "opaque-pointer-objects/first-extern.run.c",
+  "opaque-pointer-objects/first-kind.reject.c",
+  "opaque-pointer-objects/first-static.run.c",
+  "opaque-pointer-objects/first-tentative.run.c",
   "extern-record-introduction/completion.run.c",
   "extern-record-introduction/union-completion.run.c",
   "extern-record-introduction/wrong-kind.reject.c",

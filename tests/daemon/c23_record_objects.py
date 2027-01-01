@@ -13,6 +13,8 @@ from process import Env, failures
 
 HEADER = """extern struct Entry entry;
 extern union Slot selected;
+extern struct End *slot;
+struct Tail *last;
 #define FIELDS int x; int y;
 """
 PROGRAM = """#include "objects.h"
@@ -43,6 +45,11 @@ Choice pending;
 struct Node { FIELDS } *link;
 extern struct Node *link;
 
+struct End { FIELDS };
+struct End *slot;
+struct Tail { FIELDS };
+extern struct Tail *last;
+
 int main(void)
 {
     if (hidden.y != 41 || visible.y != 43) return 1;
@@ -51,6 +58,8 @@ int main(void)
     if (code.y != 23 || point.x != 29 || number.y != 37) return 4;
     if (first.y != 2 || second.y != 3 || later.y != 47) return 5;
     if (entry.y != 53) return 6;
+    if (slot != 0) return 7;
+    if (last != 0) return 8;
     return item.y + rows[1].y + selected.y;
 }
 """
@@ -74,7 +83,8 @@ def inspect(binary, target, wide, value):
     # Inserting a middle field redirects both positional second values.
     pad = (0,) if wide else ()
     ints('rows', 11, 13, *pad, 17, 19, *pad)
-    check_storage(objects, target, 'link', 8, 8, 0)
+    for pointer in ('link', 'slot', 'last'):
+        check_storage(objects, target, pointer, 8, 8, 0)
     # Only hidden has internal linkage. Subsequent uses of its tag do not inherit static.
     [hidden] = [s for s in objects.values() if not s.external]
     expected = pack('<3i', 0, 0, 41) if wide else pack('<2i', 0, 41)
@@ -126,6 +136,13 @@ def check_objects(world):
             check_error(world, source, duplicate, options, 'selected = {7}', 'selected')
             conflict = edited.replace('extern struct Node *link;', 'extern struct Entry *link;')
             check_error(world, source, conflict, options, 'Entry *link', 'link')
+            # Both the extern and the tentative pointer introduce a tag.
+            # The later definition must agree with its kind before any redeclaration.
+            for tag in ('End', 'Tail'):
+                definition = f'struct {tag} {{'
+                wrong = f'union {tag} {{'
+                check_error(world, source, edited.replace(definition, wrong), options, wrong, tag)
+                assert valid(edited, True, 61) == larger, (options, tag)
             header.write_text(wide.replace('extern struct Entry', 'extern union Entry'))
             check_error(world, source, edited, options, 'struct Entry {', 'Entry')
             header.write_text(wide)
