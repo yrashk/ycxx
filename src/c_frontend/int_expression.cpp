@@ -1902,10 +1902,9 @@ private:
           // N3096 §§6.3.2.1, 6.5.9. The same comparison path as
           // for a local can test the stored pointer without a layout.
           const bool pointer_read = record_pointer(in_, object->info.type) &&
-              (comparison_site_ == pos_ || negated_name_ == pos_ ||
-               (use == PrimaryUse::field_receiver && next == Tk::arrow) ||
-               (record_operand_site_ == pos_ && pos_ + 1 == end_ &&
-                calls_->destination && record_pointer(in_, *calls_->destination)));
+              (store || comparison_site_ == pos_ || negated_name_ == pos_ ||
+               (record_operand_site_ == pos_ && pos_ + 1 == end_) ||
+               (use == PrimaryUse::field_receiver && next == Tk::arrow));
           // N3096 §6.5.6. Even when the pointer itself is complete,
           // stepping it needs a stride at this point of declaration.
           if ((next == Tk::plus || next == Tk::minus) && record_pointer(in_, object->info.type) &&
@@ -3604,8 +3603,9 @@ private:
       const bool enum_store = simple && (member || local) && in_.types.is<ast::TEnum>(type);
       const bool callback_store = callback_pointer(type) &&
                                   (field_store || (simple && (local || dereferenced_slot(*value))));
+      const bool global = ast::kind_of(value->node) == ast::Nodes::index_of<ast::DeclRef>();
       const bool link_store = simple && record_pointer(in_, type) &&
-                              (member || local || dereferenced_slot(*value));
+                              (member || local || global || dereferenced_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
       // Its usual arithmetic conversions and store also apply to members.
       const bool field_compound = op != A::assign &&
@@ -3656,12 +3656,16 @@ private:
           (region_.tokens[pos_ + 1].kind == Tk::kw_struct ||
            region_.tokens[pos_ + 1].kind == Tk::kw_const || region_.tokens[pos_ + 1].kind == Tk::kw_volatile ||
            (region_.tokens[pos_ + 1].kind == Tk::identifier && region_.tokens[pos_ + 2].kind == Tk::star));
-      if (link_store && (first_store_slot_ || member_cast) && discarded_root_ == stores.back().start) {
+      // N3096 §§6.3.2.3, 6.5.16.1. A global uses the same call
+      // conversion. Only the first store to an automatic updates the
+      // definite-assignment facts for local slots.
+      const bool global_call = global && named_call_start(pos_);
+      if (link_store && (first_store_slot_ || member_cast || global_call) && discarded_root_ == stores.back().start) {
         depth = 0;
         value = converted_record_store(type, depth, member_cast);
         if (!value) return value;
         converted_record = true;
-        if (!member_cast) {
+        if (first_store_slot_ && !member_cast && !global_call) {
           auto& written = *calls_->record_store->written;
           written.resize(calls_->locals.size());
           const auto& store = *calls_->record_store;
@@ -3767,7 +3771,11 @@ private:
       if (simple && local && discarded_root_ == stores.back().start && ast::is_pointer(in_, type) &&
           admitted_integer_object(in_, ast::pointee_of(in_, type)))
         row_assignment_site_ = start;
+      const auto outer_operand = record_operand_site_;
+      if (link_store && pos_ + 1 == end_ && kind() == Tk::identifier)
+        record_operand_site_ = pos_;
       value = expression(depth);
+      record_operand_site_ = outer_operand;
       row_assignment_site_ = outer_row;
       if (value && member && !direct_struct_field(stores.back().object.node)) {
         auto rhs = value->node;
