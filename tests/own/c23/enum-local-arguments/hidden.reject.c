@@ -7,5 +7,6 @@ int test(void)
     enum Depth inspect = Lower;
     return inspect(value);
 }
-//! error@8:12
+//! error[ycxx]@8:12
+//! error[gcc]@8:12
 //! error[clang]@8:19
