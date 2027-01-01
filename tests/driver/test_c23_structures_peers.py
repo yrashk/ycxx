@@ -43,9 +43,17 @@ CALLBACKS = {
     'callback-parameter-bounds': ('mixed.run.c', 'provider.h', 'checks.h'),
     'wide-record-callbacks': ('dispatch.run.c', 'dispatch.h', 'caller.h', 'handlers.h'),
 }
+STACK = {
+    'after8-c': ('provider.c', 'caller8.cpp', 'provider.h', 'caller8.h'),
+    'after8-cpp': ('provider.cpp', 'caller8.c', 'provider.h', 'caller8.h'),
+    'after9-c': ('provider.c', 'caller9.cpp', 'provider.h', 'caller9.h'),
+    'after9-cpp': ('provider.cpp', 'caller9.c', 'provider.h', 'caller9.h'),
+}
 SUITES = {
     'record': (RECORDS, 48, 576),
     'callback': (CALLBACKS, 16, 192),
+    'short-enum': ({'short_enum_exchange': ('provider.run.c',)}, 4, 48),
+    'stack': (STACK, 32, 192),
 }
 KEY = 'peer opt kind name wide provider consumer profile mode'.split()
 HOSTS = [('linux', 'x86_64', 'x86_64-pc-linux-gnu', '23.1.6'),
@@ -58,6 +66,9 @@ def expected(suite, peers_only):
     for peer, opt in product(('gcc', 'clang'), ('-O0', '-O2')):
         for name in names:
             yield peer, opt, 'peer', name, False, peer, peer, '', 'peer'
+            if suite == 'stack':
+                other = 'gcc' if peer == 'clang' else 'clang'
+                yield peer, opt, 'peer', name, False, peer, other, '', 'peer'
         if not suite:
             yield peer, opt, 'wide', 'mixed', True, peer, peer, '', 'peer'
         if not peers_only:
@@ -121,7 +132,7 @@ class RecordAbiPeers(unittest.TestCase):
                   patch.object(subprocess, 'run', side_effect=external), patch.object(gate, 'failures', []),
                   redirect_stdout(capture)):
                 ok = gate.matrix(None if peers_only else world, root, peers_only,
-                                 suite == 'record', suite == 'callback')
+                                 suite == 'record', suite == 'callback', suite == 'short-enum', suite == 'stack')
             if ok and not peers_only:
                 world.same_daemon.assert_called_once_with('C structures peer matrix', 41)
                 self.assertEqual(seen.count(True), seen.count(False))
@@ -179,6 +190,9 @@ class RecordAbiPeers(unittest.TestCase):
                     provider, *headers = SUITES[suite][0][r['name']]
                     consumer = 'observer.cpp'
                     base = gate.CORPUS.parent / 'expressions' / r['name']
+                    if suite == 'stack':
+                        consumer, *headers = headers
+                        base = Path(gate.__file__).with_name('c23_packed')
                     sources = (provider, consumer, *headers, 'api.h')
                     self.assertEqual(r['inputs'], {s: sha256((base / s).read_bytes()).hexdigest() for s in sources})
                     commands = r['commands']

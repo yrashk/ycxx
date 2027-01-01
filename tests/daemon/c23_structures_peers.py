@@ -8,6 +8,7 @@ consumer's linker. Pass --peers-only for just the 36 independent controls.
 Use --record-abi to run a separate set of 48 peer controls and 576 ABI runs.
 Use --callback-abi for 16 peer controls and 192 callback ABI runs.
 Use --short-enum-abi for 4 peer controls and 48 signed short enum ABI runs (#5019).
+Use --stack-abi for 32 peer controls and 192 ABI runs after eight or nine ints.
 """
 
 import argparse
@@ -49,6 +50,13 @@ CALLBACKS['wide-record-callbacks'] = ('dispatch.run.c', 'dispatch.h', 'caller.h'
 SHORT_ENUMS = {'short_enum_exchange': ('provider.run.c',)}
 NATIVE = RECORDS | CALLBACKS | SHORT_ENUMS
 
+# Apple arm64 stack argument rules and AAPCS64 §6.8 (#4999). Each prefix
+# runs in its own executable so a disagreement cannot hide the next one.
+STACK = {
+    f'after{count}-{lang}': (f'provider.{lang}', f'caller{count}.{other}', 'provider.h', f'caller{count}.h')
+    for count in (8, 9) for lang, other in (('c', 'cpp'), ('cpp', 'c'))
+}
+
 
 def record_target():
     targets = {('linux', 'x86_64'): TARGET,
@@ -58,18 +66,24 @@ def record_target():
 
 
 def measure(world, work, row):
-    name, peer = row['name'], row['peer']
+    name = row['name']
     darwin = row['target'] == 'arm64-apple-darwin'
-    if name in NATIVE:
+    if name in NATIVE or name in STACK:
         # PARITY: by design: the provisioned Darwin oracle and Linux packages
         # use different patch releases. Preserve the measured version per row.
         versions = ('23.1.5', '23.1.8') if darwin else ('23.1.6', '23.1.8', '23.1.9')
         native = [f"--target={row['target']}", '-nostdinc', '-fcompat=' + row['profile']]
-        provider, *headers = NATIVE[name]
-        sources = provider, 'observer.cpp'
+        if name in STACK:
+            root = Path(__file__).with_name('c23_packed')
+            provider, caller, *headers = STACK[name]
+            sources = provider, caller
+        else:
+            root = CORPUS.parent / 'expressions' / name
+            provider, *headers = NATIVE[name]
+            sources = provider, 'observer.cpp'
         row['inputs'] = {}
         for source in (*sources, *headers, 'api.h'):
-            shutil.copyfile(CORPUS.parent / 'expressions' / name / source, work / source)
+            shutil.copyfile(root / source, work / source)
             row['inputs'][source] = digest(work / source)
     else:
         versions = ('23.1.6',)
@@ -84,14 +98,16 @@ def measure(world, work, row):
         row['versions']['ycxx'] = version(world.ycxx)
     for source in sources:
         cpp = source.endswith('.cpp')
-        ycxx = row['consumer' if cpp else 'provider'] == 'ycxx'
+        consumer = source == sources[1] if name in STACK else cpp
+        driver = row['consumer' if consumer else 'provider']
+        ycxx = driver == 'ycxx'
         obj = Path(source).stem + '.o'
         if ycxx:
             args = native
         else:
-            args = [peer_driver(peer, cpp, row, clang_versions=versions), row['opt'], '-std=c++26' if cpp else '-std=c23',
+            args = [peer_driver(driver, cpp, row, clang_versions=versions), row['opt'], '-std=c++26' if cpp else '-std=c23',
                     '-pedantic-errors', '-nostdinc', '-fno-lto']
-            if peer == 'clang' and not darwin:
+            if driver == 'clang' and not darwin:
                 args.append('-fno-addrsig')  # Unsupported ELF metadata (#489).
         command(world, work, row, source, [*args, '-c', source, '-o', obj], ycxx=ycxx)
         row['objects'][obj] = digest(work / obj)
@@ -100,8 +116,8 @@ def measure(world, work, row):
     if ycxx_link:
         link = native if darwin else [*native, '-nostdlib']
     else:
-        cpp = any(source.endswith('.cpp') for source in sources)
-        link = [peer_driver(peer, cpp, row, clang_versions=versions)]
+        cpp = sources[1].endswith('.cpp') if name in STACK else any(source.endswith('.cpp') for source in sources)
+        link = [peer_driver(row['consumer'], cpp, row, clang_versions=versions)]
         if not darwin:
             link.append('-no-pie')
     command(world, work, row, 'link', [*link, *row['objects'], '-o', 'program'], ycxx=ycxx_link)
@@ -109,10 +125,13 @@ def measure(world, work, row):
     command(world, work, row, 'run', ['./program'])
 
 
-def cases(peer, peers_only, records=False, callbacks=False, short_enums=False):
-    fixtures = SHORT_ENUMS if short_enums else CALLBACKS if callbacks else RECORDS if records else PROGRAMS
+def cases(peer, peers_only, records=False, callbacks=False, short_enums=False, stack=False):
+    fixtures = STACK if stack else SHORT_ENUMS if short_enums else CALLBACKS if callbacks else RECORDS if records else PROGRAMS
     for name in fixtures:
         yield 'peer', name, False, peer, peer, '', 'peer'
+        if stack:
+            other = 'clang' if peer == 'gcc' else 'gcc'
+            yield 'peer', name, False, peer, other, '', 'peer'
     if fixtures is PROGRAMS:
         yield 'wide', 'mixed', True, peer, peer, '', 'peer'
     if not peers_only:
@@ -125,8 +144,8 @@ def cases(peer, peers_only, records=False, callbacks=False, short_enums=False):
                         yield 'abi', name, wide, provider, consumer, profile, mode
 
 
-def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums=False):
-    native = records or callbacks or short_enums
+def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums=False, stack=False):
+    native = records or callbacks or short_enums or stack
     target = record_target() if native else TARGET
     compiler = digest(Path(world.ycxx)) if native and world else None
     passed = dict(peer=0, wide=0, abi=0)
@@ -140,7 +159,7 @@ def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums
             reason = str(error)
     for peer in PEERS:
         for opt in ('-O0', '-O2'):
-            workloads = cases(peer, peers_only, records, callbacks, short_enums)
+            workloads = cases(peer, peers_only, records, callbacks, short_enums, stack)
             for kind, name, wide, provider, consumer, profile, mode in workloads:
                 row = dict(kind=kind, name=name, wide=wide, target=target, peer=peer, opt=opt,
                            provider=provider, consumer=consumer, profile=profile, mode=mode,
@@ -188,7 +207,7 @@ def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums
     if not unique:
         return False
     if native:
-        controls, mixed = (4, 48) if short_enums else (16, 192) if callbacks else (48, 576)
+        controls, mixed = (32, 192) if stack else (4, 48) if short_enums else (16, 192) if callbacks else (48, 576)
         abi = 0 if peers_only else mixed
         return (len(seen) == controls + abi
                 and passed == dict(peer=controls, wide=0, abi=abi)
@@ -202,11 +221,12 @@ if __name__ == '__main__':
     suite.add_argument('--record-abi', action='store_true')
     suite.add_argument('--callback-abi', action='store_true')
     suite.add_argument('--short-enum-abi', action='store_true')
+    suite.add_argument('--stack-abi', action='store_true')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--peers-only', action='store_true')
     group.add_argument('ycxx', nargs='?', type=Path)
     args = parser.parse_args()
-    selected = args.record_abi, args.callback_abi, args.short_enum_abi
+    selected = args.record_abi, args.callback_abi, args.short_enum_abi, args.stack_abi
     if any(selected):
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         from tests.driver.toolchain import load_toolchains_env

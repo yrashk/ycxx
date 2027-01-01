@@ -78,7 +78,7 @@ jobs:
         run: tools/build --all-tests -j 4
 
       # PARITY: by design: Linux runs the process supervisor in its container.
-      - name: "C23 native record, callback and signed short enum ABI in both directions (#4857, #4901, #5019)"
+      - name: "C23 native record, callback, signed short enum and stack ABI in both directions (#4857, #4901, #5019, #4999)"
         env:
           YCXX_GCC: gcc
           YCXX_GXX: g++
@@ -90,6 +90,8 @@ jobs:
             --callback-abi build/bin/ycxx > build/callback-abi.jsonl || status=$?
           python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py \
             --short-enum-abi build/bin/ycxx > build/short-enum-abi.jsonl || status=$?
+          python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py \
+            --stack-abi build/bin/ycxx > build/stack-abi.jsonl || status=$?
           exit "$status"
 
       - name: Record ABI evidence (linux-x86_64)
@@ -116,6 +118,15 @@ jobs:
         with:
           name: c23-short-enum-abi-linux-x86_64
           path: build/short-enum-abi.jsonl
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Stack ABI evidence (linux-x86_64)
+        if: always() && hashFiles('build/stack-abi.jsonl') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: c23-stack-abi-linux-x86_64
+          path: build/stack-abi.jsonl
           if-no-files-found: error
           retention-days: 30
 
@@ -344,7 +355,7 @@ jobs:
           retention-days: 1
 
       # PARITY: by design: Linux runs the process supervisor in its container.
-      - name: "C23 native record, callback and signed short enum ABI in both directions (#4857, #4901, #5019)"
+      - name: "C23 native record, callback, signed short enum and stack ABI in both directions (#4857, #4901, #5019, #4999)"
         run: |
           status=0
           python3 -B tests/daemon/c23_structures_peers.py \
@@ -353,6 +364,8 @@ jobs:
             --callback-abi build/bin/ycxx > build/callback-abi.jsonl || status=$?
           python3 -B tests/daemon/c23_structures_peers.py \
             --short-enum-abi build/bin/ycxx > build/short-enum-abi.jsonl || status=$?
+          python3 -B tests/daemon/c23_structures_peers.py \
+            --stack-abi build/bin/ycxx > build/stack-abi.jsonl || status=$?
           exit "$status"
 
       - name: Record ABI evidence (darwin-arm64)
@@ -379,6 +392,15 @@ jobs:
         with:
           name: c23-short-enum-abi-darwin-arm64
           path: build/short-enum-abi.jsonl
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Stack ABI evidence (darwin-arm64)
+        if: always() && hashFiles('build/stack-abi.jsonl') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: c23-stack-abi-darwin-arm64
+          path: build/stack-abi.jsonl
           if-no-files-found: error
           retention-days: 30
 
@@ -710,7 +732,7 @@ jobs:
           -R '^(unit\.(elf_aarch64|elf_aarch64_link|aarch64_linux|aarch64_linux_shared|elf|elf_link)|daemon\.project_targets)$'
 
       # PARITY: by design: Linux runs the process supervisor in its container.
-      - name: "C23 native record, callback and signed short enum ABI in both directions (#4857, #4901, #5019)"
+      - name: "C23 native record, callback, signed short enum and stack ABI in both directions (#4857, #4901, #5019, #4999)"
         env:
           YCXX_GCC: gcc
           YCXX_GXX: g++
@@ -722,6 +744,8 @@ jobs:
             --callback-abi build/bin/ycxx > build/callback-abi.jsonl || status=$?
           python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py \
             --short-enum-abi build/bin/ycxx > build/short-enum-abi.jsonl || status=$?
+          python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py \
+            --stack-abi build/bin/ycxx > build/stack-abi.jsonl || status=$?
           exit "$status"
 
       - name: Record ABI evidence (linux-arm64)
@@ -748,6 +772,15 @@ jobs:
         with:
           name: c23-short-enum-abi-linux-arm64
           path: build/short-enum-abi.jsonl
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Stack ABI evidence (linux-arm64)
+        if: always() && hashFiles('build/stack-abi.jsonl') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: c23-stack-abi-linux-arm64
+          path: build/stack-abi.jsonl
           if-no-files-found: error
           retention-days: 30
 
