@@ -395,6 +395,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // N3096 §§6.2.1, 6.2.2/4. An external object can have an identity
   // before any file-scope declaration makes its name visible here.
   std::unordered_set<ast::NameId> block_only;
+  std::unordered_map<ast::NameId, u32> first_enum_object;
   const auto linked_object = [&](ast::NameId name) -> const FileScopeIntObject* {
     const auto object = object_names.find(name);
     return object == object_names.end() ? nullptr : &result.objects[object->second];
@@ -3878,13 +3879,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         }
       }
       if (!declarator_end(pos) && kind(pos) != equal) return failure(pos, unsupported_declarator);
-      // For ordinary scalar objects compatibility requires the same type,
-      // including qualification, through typedefs (N3096 §§6.2.7, 6.7/4).
-      // Check the prior declaration even for a currently unsupported scalar.
+      // N3096 §§6.2.7/3–4, 6.7/4. Preserve the enum witness even
+      // when the first declaration used the compatible integer.
+      if (enum_object) first_enum_object.try_emplace(name, name_token);
+      std::optional<ast::QualType> composite;
       if (prior && !ast::is_void(in, object_type) && !in.same_type(prior->type, object_type) &&
           !types.differs_only_by_missing_array_bound(prior->type, object_type)) {
-        const auto previous = array ? prior->first_bound.value_or(prior->first_token) : prior->first_token;
-        return failure(name_token, incompatible_object_type, ast::Loc{source_item, previous});
+        if (!array && !block_only.contains(name))
+          composite = enum_composite(in, compatibility, signature_integer,
+                                     in.canonical(prior->type), in.canonical(object_type));
+        if (!composite) {
+          const auto witness = first_enum_object.find(name);
+          const auto previous = array ? prior->first_bound.value_or(prior->first_token)
+              : enum_object && witness->second != name_token ? witness->second : prior->first_token;
+          return failure(name_token, incompatible_object_type, ast::Loc{source_item, previous});
+        }
+        // The admitted enum objects use zero-filled tentative storage.
+        if (prior->initializer || kind(pos) == equal) return failure(pos, unsupported_object_initializer);
       }
       const auto canonical = in.canonical(object_type);
       // N3096 §§6.7.8, 6.9.2. Admit callback typedef objects without
@@ -3900,6 +3911,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (const auto function = functions.lookup(name))
         return failure(name_token, object_name_conflict, function->first.at);
       auto& declared = declare_object(name, object_type, linkage, name_token);
+      // Earlier DeclRefs keep the type visible at their source position.
+      if (composite) declared.type = *composite;
       const bool explicit_definition = kind(pos) == equal;
       // Matching requests can describe the same allocation. An unannotated
       // extern adds no request. Keep written zero distinct from absence

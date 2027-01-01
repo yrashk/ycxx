@@ -99,6 +99,15 @@ objects, and each caller sees the composite available at that point.
 The third-tag cases distinguish the Clang profile from spec and GCC
 when an intervening declaration uses the compatible integer (#4511).
 
+The [tentative enum objects](../tests/own/c23/enum-tentative) and
+[mixed declarators](../tests/own/c23/enum-pointer-objects) check the
+object and pointer in N3096 §6.7.2.2 example 1 in both orders. The
+[redeclarations](../tests/own/c23/enum-object-composite) pair an enum
+with its compatible integer. A [second enum](../tests/own/c23/enum-object-bridges)
+distinguishes their composite types before and after a redeclaration.
+Spec and GCC retain the enum. Clang selects the integer, which affects
+whether a later declaration with a distinct tag can follow (#5002).
+
 The [ordered record cases](../tests/own/c23/ordered-records) declare each
 type independently. They pass a tagged structure by value, relay an opaque
 pointer back to its defining unit and access compatible tagless structures

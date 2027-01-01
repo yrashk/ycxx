@@ -81,6 +81,11 @@ struct FunctionDeclarationError {
 
 using LookupEnumInteger = std::function_ref<std::optional<ast::QualType>(ast::QualType)>;
 
+// N3096 §§6.2.7, 6.7.2.2. Resolve an enum or enum pointer
+// paired with its compatible integer type in a declaration group.
+std::optional<ast::QualType> enum_composite(ast::Interners& in, ast::Compatibility mode,
+                                            LookupEnumInteger lookup, ast::QualType current, ast::QualType next);
+
 // N3096 §§6.2.7, 6.7.6.3. Direct scalar ABI shared by an enum
 // and its compatible signed integer, after parameter adjustment.
 bool signed_integer_signature(ast::Interners& in, ast::QualType signature, LookupEnumInteger integer);

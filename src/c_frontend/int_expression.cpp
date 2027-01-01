@@ -677,7 +677,14 @@ private:
     // N3096 §§6.2.7, 6.3.2.3, 6.5.16.1. Check the immediate referents.
     // Keep nominal equality in convert_pointer so that distinct record
     // types receive a typed pointer conversion, preserving the address.
-    if (!matching_pointees(from, to)) {
+    // N3096 §§6.2.7, 6.5.16.1. The immediate referent can be
+    // compatible without being identical. Do not recurse through a
+    // second star or erase the distinction between two enum tags.
+    const bool enum_pair = calls_ && calls_->lookup_enum_integer &&
+        (in_.types.is<ast::TEnum>(ast::without_cv(from)) || in_.types.is<ast::TEnum>(ast::without_cv(to))) &&
+        enum_composite(in_, calls_->compatibility, *calls_->lookup_enum_integer,
+                       ast::without_cv(from), ast::without_cv(to)).has_value();
+    if (!matching_pointees(from, to) && !enum_pair) {
       if (!calls_ || !calls_->lookup_member || !record_pointer(in_, value.type) || !record_pointer(in_, type))
         return failure_at(at, unsupported_pointer_assignment);
       const auto match = calls_->lookup_member->compare(ast::without_cv(from), ast::without_cv(to));
@@ -1099,7 +1106,8 @@ private:
           if (!formal.argument_integer) return fail(designator.token, unsupported_prototype);
           const bool literal = kind() == Tk::int_lit ||
               (kind() == Tk::minus && at + 1 < end_ && region_.tokens[at + 1].kind == Tk::int_lit);
-          if (kind() != Tk::l_paren && kind() != Tk::identifier && !(formal.argument_integer == int_type && literal))
+          if (kind() != Tk::l_paren && kind() != Tk::identifier && kind() != Tk::star &&
+              !(formal.argument_integer == int_type && literal))
             return fail(at, unsupported_argument);
         } else if (!pointer_param && !admitted_integer_value(in_, param)) {
           return fail(designator.token, unsupported_prototype);
@@ -1150,23 +1158,21 @@ private:
         // directly. Its parameter conversion needs no arithmetic promotion.
         const auto enum_argument = [&]() -> Expression {
           if (kind() == Tk::l_paren) return unary(arg_depth, SlotAddress::none, parameter_type);
-          if (kind() == Tk::int_lit || kind() == Tk::minus) {
-            auto literal = unary(arg_depth, SlotAddress::none);
-            if (!literal) return literal;
-            if (literal->type != int_type) return fail(at, unsupported_argument);
-            return IntExpression{integer_store_value(in_, builder_, *literal, parameter_type), parameter_type};
+          // Literal, enumerator and file object reads share the ordinary
+          // unary expression path. Preserve the nominal type for the
+          // argument check, then apply the parameter assignment conversion.
+          const auto slot = named_argument && calls_->find_slot
+              ? (*calls_->find_slot)(in_.names.intern(region_.name(region_.tokens[at]))) : std::nullopt;
+          if (!slot) {
+            const auto token = kind();
+            if (token == Tk::identifier && !named_argument) return fail(at, unsupported_argument);
+            auto value = unary(arg_depth, SlotAddress::none);
+            if (!value) return value;
+            if (value->type != int_type && (!value->nominal_enum ||
+                !in_.same_type(*value->nominal_enum, parameter_type))) return fail(at, unsupported_argument);
+            return IntExpression{integer_store_value(in_, builder_, *value, parameter_type), parameter_type};
           }
-          if (!named_argument || !calls_->find_slot) return fail(at, unsupported_argument);
-          const auto actual = in_.names.intern(region_.name(region_.tokens[at]));
-          // N3096 §§6.5.2.2, 6.5.16.1. Ordinary enumerators are int
-          // expressions. Convert to the nominal formal as for a store.
-          if (auto value = enumerator(actual)) {
-            if (!*value) return std::move(*value);
-            arg_depth = 2;
-            return IntExpression{integer_store_value(in_, builder_, **value, parameter_type), parameter_type};
-          }
-          const auto slot = (*calls_->find_slot)(actual);
-          if (!slot || *slot >= calls_->locals.size()) return fail(at, unsupported_argument);
+          if (*slot >= calls_->locals.size()) return fail(at, unsupported_argument);
           const auto& local = calls_->locals[*slot];
           if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type))
             return fail(at, unsupported_argument);
@@ -3719,8 +3725,8 @@ private:
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
       const bool global = ast::kind_of(value->node) == ast::Nodes::index_of<ast::DeclRef>();
-      const bool enum_store = simple && (in_.types.is<ast::TEnum>(type) ||
-                                          (global && enum_pointee(in_, type)));
+      const bool enum_store = simple && in_.types.is<ast::TEnum>(type);
+      const bool enum_pointer_store = simple && global && enum_pointee(in_, type);
       const bool callback_store = callback_pointer(type) &&
                                   (field_store || (simple && (local || dereferenced_slot(*value))));
       const bool link_store = simple && record_pointer(in_, type) &&
@@ -3732,7 +3738,8 @@ private:
            (member && ast::cv_of(type) == ast::Cv::none &&
             (admitted_integer_value(in_, type) || pointer_field_step(type, start, kind()))));
       if ((value->member_declaration && !field_store && !field_compound) ||
-          (!callback_store && !link_store && !enum_store && !double_store && !modifiable_scalar(in_, *value)) ||
+          (!callback_store && !link_store && !enum_store && !enum_pointer_store && !double_store &&
+           !modifiable_scalar(in_, *value)) ||
           (offset && ast::is_void(in_, ast::pointee_of(in_, type))))
         return std::unexpected(IntExpressionError{pos_, invalid_assignment_target, std::nullopt, start});
       if (offset && op != A::add && op != A::sub) return failure(invalid_pointer_compound);

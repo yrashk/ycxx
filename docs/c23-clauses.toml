@@ -1166,6 +1166,25 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "enum-object-composite/pointer-base.reject.c",
+  "enum-object-composite/pointer-enum-first.accept.c",
+  "enum-object-composite/pointer-integer-first.accept.c",
+  "enum-object-composite/reverse.run.c",
+  "enum-object-composite/signedness.reject.c",
+  "enum-object-composite/storage.run.c",
+  "enum-object-composite/value-enum-first.accept.c",
+  "enum-object-composite/value-integer-first.accept.c",
+  "enum-object-bridges/bridge-clang.accept.c",
+  "enum-object-bridges/efi.reject.c",
+  "enum-object-bridges/eif-gcc.reject.c",
+  "enum-object-bridges/eif-spec.reject.c",
+  "enum-object-bridges/fei.reject.c",
+  "enum-object-bridges/fie-spec.reject.c",
+  "enum-object-bridges/ief-spec.reject.c",
+  "enum-object-bridges/ife-spec.reject.c",
+  "enum-object-bridges/selection-clang.run.c",
+  "enum-object-bridges/selection-gcc.run.c",
+  "enum-object-bridges/selection-spec.run.c",
   "returned-callback-declarations/nested.reject.c",
   "returned-callback-declarations/outer.reject.c",
   "returned-callback-declarations/repeats.accept.c",
@@ -2704,6 +2723,9 @@ title = "Generic selection"
 scope = "leaf"
 owner = 3421
 tests = [
+  "enum-object-bridges/selection-clang.run.c",
+  "enum-object-bridges/selection-gcc.run.c",
+  "enum-object-bridges/selection-spec.run.c",
   "tag-controllers-fields/incomplete.reject.c",
   "tag-controllers-fields/missing.reject.c",
   "tag-controllers-fields/pair.accept.c",
@@ -6663,6 +6685,13 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "enum-tentative/alias.run.c",
+  "enum-tentative/conflict.reject.c",
+  "enum-tentative/tag.run.c",
+  "enum-pointer-objects/depth.reject.c",
+  "enum-pointer-objects/distinct.reject.c",
+  "enum-pointer-objects/hue.run.c",
+  "enum-pointer-objects/reverse.run.c",
   "enum-redefinitions-fixed/base.reject.c",
   "enum-redefinitions-fixed/equivalent.accept.c",
   "enum-redefinitions-fixed/forwarded.run.c",
@@ -7388,6 +7417,13 @@ title = "Pointer declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "enum-pointer-objects/depth.reject.c",
+  "enum-pointer-objects/distinct.reject.c",
+  "enum-pointer-objects/hue.run.c",
+  "enum-pointer-objects/reverse.run.c",
+  "enum-object-composite/pointer-base.reject.c",
+  "enum-object-composite/pointer-enum-first.accept.c",
+  "enum-object-composite/pointer-integer-first.accept.c",
   "inline-record-pointer/compatible.run.c",
   "inline-record-pointer/conflict.reject.c",
   "inline-record-pointer/ordered-pointer/opaque.run.c",
@@ -10577,6 +10613,12 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "enum-tentative/alias.run.c",
+  "enum-tentative/tag.run.c",
+  "enum-pointer-objects/hue.run.c",
+  "enum-pointer-objects/reverse.run.c",
+  "enum-object-composite/reverse.run.c",
+  "enum-object-composite/storage.run.c",
   "opaque-pointer-objects/condition.run.c",
   "opaque-pointer-objects/equal.run.c",
   "opaque-pointer-objects/ordered/extern.run.c",
