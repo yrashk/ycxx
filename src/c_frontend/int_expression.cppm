@@ -356,6 +356,7 @@ struct IntCallContext {
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;
   std::optional<LookupEnumCall> enum_call = std::nullopt;
+  std::optional<LookupEnumInteger> object_integer = std::nullopt;
   // Compound statements draft private object slots after locals. Publish
   // them only after a complete statement succeeds, never during lookup.
   LiteralStorage* pending_literals = nullptr;

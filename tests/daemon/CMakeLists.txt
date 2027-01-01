@@ -28,6 +28,13 @@ set_tests_properties(daemon.c23_record_objects PROPERTIES LABELS "daemon;compat"
 add_test(NAME daemon.c23_enum_redefinitions
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_enum_redefinitions.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_enum_redefinitions PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_fixed_aliases
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_fixed_aliases.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_fixed_aliases PROPERTIES LABELS "daemon;compat")
+
+add_test(NAME daemon.c23_short_enum_calls
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_short_enum_calls.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_short_enum_calls PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_enum_definitions
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_enum_definitions.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_enum_definitions PROPERTIES LABELS "daemon;compat")

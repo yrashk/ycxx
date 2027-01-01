@@ -7,6 +7,7 @@ runs. The ABI runs use both directions and both header variants, with the
 consumer's linker. Pass --peers-only for just the 36 independent controls.
 Use --record-abi to run a separate set of 48 peer controls and 576 ABI runs.
 Use --callback-abi for 16 peer controls and 192 callback ABI runs.
+Use --short-enum-abi for 4 peer controls and 48 signed short enum ABI runs (#5019).
 """
 
 import argparse
@@ -45,7 +46,8 @@ CALLBACKS = {
     for name in ('callback-storage', 'linked-callbacks', 'callback-parameter-bounds')
 }
 CALLBACKS['wide-record-callbacks'] = ('dispatch.run.c', 'dispatch.h', 'caller.h', 'handlers.h')
-NATIVE = RECORDS | CALLBACKS
+SHORT_ENUMS = {'short_enum_exchange': ('provider.run.c',)}
+NATIVE = RECORDS | CALLBACKS | SHORT_ENUMS
 
 
 def record_target():
@@ -107,14 +109,15 @@ def measure(world, work, row):
     command(world, work, row, 'run', ['./program'])
 
 
-def cases(peer, peers_only, records=False, callbacks=False):
-    fixtures = CALLBACKS if callbacks else RECORDS if records else PROGRAMS
+def cases(peer, peers_only, records=False, callbacks=False, short_enums=False):
+    fixtures = SHORT_ENUMS if short_enums else CALLBACKS if callbacks else RECORDS if records else PROGRAMS
     for name in fixtures:
         yield 'peer', name, False, peer, peer, '', 'peer'
-    if not (records or callbacks):
+    if fixtures is PROGRAMS:
         yield 'wide', 'mixed', True, peer, peer, '', 'peer'
     if not peers_only:
-        variants = [(name, False) for name in fixtures] if records or callbacks else [('mixed', False), ('mixed', True)]
+        variants = ([('mixed', False), ('mixed', True)] if fixtures is PROGRAMS
+                    else [(name, False) for name in fixtures])
         for name, wide in variants:
             for profile in PROFILES:
                 for provider, consumer in ((peer, 'ycxx'), ('ycxx', peer)):
@@ -122,8 +125,8 @@ def cases(peer, peers_only, records=False, callbacks=False):
                         yield 'abi', name, wide, provider, consumer, profile, mode
 
 
-def matrix(world, scope, peers_only, records=False, callbacks=False):
-    native = records or callbacks
+def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums=False):
+    native = records or callbacks or short_enums
     target = record_target() if native else TARGET
     compiler = digest(Path(world.ycxx)) if native and world else None
     passed = dict(peer=0, wide=0, abi=0)
@@ -137,7 +140,8 @@ def matrix(world, scope, peers_only, records=False, callbacks=False):
             reason = str(error)
     for peer in PEERS:
         for opt in ('-O0', '-O2'):
-            for kind, name, wide, provider, consumer, profile, mode in cases(peer, peers_only, records, callbacks):
+            workloads = cases(peer, peers_only, records, callbacks, short_enums)
+            for kind, name, wide, provider, consumer, profile, mode in workloads:
                 row = dict(kind=kind, name=name, wide=wide, target=target, peer=peer, opt=opt,
                            provider=provider, consumer=consumer, profile=profile, mode=mode,
                            versions={}, objects={}, stage='setup', status={}, diagnostics={}, passed=False)
@@ -184,7 +188,7 @@ def matrix(world, scope, peers_only, records=False, callbacks=False):
     if not unique:
         return False
     if native:
-        controls, mixed = (16, 192) if callbacks else (48, 576)
+        controls, mixed = (4, 48) if short_enums else (16, 192) if callbacks else (48, 576)
         abi = 0 if peers_only else mixed
         return (len(seen) == controls + abi
                 and passed == dict(peer=controls, wide=0, abi=abi)
@@ -197,21 +201,23 @@ if __name__ == '__main__':
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument('--record-abi', action='store_true')
     suite.add_argument('--callback-abi', action='store_true')
+    suite.add_argument('--short-enum-abi', action='store_true')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--peers-only', action='store_true')
     group.add_argument('ycxx', nargs='?', type=Path)
     args = parser.parse_args()
-    if args.record_abi or args.callback_abi:
+    selected = args.record_abi, args.callback_abi, args.short_enum_abi
+    if any(selected):
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         from tests.driver.toolchain import load_toolchains_env
         load_toolchains_env()
     if args.ycxx and args.ycxx.is_file():
         world = Env(str(args.ycxx.resolve()))
         try:
-            success = matrix(world, world.scope, False, args.record_abi, args.callback_abi)
+            success = matrix(world, world.scope, False, *selected)
         finally:
             world.close()
     else:
         with tempfile.TemporaryDirectory() as root:
-            success = matrix(None, root, args.peers_only, args.record_abi, args.callback_abi)
+            success = matrix(None, root, args.peers_only, *selected)
     sys.exit(int(not success or bool(failures)))

@@ -212,9 +212,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto function = in.types.get<ast::TFunction>(function_type);
   const auto params = in.seqs.elements(function.params);
   const bool returns_void = ast::is_void(in, function.ret);
-  const auto enum_result_integer = lookup_enum_integer ? (*lookup_enum_integer)(function.ret) : std::nullopt;
+  // N3096 §6.9.1. Query the declared representation independently
+  // of the forms admitted for local declarations in this body.
+  const auto& representation = local_types && local_types->object_integer
+      ? local_types->object_integer : lookup_enum_integer;
+  const auto enum_result_integer = representation ? (*representation)(function.ret) : std::nullopt;
   const bool returns_enum = in.types.is<ast::TEnum>(function.ret) && enum_result_integer &&
-      (*enum_result_integer == ast::builtin(in, ast::Builtin::int_) ||
+      (*enum_result_integer == ast::builtin(in, ast::Builtin::short_) ||
+       *enum_result_integer == ast::builtin(in, ast::Builtin::int_) ||
        *enum_result_integer == ast::builtin(in, ast::Builtin::unsigned_int));
   // N3096 §§6.7.6.3, 6.8.6.4. A validated callback result is
   // an ordinary pointer value. Its pointee is never invoked by return.
@@ -262,9 +267,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         admitted_record_parameter(in, function, type, lookup_member->complete_record(type, true));
     // N3096 §§6.7.6.3, 6.9.1. Keep the nominal type on the incoming
     // object. The ordinary enum operand path handles value conversion.
-    const bool enum_value = in.types.is<ast::TEnum>(type) && lookup_enum_integer &&
+    const bool enum_value = in.types.is<ast::TEnum>(type) && representation &&
         sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
-        (*lookup_enum_integer)(ast::without_cv(type)).has_value();
+        (*representation)(ast::without_cv(type)).has_value();
     if (!record_parameter && !record_value && !callback_parameter && !enum_value && !admitted_scalar_object(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
@@ -488,6 +493,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     scope.lookup_member = lookup_member;
     scope.lookup_tag = lookup_tag;
     scope.lookup_enum_integer = lookup_enum_integer;
+    if (local_types) scope.object_integer = local_types->object_integer;
     if (local_types) scope.enum_tag = local_types->enum_tag;
     scope.hidden.emplace(hidden);
     if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);
@@ -510,6 +516,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
                           statics ? statics->warn : std::nullopt, lookup_member, lookup_enumerator,
                           false, va_list_parameter, lookup_enum_integer, lookup_tag,
                           local_types ? std::optional{local_types->enum_tag} : std::nullopt};
+    if (local_types) calls.object_integer = local_types->object_integer;
     calls.block_enumerator.emplace(block_enumerator);
     return calls;
   };
