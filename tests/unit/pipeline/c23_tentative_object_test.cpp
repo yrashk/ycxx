@@ -6026,6 +6026,108 @@ void extern_record_edits(const ast::Target& target, ast::Compatibility mode) {
         "removing completion and definition restores the declaration-only image");
 }
 
+// #4976–#4978. N3096 §§6.4.4.2, 6.5.2.1, 6.5.9, 6.5.16.1 and 6.7.2.1/20.
+void double_member_elements(const ast::Target& target, ast::Compatibility mode) {
+  namespace ir = ycxx::ir;
+  using Probe = c23_tentative_object_test::InlineRecordLayoutsProbe;
+  const std::string fixed = "struct Sample { int n; double d[2]; };\n";
+  const std::string flexible = "struct Sample { int n; double d[]; };\n";
+  const std::string body =
+      "int put(struct Sample *p, int i) { p->d[i++] = 4.2; return i; }\n"
+      "int convert(struct Sample *p, int i) { p->d[i] = 42; return i; }\n"
+      "int differs(const struct Sample *p, int i) { return p->d[i] != 8.; }\n";
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &target;
+  config.compatibility = mode;
+  const auto inspect = [&](pl::Session& s, bool tail) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 3 ||
+        s.get<Probe>(tu) != Probe::Value{{tail ? 8u : 24u, 8, 0, 8}}) return false;
+    auto& in = s.interners();
+    const auto& tree = in.ast;
+    const auto real = ast::builtin(in, ast::Builtin::double_);
+    const auto literal = [&](ast::NodeId id, std::uint64_t bits) {
+      if (!tree.is<ast::Literal>(id)) return false;
+      const auto value = tree.get<ast::Literal>(id);
+      return value.info.type == real && value.value == ast::float_value(in, target, real, ast::Bits128{bits, 0});
+    };
+    for (unsigned i = 0; i < unit.functions.size(); ++i) {
+      const auto& fn = unit.functions[i];
+      if (!tree.is<ast::Compound>(fn.body.tree)) return false;
+      const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
+      if (stmts.empty()) return false;
+      if (i == 2) {
+        if (!tree.is<ast::Return>(stmts.front().id)) return false;
+        const auto result = tree.get<ast::Return>(stmts.front().id).value.id;
+        if (!tree.is<ast::ImplicitConversion>(result)) return false;
+        const auto truth = tree.get<ast::ImplicitConversion>(result);
+        if (truth.conversion != ast::ConversionKind::integral || !tree.is<ast::Binary>(truth.operand.id)) return false;
+        const auto cmp = tree.get<ast::Binary>(truth.operand.id);
+        if (cmp.op != ast::BinaryOp::ne || !literal(cmp.rhs.id, 0x4020000000000000ULL) ||
+            !tree.is<ast::ImplicitConversion>(cmp.lhs.id)) return false;
+        const auto read = tree.get<ast::ImplicitConversion>(cmp.lhs.id);
+        if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != real) return false;
+      } else {
+        if (!tree.is<ast::ExprStmt>(stmts.front().id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr.id;
+        if (!tree.is<ast::ImplicitConversion>(expr)) return false;
+        const auto discard = tree.get<ast::ImplicitConversion>(expr);
+        if (!tree.is<ast::ScalarAssign>(discard.operand.id)) return false;
+        const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
+        if (store.op != ast::AssignOp::assign || store.info.type != real) return false;
+        if (i == 0) {
+          if (!literal(store.rhs.id, 0x4010cccccccccccdULL)) return false;
+        } else {
+          if (!tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+          const auto cast = tree.get<ast::ImplicitConversion>(store.rhs.id);
+          if (cast.conversion != ast::ConversionKind::floating_integral || cast.info.type != real ||
+              !tree.is<ast::Literal>(cast.operand.id) || tree.get<ast::Literal>(cast.operand.id).value !=
+                  ast::int_value(in, target, ast::Builtin::int_, 42)) return false;
+        }
+      }
+      const auto& lowered = s.get<pl::FunctionIr>({tu, fn.entity});
+      if (!lowered.body || !ir::verify(*lowered.body)) return false;
+      const auto& g = *lowered.body;
+      const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
+      if (count(ir::Op::add) != (i == 0) || count(ir::Op::ptr_add) != 1 || count(ir::Op::fcmp) != (i == 2))
+        return false;
+      unsigned accesses = 0, updates = 0;
+      for (auto node : g.nodes_of(ir::BlockId{0})) {
+        const auto op = g.node(node).op;
+        if (op != ir::Op::store && op != ir::Op::load) continue;
+        const auto args = g.operands_of(node);
+        if (op == ir::Op::store) {
+          const auto value = g.value(args.back());
+          if (!value.param && g.node(ir::NodeId(value.def)).op == ir::Op::add) ++updates;
+        }
+        const auto address = g.value(args[1]);
+        if (address.param || g.node(ir::NodeId(address.def)).op != ir::Op::ptr_add) continue;
+        if (op != (i == 2 ? ir::Op::load : ir::Op::store) ||
+            g.imms_of(ir::NodeId(address.def)).front() != std::to_underlying(real) ||
+            g.value(i == 2 ? g.results_of(node).back() : args.back()).type != ir::Ty::of(real)) return false;
+        ++accesses;
+      }
+      if (accesses != 1 || updates != (i == 0)) return false;
+    }
+    return true;
+  };
+  pl::Session warm;
+  for (const auto* declaration : {&fixed, &flexible, &fixed}) {
+    pl::Session cold;
+    for (auto* s : {&warm, &cold}) {
+      s->set_source(tu, "sample.c", *declaration + body, "sample.o", {}, config);
+      check(s->get<pl::Tu>({tu}).object && inspect(*s, declaration == &flexible), *declaration);
+    }
+    check(warm.get<pl::Tu>({tu}).object == cold.get<pl::Tu>({tu}).object,
+          "changing the array bound preserves double element operations across sessions");
+  }
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  pl::Session cpp;
+  cpp.set_source(tu, "sample.cpp", fixed + body, "sample.o", {}, config);
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts the same fixed-array stores and comparison");
+}
+
 // #4972–#4975. N3096 §§6.2.1, 6.5.3.4, 6.5.16.1 and 6.7.2.1/23.
 void record_pointer_allocation(const ast::Target& target, ast::Compatibility mode) {
   namespace ir = ycxx::ir;
@@ -12229,6 +12331,7 @@ int main() {
       for (bool nested : {false, true}) record_value_edits(*target, mode, nested);
       published_record_reads(*target, mode);
       record_pointer_allocation(*target, mode);
+      double_member_elements(*target, mode);
       static_array_field_edits(*target, mode);
       static_row_member_edits(*target, mode);
       static_pointer_initializers(*target, mode);

@@ -2483,6 +2483,10 @@ scope = "leaf"
 owner = 3418
 related = [3423]
 tags = ["implementation-defined"]
+tests = [
+  "double-elements-literals/finite.run.c",
+  "double-elements-literals/suffix.reject.c",
+]
 
 [[clauses]]
 id = "6.4.4.4"
@@ -2764,6 +2768,8 @@ title = "Array subscripting"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-elements-stores/index.reject.c",
+  "double-elements-stores/flexible.run.c",
   "address-offsets/block.run.c",
   "address-offsets/parameter.reject.c",
   "address-offsets/strings.run.c",
@@ -4431,6 +4437,7 @@ title = "Multiplicative operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-elements-comparisons/remainder.reject.c",
   "expressions/callback-pointer-return/callback-result.run.c",
   "expressions/integer-enum-args/calls.run.c",
   "expressions/integer-enum-args/hidden.reject.c",
@@ -4611,6 +4618,8 @@ title = "Equality operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-elements-comparisons/allocated.run.c",
+  "double-elements-comparisons/fixed.run.c",
   "opaque-pointer-objects/distinct.reject.c",
   "opaque-pointer-objects/equal.run.c",
   "opaque-pointer-objects/nonzero.reject.c",
@@ -5089,6 +5098,8 @@ title = "Simple assignment"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-elements-stores/constant.reject.c",
+  "double-elements-stores/global.run.c",
   "allocation-stores/calls.run.c",
   "allocation-stores/discard.reject.c",
   "allocation-stores/hiding.run.c",
