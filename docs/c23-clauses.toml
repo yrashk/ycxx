@@ -6813,6 +6813,12 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "tag-groups-head/inline.run.c",
+  "tag-groups-head/incomplete.run.c",
+  "tag-groups-head/conflict.reject.c",
+  "tag-groups-tnode/alias.run.c",
+  "tag-groups-tnode/tagged.run.c",
+  "tag-groups-tnode/conflict.reject.c",
   "enum-redefinitions-references/previous.run.c",
   "enum-redefinitions-references/scope.run.c",
   "enum-redefinitions-references/other.reject.c",
