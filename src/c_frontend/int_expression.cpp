@@ -1800,7 +1800,7 @@ private:
             if (record_pointer(in_, type)) {
               // N3096 §§6.5.2.4, 6.5.3.4. Check the slot without
               // reading its value. The postfix operator checks modifiability.
-              if (unevaluated_ && measured_update_ == pos_) {
+              if (unevaluated_ && (measured_update_ == pos_ || measured_pointee_ == pos_)) {
                 ++pos_;
                 return int_local_designator(builder_, type, *slot);
               }
@@ -3027,11 +3027,17 @@ private:
     const auto saved_measurement = measured_name_;
     const auto saved_row = measured_row_;
     const auto saved_update = measured_update_;
+    const auto saved_pointee = measured_pointee_;
     if (measured) {
       auto row = at;
       while (row < end_ && region_.tokens[row].kind == Tk::l_paren && row - at < max_depth) ++row;
       if (row + 1 < end_ && region_.tokens[row].kind == Tk::identifier && region_.tokens[row + 1].kind == Tk::l_square)
         measured_row_ = row;
+      // N3096 §§6.2.1, 6.5.3.4. The declaration is visible in its
+      // initializer. A fixed sizeof(*p) needs the pointee type alone.
+      if (row + 2 < end_ && region_.tokens[row].kind == Tk::star &&
+          region_.tokens[row + 1].kind == Tk::identifier && region_.tokens[row + 2].kind == Tk::r_paren)
+        measured_pointee_ = row + 1;
       // Only grouping can separate the postfix update from the arrow.
       if (row + 1 < end_ && region_.tokens[row].kind == Tk::identifier && step(region_.tokens[row + 1].kind)) {
         auto after = row + 2;
@@ -3050,6 +3056,7 @@ private:
     measured_name_ = saved_measurement;
     measured_row_ = saved_row;
     measured_update_ = saved_update;
+    measured_pointee_ = saved_pointee;
     address_name_ = saved_name;
     negated_name_ = saved_negation;
     record_operand_site_ = saved_site;
@@ -3175,6 +3182,7 @@ private:
         // Only (*p).field and whole-object copy operands consume
         // a record lvalue here. Keep it out of scalar conversions.
         if (record_pointer(in_, operand->type) && !record_designator &&
+            !(saved_pointee == operand_at && at + 1 == operand_at) &&
             !(saved_site == operand_at && at == begin && kind() == Tk::r_paren &&
               pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::period))
           return failure_at(operand_at, IntExpressionProblem::unsupported_identifier_operand);
@@ -4158,7 +4166,7 @@ private:
   u32 frames_ = 0;
   u32 root_ = 0;
   std::optional<u32> assignment_site_;
-  std::optional<u32> measured_name_, measured_row_, measured_update_;
+  std::optional<u32> measured_name_, measured_row_, measured_update_, measured_pointee_;
   std::optional<u32> address_name_;
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
