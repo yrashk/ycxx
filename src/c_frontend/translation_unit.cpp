@@ -3220,7 +3220,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         break;
       } else if ((token == kw_struct || (token == kw_union &&
                   (is_typedef || kind(pos + 2) == kw_const || (kind(pos + 2) == identifier &&
-                   (kind(pos + 3) == l_paren || kind(pos + 3) == equal)))) ||
+                   (kind(pos + 3) == l_paren || kind(pos + 3) == equal || declarator_end(pos + 3))))) ||
                   (!is_typedef && token == kw_enum)) && kind(pos + 1) == identifier) {
         break;
       } else if (token == kw_register) {
@@ -3261,10 +3261,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(token + 1) == equal || kind(token + 1) == l_square) return true;
       if (!declarator_end(token + 1)) return false;
       if (storage == ast::Storage::extern_) return true;
-      // N3096 §6.9.2. A complete, writable structure can use the
+      // N3096 §6.9.2. A complete, writable record can use the
       // same compact tentative storage as other uninitialized objects.
       return specifiers.qualifiers() == ast::Cv::none && ast::cv_of(in.canonical(type)) == ast::Cv::none &&
-             visible_record(type);
+             visible_record(type, true);
     };
     std::optional<PrototypeStructTagUse> return_struct_tag;
     const bool enum_tag = kind(pos) == kw_enum;
@@ -3566,10 +3566,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
       // N3096 §6.7.8/3. A typedef preserves structure identity, even
       // without a tag. Only definitions require the visible layout.
-      const bool initialized_union = kind(pos + 1) == equal &&
-          (record_kind == kw_union || (defines_record && kind(begin) == kw_union));
-      const bool record_object = record_alias && (initialized_union || struct_referent(base_type, true)) &&
-                                 record_object_name(pos, base_type);
+      const bool record_object = record_alias && record_object_name(pos, base_type);
       if (record_object && declarator == first && return_record_typedef)
         result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
       const bool record_result = direct && (return_record_typedef || return_struct_tag);
@@ -3594,7 +3591,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         // The request changes storage placement only, never the tag.
         u32 natural = 0;
         if (record_object) {
-          const auto* definition = visible_record(canonical, initialized_union);
+          const auto* definition = visible_record(canonical, true);
           if (!definition || definition->copy_limits.flexible)
             return failure(alignment->token, unsupported_aligned_object);
           natural = definition->placement.align;
@@ -3870,9 +3867,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Charge the final tentative definition once. An explicit initializer
     // has already paid for the complete image, including trailing padding.
     if (object.first_tentative && !object.initializer && types.is_class(object.type)) {
-      const auto* record = visible_record(object.type);
-      if (!record || record->placement.size > remaining_table_bytes)
-        return failure(*object.first_tentative, static_record_budget_exceeded);
+      const auto* record = visible_record(object.type, true);
+      if (!record) return failure(*object.first_tentative, unsupported_record_use);
+      if (record->placement.size > remaining_table_bytes)
+        return failure(*object.first_tentative, record->union_ ? static_union_budget_exceeded
+                                                               : static_record_budget_exceeded);
       remaining_table_bytes -= record->placement.size;
     }
     if (!in.types.is<ast::TArray>(object.type)) continue;

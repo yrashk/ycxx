@@ -10455,6 +10455,13 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "union-object-grouping/alias-zero.run.c",
+  "union-object-grouping/duplicate.reject.c",
+  "union-object-grouping/group.run.c",
+  "union-object-grouping/union-alias.run.c",
+  "union-object-grouping/union-extern.run.c",
+  "union-object-grouping/union-tag.run.c",
+  "union-object-grouping/union-tentative.run.c",
   "inline-record-lists/array.run.c",
   "inline-record-lists/duplicate.reject.c",
   "inline-record-lists/excess.reject.c",
