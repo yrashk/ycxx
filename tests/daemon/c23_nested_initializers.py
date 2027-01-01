@@ -90,10 +90,13 @@ def check_case(world, name, old, new, changed_exit, negative, written, token):
 
 
 if __name__ == '__main__':
+    if not __debug__:
+        sys.exit("C23 record checks require Python assertions")
     world = Env(os.path.abspath(sys.argv[1]))
     try:
         for case in CASES:
             check_case(world, *case)
     finally:
+        world.pids.clear()  # close queries the current daemon before shutdown
         world.close()
     sys.exit(bool(failures))
