@@ -1191,9 +1191,11 @@ private:
           }
           if (*slot >= calls_->locals.size()) return fail(at, unsupported_argument);
           const auto& local = calls_->locals[*slot];
-          // N3096 §§6.3.2.1, 6.5.2.2. Only an initialized matching
-          // automatic may use the same direct load as a parameter.
-          if (!readable_automatic(local)) return fail(at, unsupported_argument);
+          // N3096 §§6.2.1, 6.3.2.1, 6.5.2.2. Use ordinary scalar
+          // lookup even for a local assigned after its declaration.
+          if (!resolve_ || (*resolve_)(in_.names.intern(region_.name(region_.tokens[at]))) != *slot ||
+              !sema::Sema::cv_within(ast::cv_of(local.type), ast::Cv::const_))
+            return fail(at, unsupported_argument);
           const auto type = ast::without_cv(local.type);
           if (!in_.same_type(type, parameter_type) &&
               !((local.flags & sema::local_flag::parameter) && in_.same_type(type, int_type) &&
