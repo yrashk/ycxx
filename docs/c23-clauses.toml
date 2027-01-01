@@ -7601,6 +7601,7 @@ tests = [
   "expressions/file-record-arrays/enum-bound.run.c",
   "expressions/file-record-arrays/fixed.run.c",
   "expressions/file-record-arrays/incomplete.reject.c",
+  "expressions/file-record-arrays/typedef-bound.run.c",
   "expressions/fixed-char-array/arrays.run.c",
   "expressions/fixed-char-array/composite.run.c",
   "expressions/flexible_members/array.reject.c",
