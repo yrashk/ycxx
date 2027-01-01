@@ -23,35 +23,52 @@ finally:
     sys.path.pop(0)
 
 
-RECORDS = {'value_bit_fields': ('values.run.c', 'values.h'),
-           'array_transport': ('transport.run.c', 'provider.h'),
-           'pointer_transport': ('transport.run.c', 'provider.h'),
-           'nested_transport': ('transport.run.c', 'provider.h'),
-           'union_transport': ('transport.run.c', 'provider.h'),
-           'union_bit_fields': ('union.run.c', 'access.h'),
-           'record_factory_callback': ('factory.run.c', 'factory.h')}
+RECORDS = {
+    'value_bit_fields': ('values.run.c', 'values.h'),
+    'array_transport': ('transport.run.c', 'provider.h'),
+    'pointer_transport': ('transport.run.c', 'provider.h'),
+    'nested_transport': ('transport.run.c', 'provider.h'),
+    'union_transport': ('transport.run.c', 'provider.h'),
+    'union_bit_fields': ('union.run.c', 'access.h'),
+    'record_factory_callback': ('factory.run.c', 'factory.h'),
+    'bool_bit_fields': ('bool.run.c', 'access.h'),
+    'record_call_init': ('read.run.c', 'read.h'),
+    'record_call_assign': ('assign.run.c', 'assign.h'),
+    'record_call_arg': ('dispatch.run.c', 'dispatch.h'),
+    'record_call_return': ('forward.run.c', 'forward.h'),
+}
+CALLBACKS = {
+    'callback-storage': ('mixed.run.c', 'provider.h', 'checks.h'),
+    'linked-callbacks': ('mixed.run.c', 'provider.h', 'checks.h'),
+    'callback-parameter-bounds': ('mixed.run.c', 'provider.h', 'checks.h'),
+    'wide-record-callbacks': ('dispatch.run.c', 'dispatch.h', 'caller.h', 'handlers.h'),
+}
+SUITES = {
+    'record': (RECORDS, 48, 576),
+    'callback': (CALLBACKS, 16, 192),
+}
 KEY = 'peer opt kind name wide provider consumer profile mode'.split()
 HOSTS = [('linux', 'x86_64', 'x86_64-pc-linux-gnu', '23.1.6'),
          ('linux', 'aarch64', 'aarch64-unknown-linux-gnu', '23.1.8'),
          ('darwin', 'arm64', 'arm64-apple-darwin', '23.1.5')]
 
 
-def expected(records, peers_only):
-    names = RECORDS if records else 'list tree hash ring evaluator machine sort mixed'.split()
+def expected(suite, peers_only):
+    names = SUITES[suite][0] if suite else 'list tree hash ring evaluator machine sort mixed'.split()
     for peer, opt in product(('gcc', 'clang'), ('-O0', '-O2')):
         for name in names:
             yield peer, opt, 'peer', name, False, peer, peer, '', 'peer'
-        if not records:
+        if not suite:
             yield peer, opt, 'wide', 'mixed', True, peer, peer, '', 'peer'
         if not peers_only:
-            variants = [(n, False) for n in RECORDS] if records else [('mixed', False), ('mixed', True)]
+            variants = [(n, False) for n in names] if suite else [('mixed', False), ('mixed', True)]
             for (name, wide), profile, pair, mode in product(
                     variants, ('spec', 'gcc', 'clang'), ((peer, 'ycxx'), ('ycxx', peer)), ('cold', 'resident')):
                 yield peer, opt, 'abi', name, wide, *pair, profile, mode
 
 
 class RecordAbiPeers(unittest.TestCase):
-    def sweep(self, host=HOSTS[0], *, records=True, peers_only=False, clang=None, fault=None):
+    def sweep(self, host=HOSTS[0], *, suite='record', peers_only=False, clang=None, fault=None):
         system, machine, target, pin = host
         capture = StringIO()
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,17 +120,23 @@ class RecordAbiPeers(unittest.TestCase):
                   patch.object(peers, 'gcc_version', return_value='16.2.1' if fault == 'gcc' else '16.2.0'),
                   patch.object(subprocess, 'run', side_effect=external), patch.object(gate, 'failures', []),
                   redirect_stdout(capture)):
-                ok = gate.matrix(None if peers_only else world, root, peers_only, records)
+                ok = gate.matrix(None if peers_only else world, root, peers_only,
+                                 suite == 'record', suite == 'callback')
             if ok and not peers_only:
                 world.same_daemon.assert_called_once_with('C structures peer matrix', 41)
                 self.assertEqual(seen.count(True), seen.count(False))
                 self.assertGreater(seen.count(True), 0)
         return ok, [json.loads(line) for line in capture.getvalue().splitlines()]
 
-    def test_record_abi_cli(self):
+    def test_native_abi_cli(self):
+        for suite in SUITES:
+            with self.subTest(suite=suite):
+                self.check_cli(suite)
+
+    def check_cli(self, suite):
         # Exercise the real argument parser and peer-only path without loading local pins.
         output = StringIO()
-        with (patch.object(sys, 'argv', [gate.__file__, '--record-abi', '--peers-only']),
+        with (patch.object(sys, 'argv', [gate.__file__, f'--{suite}-abi', '--peers-only']),
               patch.object(sys, 'path', sys.path.copy()), patch.object(sys, 'platform', 'linux'),
               patch.object(gate.platform, 'machine', return_value='x86_64'),
               patch('tests.driver.toolchain.load_toolchains_env') as load,
@@ -124,40 +147,44 @@ class RecordAbiPeers(unittest.TestCase):
         load.assert_called_once_with()
         self.assertEqual(exit_status.exception.code, 1)
         rows = [json.loads(line) for line in output.getvalue().splitlines()]
-        self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(True, True))
+        self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(suite, True))
         self.assertTrue(all(r['error'] == 'pin mismatch' for r in rows))
 
     def test_exact_matrix(self):
-        for records, peers_only in product((False, True), repeat=2):
-            with self.subTest(records=records, peers_only=peers_only):
-                ok, rows = self.sweep(records=records, peers_only=peers_only)
+        for suite, peers_only in product((None, *SUITES), (False, True)):
+            with self.subTest(suite=suite, peers_only=peers_only):
+                ok, rows = self.sweep(suite=suite, peers_only=peers_only)
                 self.assertTrue(ok)
                 keys = [tuple(row[k] for k in KEY) for row in rows]
                 self.assertEqual(len(keys), len(set(keys)))
-                self.assertCountEqual(keys, expected(records, peers_only))
-                totals = dict(peer=28, abi=336) if records else dict(peer=32, wide=4, abi=96)
+                self.assertCountEqual(keys, expected(suite, peers_only))
+                totals = dict(peer=32, wide=4, abi=96)
+                if suite:
+                    _, controls, mixed = SUITES[suite]
+                    totals = dict(peer=controls, abi=mixed)
                 if peers_only:
                     del totals['abi']
                 self.assertEqual(Counter(r['kind'] for r in rows), totals)
-                self.assertTrue(all(r['passed'] and ('commands' in r) == records for r in rows))
+                self.assertTrue(all(r['passed'] and ('commands' in r) == bool(suite) for r in rows))
 
-    def test_record_commands_and_receipts(self):
-        for host in HOSTS:
-            with self.subTest(host=host):
-                ok, rows = self.sweep(host)
+    def test_native_commands_and_receipts(self):
+        for suite, host in product(SUITES, HOSTS):
+            with self.subTest(suite=suite, host=host):
+                ok, rows = self.sweep(host, suite=suite)
                 self.assertTrue(ok)
                 darwin = host[0] == 'darwin'
                 for r in rows:
                     self.assertEqual(r['target'], host[2])
                     self.assertEqual(r['revision'], 'a' * 40)
-                    provider, header = RECORDS[r['name']]
-                    sources = (provider, 'observer.cpp', header, 'api.h')
+                    provider, *headers = SUITES[suite][0][r['name']]
+                    consumer = 'observer.cpp'
                     base = gate.CORPUS.parent / 'expressions' / r['name']
+                    sources = (provider, consumer, *headers, 'api.h')
                     self.assertEqual(r['inputs'], {s: sha256((base / s).read_bytes()).hexdigest() for s in sources})
                     commands = r['commands']
-                    self.assertEqual(set(commands), {provider, 'observer.cpp', 'link', 'run'})
+                    self.assertEqual(set(commands), {provider, consumer, 'link', 'run'})
                     self.assertEqual(commands['run'], ['./program'])
-                    objects = (Path(provider).stem + '.o', 'observer.o')
+                    objects = tuple(Path(s).stem + '.o' for s in (provider, consumer))
                     self.assertEqual(r['objects'], {obj: sha256(obj.encode()).hexdigest() for obj in objects})
                     self.assertEqual(r['sha256'], sha256(b'program').hexdigest())
                     self.assertEqual(commands['link'][-4:], [*objects, '-o', 'program'])
@@ -166,9 +193,12 @@ class RecordAbiPeers(unittest.TestCase):
                         self.assertEqual(r['compiler_sha256'], sha256(b'driver').hexdigest())
                     if r['mode'] == 'resident':
                         self.assertEqual(r['pid'], 41)
-                    for src, role in ((provider, 'provider'), ('observer.cpp', 'consumer'), ('link', 'consumer')):
+                    for src, role in ((provider, 'provider'), (consumer, 'consumer'), ('link', 'consumer')):
                         cmd, compiler = commands[src], r[role]
-                        ycxx, cpp = compiler == 'ycxx', role == 'consumer'
+                        ycxx = compiler == 'ycxx'
+                        cpp = (consumer if src == 'link' else src).endswith('.cpp')
+                        if src != 'link':
+                            self.assertEqual(cmd[-4:], ['-c', src, '-o', Path(src).stem + '.o'])
                         executable = 'ycxx' if ycxx else {'gcc': ('gcc', 'g++'), 'clang': ('clang', 'clang++')}[compiler][cpp]
                         self.assertEqual(Path(cmd[0]).name, executable)
                         if ycxx:
@@ -194,7 +224,7 @@ class RecordAbiPeers(unittest.TestCase):
         with patch.object(gate, 'cases', side_effect=repeat):
             ok, rows = self.sweep(peers_only=True)
         self.assertFalse(ok)
-        self.assertEqual(len(rows), 28)
+        self.assertEqual(len(rows), 48)
         self.assertEqual([r['error'] for r in rows if not r['passed']], ['duplicate matrix case'] * 4)
 
     def test_failures_keep_denominator(self):
@@ -202,7 +232,7 @@ class RecordAbiPeers(unittest.TestCase):
             with self.subTest(fault=fault):
                 ok, rows = self.sweep(fault=fault)
                 self.assertFalse(ok)
-                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(True, False))
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected('record', False))
                 failed = [r for r in rows if not r['passed']]
                 if fault != 'replace':
                     self.assertTrue(failed)
@@ -217,7 +247,7 @@ class RecordAbiPeers(unittest.TestCase):
             with self.subTest(host=host):
                 ok, rows = self.sweep(host, peers_only=True, clang='23.1.9')
                 self.assertTrue(ok)
-                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(True, True))
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected('record', True))
                 for row in rows:
                     if row['peer'] == 'clang':
                         self.assertTrue(row['passed'])
@@ -225,21 +255,21 @@ class RecordAbiPeers(unittest.TestCase):
                         self.assertEqual(row['versions'], {'c': 'clang version 23.1.9', 'c++': 'clang version 23.1.9'})
 
     def test_linux_record_clang_patch_boundaries(self):
-        for records, host, clang in ((True, HOSTS[0], '23.1.10'), (True, HOSTS[1], '23.1.90'),
-                                     (True, HOSTS[2], '23.1.9'), (False, HOSTS[0], '23.1.9')):
-            with self.subTest(records=records, host=host, clang=clang):
-                ok, rows = self.sweep(host, records=records, peers_only=True, clang=clang)
+        for suite, host, clang in (('record', HOSTS[0], '23.1.10'), ('record', HOSTS[1], '23.1.90'),
+                                     ('record', HOSTS[2], '23.1.9'), (None, HOSTS[0], '23.1.9')):
+            with self.subTest(suite=suite, host=host, clang=clang):
+                ok, rows = self.sweep(host, suite=suite, peers_only=True, clang=clang)
                 self.assertFalse(ok)
-                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(records, True))
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected(suite, True))
                 for row in rows:
                     self.assertEqual(row['passed'], row['peer'] == 'gcc')
                     if row['peer'] == 'clang':
                         self.assertIn('clang version ' + clang, row['error'])
 
     def test_profile_specific_pins(self):
-        for records, host, clang, fault in ((False, HOSTS[0], '23.1.8', None), (True, HOSTS[0], '23.1.5', None),
-                                            (True, HOSTS[2], '23.1.6', None), (True, HOSTS[0], None, 'gcc')):
-            with self.subTest(records=records, host=host, clang=clang, fault=fault):
-                ok, rows = self.sweep(host, records=records, peers_only=True, clang=clang, fault=fault)
+        for suite, host, clang, fault in ((None, HOSTS[0], '23.1.8', None), ('record', HOSTS[0], '23.1.5', None),
+                                            ('record', HOSTS[2], '23.1.6', None), ('record', HOSTS[0], None, 'gcc')):
+            with self.subTest(suite=suite, host=host, clang=clang, fault=fault):
+                ok, rows = self.sweep(host, suite=suite, peers_only=True, clang=clang, fault=fault)
                 self.assertFalse(ok)
                 self.assertEqual({r['peer'] for r in rows if not r['passed']}, {'gcc' if fault else 'clang'})

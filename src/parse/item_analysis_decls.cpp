@@ -4850,7 +4850,7 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
   if (d.name_at != d.begin || d.template_args || member_template_ || spec.is_static || !q_.defining_bases(owner).empty() ||
       (is_union && !namespace_padding && !named_union_field) || record.template_depth != 0 || record.specialization ||
       sema::Types::cv(s_.types().canonical(d.type)) != sema::Cv::none ||
-      !type || !ast::is_integral(*type) || *type == sema::Builtin::bool_ || size == 0 || size > 8 ||
+      !type || !ast::is_integral(*type) || size == 0 || size > 8 ||
       attributed(record.begin, record.brace_begin) || attributed(it_->begin, ps_.index())) {
     s_.diag(ps_.pos(), Diag::bit_field_declaration);
     return std::nullopt;
@@ -4869,7 +4869,10 @@ auto ItemAnalysis::bit_field(const DeclSpec& spec, const parse::Declarator& d, E
     s_.diag(at, d.named ? Diag::bit_field_width : Diag::unnamed_bit_field_width);
     return std::nullopt;
   }
-  if (named_union_field && width > u64(size * 8)) {
+  // [class.bit] Single-bit bool fields use the ordinary layout and [conv.bool]
+  // on assignment. Wider bool fields need separate value and padding widths.
+  if ((*type == sema::Builtin::bool_ && (width > 1 || is_union)) ||
+      (named_union_field && width > u64(size * 8))) {
     s_.diag(at, Diag::bit_field_declaration);
     return std::nullopt;
   }

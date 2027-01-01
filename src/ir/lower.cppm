@@ -697,6 +697,7 @@ class Lowering {
         packed = emit1(Op2::and_, storage, {packed, constant(storage, std::int64_t(bits.mask() >> bits.shift))});
       }
     }
+    if (field_type.kind == TypeKind::boolean) return resize(packed, T::i1, false);
     const T result = field_type.size == 1 ? T::i8 : field_type.size == 2 ? T::i16 : storage;
     return resize(packed, result, false);
   }
