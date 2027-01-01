@@ -1161,6 +1161,9 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "returned-callback-declarations/nested.reject.c",
+  "returned-callback-declarations/outer.reject.c",
+  "returned-callback-declarations/repeats.accept.c",
   "inline-record-pointer/repeated-clang.run.c",
   "inline-record-pointer/repeated-gcc.run.c",
   "inline-record-pointer/repeated-spec.run.c",
@@ -7950,6 +7953,8 @@ title = "Function declarators"
 scope = "leaf"
 owner = 3420
 tests = [
+  "returned-callback-declarations/missing.reject.c",
+  "returned-callback-declarations/repeats.accept.c",
   "enum-tag-formals/constant.reject.c",
   "enum-tag-formals/spaces.run.c",
   "enum-tag-formals/visible.run.c",

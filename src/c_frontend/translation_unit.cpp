@@ -1814,8 +1814,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return PrototypeStructBinding{types.class_type(tag->second.entity), tag->second.first};
   };
   const auto parse_prototype = [&](u32& cursor, ast::QualType return_type, ast::NameId owner_name,
-                                   bool allow_grouped_callback = false)
+                                   PrototypeForm form = PrototypeForm::ordinary)
       -> std::expected<DirectPrototype, TranslationUnitError> {
+    const bool allow_grouped_callback = form != PrototypeForm::ordinary;
     // N3096 §§6.2.1/7, 6.7.6.2/1, 6.7.6.3/6. Only earlier parameters
     // hide outer names. Their adjusted types are available to sizeof.
     std::vector<ast::LocalRec> bound_locals;
@@ -1934,7 +1935,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     };
     auto prototype = parse_direct_prototype(in, return_type, compatibility, tokens.subspan(cursor), cursor,
                                             LookupPrototypeTypedef{prototype_typedef}, ResolveParameterRows{resolve_rows},
-                                            LookupPrototypeStruct{parameter_tag}, allow_grouped_callback,
+                                            LookupPrototypeStruct{parameter_tag}, form,
                                             NominalTypedefSite{nominal_typedef_site}, prototype_va_list);
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
@@ -2119,7 +2120,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                     const std::optional<AlwaysInlinePrefix>& always_inline,
                                     const std::optional<PrototypeStructTagUse>& return_struct_tag,
                                     const std::optional<PrototypeTypedefUse>& return_record_typedef,
-                                    const std::optional<PrototypeTypedefUse>& return_enum_typedef)
+                                    const std::optional<PrototypeTypedefUse>& return_enum_typedef, PrototypeForm form)
       -> std::expected<void, TranslationUnitError> {
     const auto inline_tokens = inline_sites ? std::span<const u32>(*inline_sites) : std::span<const u32>{};
     const auto name = name_at(name_token);
@@ -2133,8 +2134,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (const auto alias = typedefs.find(name); alias != typedefs.end())
       return failure(name_token, ordinary_name_conflict, alias->second.at);
 
-    auto prototype = parse_prototype(pos, return_type, name, true);
+    auto prototype = parse_prototype(pos, return_type, name, form);
     if (!prototype) return std::unexpected(prototype.error());
+    if (form == PrototypeForm::returning_callback)
+      return_type = in.types.get<ast::TFunction>(prototype->function_type).ret;
     std::vector<GnuFormat> formats;
     std::optional<FunctionAsmLabel> asm_label;
     if (kind(pos) == kw_asm) {
@@ -3590,6 +3593,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (kind(pos + 1) != identifier && !grouped_function_name(pos + 1))
           return failure(pos + 1, unsupported_declarator);
       }
+      // N3096 §6.7.6.3. Only a file-scope function declarator
+      // may opt into this form. Keep the parser at its real name so
+      // both parameter lists are consumed once, in source order.
+      const bool factory = kind(pos) == l_paren && kind(pos + 1) == star &&
+                           kind(pos + 2) == identifier && kind(pos + 3) == l_paren;
+      if (factory) {
+        const auto leaf = in.canonical(object_type);
+        if (ast::cv_of(leaf) != ast::Cv::none || !ast::builtin_of(in, leaf))
+          return failure(pos, unsupported_declarator);
+        pos += 2;
+      }
       const auto site = file_name(object_type, declarator == first ? expected_function_name : expected_object_declarator);
       if (!site) return std::unexpected(site.error());
       const bool is_function = kind(pos + 1) == l_paren;
@@ -3649,7 +3663,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (array_alias) return failure(pos, unsupported_declarator);
         const auto function = analyze_function(object_type, storage, *site, declarator == first ? written_begin : declarator,
                                                declarator == first, inline_sites, always_inline, return_struct_tag,
-                                               return_record_typedef, return_enum_typedef);
+                                               return_record_typedef, return_enum_typedef,
+                                               factory ? PrototypeForm::returning_callback : PrototypeForm::direct);
         if (!function) return std::unexpected(function.error());
         if (kind(pos - 1) == comma) continue;
         break;

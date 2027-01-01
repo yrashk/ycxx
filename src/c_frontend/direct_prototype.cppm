@@ -118,6 +118,10 @@ enum class ParameterRowForm { adjusted, complete };
 using ResolveParameterRows = std::function_ref<std::expected<ast::QualType, PrototypeError>(
     ast::QualType, std::span<const ParameterArray>, std::span<const ParameterDeclaration>, ParameterRowForm)>;
 
+// A direct function can have callback parameters and can itself
+// return a callback. Ordinary pointer and typedef suffixes cannot.
+enum class PrototypeForm { ordinary, direct, returning_callback };
+
 // The span begins at the opening parenthesis. Locations are region token indices beginning
 // with `first_token`. The declaration parser supplies the visible typedef and tag scopes by token.
 std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
@@ -126,7 +130,7 @@ std::expected<DirectPrototype, DirectPrototypeError> parse_direct_prototype(
     std::optional<LookupPrototypeTypedef> lookup_typedef = std::nullopt,
     std::optional<ResolveParameterRows> resolve_rows = std::nullopt,
     std::optional<LookupPrototypeStruct> lookup_struct = std::nullopt,
-    bool allow_grouped_callback = false,
+    PrototypeForm form = PrototypeForm::ordinary,
     std::optional<NominalTypedefSite> nominal_typedef_site = std::nullopt,
     std::optional<ast::QualType> builtin_va_list = std::nullopt);
 
