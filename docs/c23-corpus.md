@@ -1749,3 +1749,15 @@ Require `complete` and an empty `daemon_failures` list before using the
 report. Any failed expectation, unavailable input or difference returns
 a nonzero exit, even when the matrix finished. The policy stage includes
 controls for removing, modifying and restoring companion files.
+
+### Parameter bounds on record members
+
+The [variably modified member](../tests/own/c23/variably-modified/vm-record-member.reject.c)
+uses a function parameter as the bound in a pointer-to-array field
+(#4925, N3096 §6.7.2.1p11). The pointer has a fixed size, but its type
+depends on the parameter. In strict C23 mode with `-pedantic-errors`,
+GCC 16.2.0 and Clang 23.1.6 both identify `row` at 3:15 on Linux x86-64.
+GCC accepts the extension without that flag. The resident test changes
+which declaration supplies the bound and checks recovery in all three
+profiles. This diagnostic covers a bare integer parameter as the bound.
+It does not implement general variable-length storage.

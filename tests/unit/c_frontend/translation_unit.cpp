@@ -11191,6 +11191,10 @@ void record_definitions() {
   reject("struct R { void *x[0]; };", "0", invalid_object_array_bound);
   reject("struct R { void *x[n]; };", "n]", unsupported_member_array_bound);
   reject("struct R { void *x[1152921504606846976ULL]; };", "1152", object_array_bound_too_large);
+  // #4925. The parameter hides a file enumerator. Check the
+  // offending field, not the grouped star or the bound expression.
+  reject("enum { n = 2 }; void f(int n) { struct R { int (*row)[n]; }; }", "row", variably_modified_member);
+  reject("void f(int n) { struct R { int data[n]; }; }", "data", variably_modified_member);
   // #4924. The array remains under the pointer, including its bound and element qualification.
   {
     pp::Session session(host, config);

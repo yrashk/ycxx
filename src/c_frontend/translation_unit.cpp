@@ -684,7 +684,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   enum class ArraySite { object, alias, member };
   const auto fixed_array = [&](ast::QualType element, u32& next, ArraySite site, bool rows = false, u32 rank = 0,
-                               ast::Placed* field = nullptr, const IntCallContext* block = nullptr)
+                               ast::Placed* field = nullptr, const IntCallContext* block = nullptr,
+                               std::optional<u32> member_name = std::nullopt)
       -> std::expected<ast::QualType, TranslationUnitError> {
     // N3096 §§6.2.1, 6.6, 6.7.6.2. The bound precedes the new
     // binding. Check the original signed value before forming the
@@ -722,6 +723,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A file enumerator of the same name must not supply the bound.
       auto scope = block ? *block : file_scope;
       if (member && !block) scope.lookup_enumerator = LookupIntEnumerator{member_enumerator};
+      // N3096 §6.7.2.1/11. Even a pointer with fixed placement may
+      // have variably modified type. Resolve a lone parameter in
+      // lexical scope before interpreting the bound as a constant.
+      if (member_name && block && block->find_slot && next == start + 1 && kind(start) == identifier) {
+        const auto slot = (*block->find_slot)(name_at(start));
+        if (slot && *slot < block->locals.size()) {
+          const auto& local = block->locals[*slot];
+          if ((local.flags & sema::local_flag::parameter) && admitted_integer_object(in, local.type))
+            return failure(*member_name, variably_modified_member);
+        }
+      }
       auto bound = evaluate_scalar(std::nullopt, start, next, scope);
       if (!bound) {
         const auto at = bound.error().token;
@@ -1231,7 +1243,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           token = *name;
           ++pos;
           if (kind(pos + 1) == r_square) return failure(pos, unsupported_member_array_bound);
-          const auto row = fixed_array(element, pos, ArraySite::member, true, 0, nullptr, block);
+          const auto row = fixed_array(element, pos, ArraySite::member, true, 0, nullptr, block, token);
           if (!row) return std::unexpected(row.error());
           if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
           if (kind(pos) != semi) return failure(pos, unsupported_member_declarator);
@@ -1326,7 +1338,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
             field = ast::array_placed(field, 0, ast::ptrdiff_max_bytes(target));
             pos += 2;
           } else {
-            const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field, block);
+            const auto array = fixed_array(field_type, pos, ArraySite::member, rows, 0, &field, block, token);
             if (!array) return std::unexpected(array.error());
             field_type = *array;
             if (kind(pos) == l_square) return failure(pos, unsupported_member_array_rank);
@@ -3771,6 +3783,7 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "C bit-fields currently require a directly written bool, signed int, unsigned int or plain int base";
       case unsupported_bit_field_width: return "C bit-field width requires a supported integer constant expression";
       case invalid_bit_field_width: return "named C bit-field width must be positive and not exceed its declared type width";
+      case variably_modified_member: return "a C structure or union member cannot have variably modified type";
       case unsupported_member_array_bound: return "C array member bound requires a supported integer constant expression";
       case unsupported_flexible_member: return "expected a final flexible array after a named C structure member";
       case flexible_record_element: return "C structure member cannot contain a flexible array through a record";
