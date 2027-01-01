@@ -2637,9 +2637,14 @@ public:
   // can repeat a class or enum name. Recover the tag itself for
   // type-only lookup, never a name introduced solely for linkage.
   void prefer_type_tag(ast::DeclSema& found, NameId name) {
-    if (found.kind != ast::DeclKind::type_alias || found.entity == EntityId::none ||
-        (found.flags & decl_flag::template_))
+    if (found.entity == EntityId::none || (found.flags & decl_flag::template_)) return;
+    // An unnamed enum publishes its head for the trailing declarator.
+    // Its typedef spelling cannot be recovered as a source tag.
+    if (found.kind == ast::DeclKind::enum_ && w_->entities.rec(found.entity).typedef_linkage_name) {
+      found.kind = ast::DeclKind::type_alias;
       return;
+    }
+    if (found.kind != ast::DeclKind::type_alias) return;
     const bool enumeration = types().is_enum(found.type);
     if (!enumeration && !types().is_class(found.type)) return;
     const EntityId id = enumeration ? types().enum_of(found.type) : types().class_of(found.type);
@@ -2648,7 +2653,7 @@ public:
     if (tag.templ != EntityId::none || alias.kind != EntityKind::type_alias || alias.scope != tag.scope)
       return;
     if (enumeration) {
-      if (tag.kind != EntityKind::enum_ || tag.enum_linkage_name || tag.name != name) return;
+      if (tag.kind != EntityKind::enum_ || tag.typedef_linkage_name || tag.enum_linkage_name || tag.name != name) return;
       found.kind = ast::DeclKind::enum_;
       found.type = types().enum_type(id);
     } else {
