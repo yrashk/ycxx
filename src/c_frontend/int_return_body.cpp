@@ -516,13 +516,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // Charge arrays by their scalar count to bound both frame and IR
   // growth across all dispatch edges, including nested switches.
   u32 remaining_bypasses = 65536;
-  const auto leave_scope = [&](const Scope& scope) {
-    path.pop_back();
-    active_elements -= scope.automatic_elements;
-    for (const auto& [name, previous] : scope.previous) {
+  const auto restore_bindings = [&](const auto& saved) {
+    for (const auto& [name, previous] : saved) {
       if (previous) slots.at(name) = *previous;
       else slots.erase(name);
     }
+  };
+  const auto leave_scope = [&](const Scope& scope) {
+    path.pop_back();
+    active_elements -= scope.automatic_elements;
+    restore_bindings(scope.previous);
   };
   const auto callback_object = [&](ast::QualType type) {
     return ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
@@ -1509,6 +1512,67 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const u32 first = vars.empty() ? at : pos;
       auto type = in.canonical(**resolved);
       const auto declarator = pos;
+      const auto group = grouped_function_pointer(tokens, pos, true);
+      if (group) {
+        // N3096 §§6.2.1/7, 6.7.6.1, 6.7.6.3. Parse the complete
+        // signature before binding the local name. The grouped star
+        // qualifies the slot, independently of the function result.
+        if (tagged || storage != eof || scope.switch_entry || !group->name)
+          return failure(unsupported_local_declarator, declarator);
+        if (group->restricted) return failure(unsupported_local_declarator, *group->restricted);
+        const auto compatibility = statics ? statics->compatibility : ast::Compatibility::spec;
+        // N3096 §§6.2.1, 6.7.6.2–3. Check the outer bound before
+        // adjustment. Earlier prototype names hide block constants.
+        const auto first_formal = locals.size();
+        std::vector<std::pair<ast::NameId, std::optional<Binding>>> saved;
+        std::size_t introduced = 0;
+        const auto resolve_rows = [&](ast::QualType element, std::span<const ParameterArray> dimensions,
+                                      std::span<const ParameterDeclaration> earlier, ParameterRowForm form)
+            -> std::expected<ast::QualType, PrototypeError> {
+          const auto& outer = dimensions.front();
+          const auto reject = [](u32 at) {
+            return std::unexpected(PrototypeError{at, PrototypeProblem::unsupported_array_bound, {}});
+          };
+          if (form != ParameterRowForm::adjusted || dimensions.size() != 1) return reject(outer.open);
+          if (outer.bound_token == outer.close) return element;
+          // Keep the adjusted parameter type available for sizeof.
+          // These temporary slots never enter the enclosing function ABI.
+          for (; introduced < earlier.size(); ++introduced) {
+            const auto& formal = earlier[introduced];
+            if (!formal.name) continue;
+            const auto at = *formal.name - begin;
+            const auto name = name_at(at);
+            saved.emplace_back(name, binding(name));
+            slots.insert_or_assign(name, Binding{at, u32(locals.size())});
+            locals.push_back({name, formal.object_type, ast::EntityId::none, ast::NodeId::none,
+                              sema::local_flag::parameter});
+          }
+          auto cursor = outer.bound_token - begin;
+          const auto layout = sema::Types(in, target).fixed_scalar_placement(element);
+          if (!layout) return reject(outer.bound_token);
+          const auto count = block_extent(cursor, layout->size);
+          if (!count) return reject(count.error().token);
+          if (begin + cursor != outer.close) return reject(begin + cursor);
+          return element;
+        };
+        const auto signature = parse_direct_prototype(in, type, compatibility, tokens.subspan(group->prototype_open),
+                                                      begin + group->prototype_open, visible_typedef,
+                                                      ResolveParameterRows{resolve_rows});
+        restore_bindings(saved);
+        locals.resize(first_formal);
+        if (!signature) {
+          return std::unexpected(std::visit([](const auto& error) {
+            IntReturnBodyError result{error.token, unsupported_local_declarator};
+            if constexpr (requires { error.prior_token; }) result.prior_token = error.prior_token;
+            return result;
+          }, signature.error()));
+        }
+        if (!supported_callback_declaration(in, signature->function_type))
+          return failure(unsupported_local_declarator, group->prototype_open);
+        pos = signature->next_token - begin;
+        if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
+        type = ast::pointer_to(in, signature->function_type, group->qualifiers);
+      }
       const auto base = type;
       // N3096 §§6.7.2.2, 6.7.8, 6.7.10. The typedef identifies the
       // enum, not its compatible integer. Keep it on the automatic slot
@@ -1516,17 +1580,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // Without an initializer, ordinary automatic storage below records
       // an indeterminate value until the program assigns the object.
       const bool enumeration = in.types.is<ast::TEnum>(base);
-      // N3096 §§6.2.4, 6.7.8, 6.7.10. Keep the typedef's signature
-      // and the slot's qualification through automatic initialization.
+      // N3096 §§6.2.4, 6.7.8, 6.7.10. Keep the signature and the slot's
+      // qualification through automatic initialization.
       const bool callback = callback_object(base);
       if (callback && (storage != eof || scope.switch_entry || sema::Types::is_volatile(base) ||
-                       kind(pos) != identifier || (kind(pos + 1) != equal && kind(pos + 1) != l_square)))
+                       (!group && (kind(pos) != identifier || (kind(pos + 1) != equal && kind(pos + 1) != l_square)))))
         return failure(unsupported_local_declarator, pos);
       if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !lookup_enum_integer ||
                           !(*lookup_enum_integer)(ast::without_cv(base)) || kind(pos) != identifier ||
                           (kind(pos + 1) != equal && kind(pos + 1) != semi && kind(pos + 1) != comma)))
         return failure(unsupported_local_declarator, pos);
-      if (!pointer_declarator(in, type, tokens, pos, RowPointers::bind, tagged ? 1u : max_pointer_depth))
+      if (!group && !pointer_declarator(in, type, tokens, pos, RowPointers::bind, tagged ? 1u : max_pointer_depth))
         return failure(unsupported_local_declarator, pos);
       if (tagged && kind(pos) != identifier) return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7, 6.7.6. In struct S *p, a, *q only a needs a
@@ -1553,7 +1617,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           return failure(local_struct_storage_limit, pos);
       }
       const auto outer = type;
-      const auto site = object_name(in, type, tokens, pos);
+      const auto site = group ? group->name : object_name(in, type, tokens, pos);
       if (!site) return failure(unsupported_local_declarator, pos);
       if (type != outer && kind(pos + 1) == l_square) {
         // N3096 §§6.7.6.1–2. In (*p)[n] only the grouped stars
@@ -1670,13 +1734,24 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         }
         return error;
       }
-      ++pos;
+      if (!group) ++pos;
       if (tagged && !record_copy && !record_list && !record_array && kind(pos) != semi && kind(pos) != comma &&
           !(kind(pos) == equal && record_pointer(in, type)))
         return failure(unsupported_local_declarator, pos);
       // N3096 §§6.7.3, 6.7.8. A complete array synonym supplies
       // the same element and extent as a written fixed declarator.
       std::optional<ast::u64> alias_bound;
+      if (group && kind(name_token + 1) == l_square) {
+        // N3096 §§6.7.6.1–3. The bound in (*slots[n])(T) precedes
+        // the name's scope. Check it like any other automatic extent.
+        auto suffix = name_token + 1;
+        const auto layout = sema::Types(in, target).fixed_scalar_placement(type);
+        if (!layout) return failure(unsupported_local_declarator, suffix);
+        const auto table = fixed_rows(type, suffix, layout->size, 0);
+        if (!table) return std::unexpected(table.error());
+        if (suffix + 1 != group->prototype_open) return failure(unsupported_local_declarator, suffix);
+        type = *table;
+      }
       if (ast::is_array(in, type)) {
         const sema::Types types(in, target);
         if (kind(pos) == l_square) {

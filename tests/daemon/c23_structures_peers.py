@@ -1,4 +1,4 @@
-"""Run pinned peer and cross-compiler checks for #4401 and #4857 on native hosts.
+"""Run pinned peer and cross-compiler checks for #4401, #4857 and #4901 on native hosts.
 
     python3 -B tests/daemon/supervise.py python3 -B tests/daemon/c23_structures_peers.py build/bin/ycxx
 
@@ -6,6 +6,7 @@ Require 32 peer workloads, four additional wide mixed controls and 96 ABI
 runs. The ABI runs use both directions and both header variants, with the
 consumer's linker. Pass --peers-only for just the 36 independent controls.
 Use --record-abi to run a separate set of 28 peer controls and 336 ABI runs.
+Use --callback-abi for 12 peer controls and 144 callback ABI runs.
 """
 
 import argparse
@@ -34,6 +35,11 @@ RECORDS = {
     'union_bit_fields': ('union.run.c', 'access.h'),
     'record_factory_callback': ('factory.run.c', 'factory.h'),
 }
+CALLBACKS = {
+    name: ('mixed.run.c', 'provider.h', 'checks.h')
+    for name in ('callback-storage', 'linked-callbacks', 'callback-parameter-bounds')
+}
+NATIVE = RECORDS | CALLBACKS
 
 
 def record_target():
@@ -46,15 +52,15 @@ def record_target():
 def measure(world, work, row):
     name, peer = row['name'], row['peer']
     darwin = row['target'] == 'arm64-apple-darwin'
-    if name in RECORDS:
+    if name in NATIVE:
         # PARITY: by design: the provisioned Darwin oracle and Linux packages
         # use different patch releases. Preserve the measured version per row.
         versions = ('23.1.5', '23.1.8') if darwin else ('23.1.6', '23.1.8', '23.1.9')
         native = [f"--target={row['target']}", '-nostdinc', '-fcompat=' + row['profile']]
-        provider, header = RECORDS[name]
+        provider, *headers = NATIVE[name]
         sources = provider, 'observer.cpp'
         row['inputs'] = {}
-        for source in (*sources, header, 'api.h'):
+        for source in (*sources, *headers, 'api.h'):
             shutil.copyfile(CORPUS.parent / 'expressions' / name / source, work / source)
             row['inputs'][source] = digest(work / source)
     else:
@@ -95,13 +101,14 @@ def measure(world, work, row):
     command(world, work, row, 'run', ['./program'])
 
 
-def cases(peer, peers_only, records=False):
-    for name in RECORDS if records else PROGRAMS:
+def cases(peer, peers_only, records=False, callbacks=False):
+    fixtures = CALLBACKS if callbacks else RECORDS if records else PROGRAMS
+    for name in fixtures:
         yield 'peer', name, False, peer, peer, '', 'peer'
-    if not records:
+    if not (records or callbacks):
         yield 'wide', 'mixed', True, peer, peer, '', 'peer'
     if not peers_only:
-        variants = [(name, False) for name in RECORDS] if records else [('mixed', False), ('mixed', True)]
+        variants = [(name, False) for name in fixtures] if records or callbacks else [('mixed', False), ('mixed', True)]
         for name, wide in variants:
             for profile in PROFILES:
                 for provider, consumer in ((peer, 'ycxx'), ('ycxx', peer)):
@@ -109,9 +116,10 @@ def cases(peer, peers_only, records=False):
                         yield 'abi', name, wide, provider, consumer, profile, mode
 
 
-def matrix(world, scope, peers_only, records=False):
-    target = record_target() if records else TARGET
-    compiler = digest(Path(world.ycxx)) if records and world else None
+def matrix(world, scope, peers_only, records=False, callbacks=False):
+    native = records or callbacks
+    target = record_target() if native else TARGET
+    compiler = digest(Path(world.ycxx)) if native and world else None
     passed = dict(peer=0, wide=0, abi=0)
     seen = set()
     unique = True
@@ -123,11 +131,11 @@ def matrix(world, scope, peers_only, records=False):
             reason = str(error)
     for peer in PEERS:
         for opt in ('-O0', '-O2'):
-            for kind, name, wide, provider, consumer, profile, mode in cases(peer, peers_only, records):
+            for kind, name, wide, provider, consumer, profile, mode in cases(peer, peers_only, records, callbacks):
                 row = dict(kind=kind, name=name, wide=wide, target=target, peer=peer, opt=opt,
                            provider=provider, consumer=consumer, profile=profile, mode=mode,
                            versions={}, objects={}, stage='setup', status={}, diagnostics={}, passed=False)
-                if records:
+                if native:
                     row['commands'] = {}
                     row['revision'] = os.environ.get('GITHUB_SHA')
                     if kind == 'abi':
@@ -169,31 +177,35 @@ def matrix(world, scope, peers_only, records=False):
         world.same_daemon('C structures peer matrix', pid)
     if not unique:
         return False
-    if records:
-        return (len(seen) == (28 if peers_only else 364)
-                and passed == dict(peer=28, wide=0, abi=0 if peers_only else 336)
+    if native:
+        controls, mixed = (12, 144) if callbacks else (28, 336)
+        abi = 0 if peers_only else mixed
+        return (len(seen) == controls + abi
+                and passed == dict(peer=controls, wide=0, abi=abi)
                 and (not world or compiler == digest(Path(world.ycxx))) and not failures)
     return passed == dict(peer=32, wide=4, abi=0 if peers_only else 96) and not failures
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--record-abi', action='store_true')
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument('--record-abi', action='store_true')
+    suite.add_argument('--callback-abi', action='store_true')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--peers-only', action='store_true')
     group.add_argument('ycxx', nargs='?', type=Path)
     args = parser.parse_args()
-    if args.record_abi:
+    if args.record_abi or args.callback_abi:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         from tests.driver.toolchain import load_toolchains_env
         load_toolchains_env()
     if args.ycxx and args.ycxx.is_file():
         world = Env(str(args.ycxx.resolve()))
         try:
-            success = matrix(world, world.scope, False, args.record_abi)
+            success = matrix(world, world.scope, False, args.record_abi, args.callback_abi)
         finally:
             world.close()
     else:
         with tempfile.TemporaryDirectory() as root:
-            success = matrix(None, root, args.peers_only, args.record_abi)
+            success = matrix(None, root, args.peers_only, args.record_abi, args.callback_abi)
     sys.exit(int(not success or bool(failures)))

@@ -1,0 +1,11 @@
+typedef int (*Hook)(int);
+int first(int);
+int second(int);
+extern Hook table[3];
+extern int (*const locked[2])(int);
+extern int (*empty[2])(int);
+extern int (*absent[2])(int);
+int global_step(int, int);
+int fixed_step(int, int);
+int local_step(Hook, int, int);
+int local_fixed(int, int);

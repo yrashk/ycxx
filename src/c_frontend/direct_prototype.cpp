@@ -448,7 +448,8 @@ private:
 
 }  // namespace
 
-std::optional<GroupedFunctionPointer> grouped_function_pointer(std::span<const Tok> tokens, u32 pos) {
+std::optional<GroupedFunctionPointer> grouped_function_pointer(std::span<const lex::Tok> tokens, ast::u32 pos,
+                                                               bool allow_table) {
   const auto kind = [&](u32 at) { return at < tokens.size() ? tokens[at].kind : Tk::eof; };
   if (kind(pos) != Tk::l_paren || kind(pos + 1) != Tk::star) return std::nullopt;
   pos += 2;
@@ -462,6 +463,14 @@ std::optional<GroupedFunctionPointer> grouped_function_pointer(std::span<const T
   }
   std::optional<u32> name;
   if (kind(pos) == Tk::identifier) name = pos++;
+  // N3096 §§6.7.6.1–3. In (*p[n])(T) the bound belongs to p.
+  // Only object declarations opt in. Their normal bound parser checks
+  // the expression and storage limits after we identify the prototype.
+  if (allow_table && name && kind(pos) == Tk::l_square) {
+    ++pos;
+    if (!scan_array_bound(tokens, pos)) return std::nullopt;
+    ++pos;
+  }
   if (kind(pos) != Tk::r_paren || kind(pos + 1) != Tk::l_paren) return std::nullopt;
   return GroupedFunctionPointer{pos + 1, name, restricted, qualifiers.qualifiers()};
 }

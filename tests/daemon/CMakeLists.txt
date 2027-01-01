@@ -13,6 +13,9 @@ add_test(NAME daemon.auto_var_init
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/auto_var_init.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.constant_diagnostics
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/constant_diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.c23_body_linkage
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_body_linkage.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_body_linkage PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_static_arrays
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_static_arrays.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_static_arrays PROPERTIES LABELS "daemon;compat")
@@ -34,6 +37,27 @@ set_tests_properties(daemon.c23_flexible_local PROPERTIES LABELS "daemon;compat"
 add_test(NAME daemon.c23_flexible_static
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_flexible_static.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_flexible_static PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_callback_storage
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_callback_storage.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_callback_storage PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_callback_parameter_bounds
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_callback_parameter_bounds.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_callback_parameter_bounds PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_direct_callback_tables
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_direct_callback_tables.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_direct_callback_tables PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_direct_auto_callbacks
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_direct_auto_callbacks.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_direct_auto_callbacks PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_direct_callback_objects
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_direct_callback_objects.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_direct_callback_objects PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_linked_callbacks
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_linked_callbacks.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_linked_callbacks PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_callback_tables
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_callback_tables.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_callback_tables PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_post_store_guards
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_post_store_guards.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_post_store_guards PROPERTIES LABELS "daemon;compat")

@@ -1,0 +1,10 @@
+typedef int (*Action)(int);
+int adjust(int);
+extern Action active;
+extern Action addressed;
+extern Action hidden;
+extern Action same_hidden;
+extern Action pending;
+extern Action zero;
+extern Action empty;
+extern Action declaration_only;

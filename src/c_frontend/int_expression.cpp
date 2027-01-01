@@ -609,7 +609,7 @@ private:
     return IntExpression{builder_.add(conversion, prefix + builder_.width(value.node)), to};
   }
 
-  bool record_slot(const IntExpression& value) const {
+  bool dereferenced_slot(const IntExpression& value) const {
     return ast::kind_of(value.node) == ast::Nodes::index_of<ast::Unary>() &&
            builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::deref &&
            !sema::Types::is_volatile(value.type);
@@ -629,7 +629,7 @@ private:
       const bool unary = kind == ast::Nodes::index_of<ast::Unary>();
       const bool read = value.category == ast::ValueCategory::lvalue &&
                         (kind == ast::Nodes::index_of<ast::LocalRef>() || kind == ast::Nodes::index_of<ast::Member>() ||
-                         record_slot(value));
+                         dereferenced_slot(value));
       const bool address = unary && builder_.get<ast::Unary>(value.node).op == ast::UnaryOp::address_of;
       // N3096 §6.3.2.1/3. A decayed array already supplies a pointer
       // value. Check its element type and qualifiers below as for &a[0].
@@ -738,7 +738,17 @@ private:
   std::optional<IntExpression> callback_slot(ast::NameId name) {
     if (!calls_ || !calls_->find_slot) return std::nullopt;
     const auto slot = (*calls_->find_slot)(name);
-    if (!slot || *slot >= calls_->locals.size()) return std::nullopt;
+    if (!slot) {
+      // N3096 §§6.2.1, 6.3.2.1, 6.5.2.2. Lookup respects block
+      // hiding. Keep the linked object as an lvalue
+      // so the ordinary indirect call reads its current target once.
+      if (!calls_->lookup_object) return std::nullopt;
+      const auto object = (*calls_->lookup_object)(name);
+      if (!object || !callback_pointer(object->info.type) || sema::Types::is_volatile(object->info.type))
+        return std::nullopt;
+      return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};
+    }
+    if (*slot >= calls_->locals.size()) return std::nullopt;
     const auto& local = calls_->locals[*slot];
     // Scope starts before initialization. A pending slot hides an outer
     // function but cannot supply a pointer value for its own initializer.
@@ -2441,6 +2451,9 @@ private:
       left = dereference(address, begin, 0);
       // N3096 §§6.5.2.1–2. Keep the selected slot as the callee.
       // The implicit load and the index expression each occur once.
+      // A store takes the same selected lvalue without a load.
+      if (callback_pointer(left->type) && discarded_root_ == begin && kind() == Tk::equal)
+        return left;
       if (callback_pointer(left->type) && kind() == Tk::l_paren)
         return call(depth, {begin, pos_}, {.indirect = &*left, .designator_effect = effects_ != before_designator});
       // N3096 §§6.5.2.4, 6.5.3.1. Both updates consume the same
@@ -3153,7 +3166,16 @@ private:
     if (const auto parameter = callback_slot(name))
       return callback_value(*parameter, destination, pos_++, declaration);
     const auto decl = visible_function(name);
-    if (!decl) return failure(unsupported_callback_assignment_value);
+    if (!decl) {
+      // A lone enumerator follows the same null conversion as a
+      // parenthesized integer constant expression (N3096 §6.3.2.3).
+      const auto at = pos_;
+      if (auto value = enumerator(name)) {
+        if (!*value) return std::move(*value);
+        return pointer_store_value(**value, destination, at);
+      }
+      return failure(unsupported_callback_assignment_value);
+    }
     const auto type = in_.canonical((*decl)->type);
     if (in_.types.get<ast::TFunction>(type).linkage != ast::LangLinkage::c ||
         !in_.same_type(type, ast::pointee_of(in_, destination)))
@@ -3469,9 +3491,10 @@ private:
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
       const bool enum_store = simple && (member || local) && in_.types.is<ast::TEnum>(type);
-      const bool callback_store = (field_store || (simple && local)) && callback_pointer(type);
+      const bool callback_store = callback_pointer(type) &&
+                                  (field_store || (simple && (local || dereferenced_slot(*value))));
       const bool link_store = simple && record_pointer(in_, type) &&
-                              (member || local || record_slot(*value));
+                              (member || local || dereferenced_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
       // Its usual arithmetic conversions and store also apply to members.
       const bool field_compound = op != A::assign &&

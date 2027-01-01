@@ -16578,8 +16578,7 @@ int main() {
            std::tuple{"int **const get(void);", "const", 3u},
            std::tuple{"int *const get(void);", "const", 2u},
            std::tuple{"int *volatile get(void);", "volatile", 2u},
-           std::tuple{"int *volatile object;", "volatile", 2u},
-           std::tuple{"int (*get)(void);", "(", 1u}}) {
+           std::tuple{"int *volatile object;", "volatile", 2u}}) {
     reject.operator()<c23::TranslationUnitProblem>(text, token, {}, [](auto problem) {
       return problem == c23::TranslationUnitProblem::unsupported_declarator;
     }, index);
@@ -16740,10 +16739,6 @@ int main() {
       }, 1);
   reject.operator()<c23::TranslationUnitProblem, true>(
       "int (f)(void) __attribute__((nothrow)) { return 1; }", "(", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_declarator;
-      }, 1);
-  reject.operator()<c23::TranslationUnitProblem, true>(
-      "int (*f)(void);", "(", {}, [](auto problem) {
         return problem == c23::TranslationUnitProblem::unsupported_declarator;
       }, 1);
   reject.operator()<c23::TranslationUnitProblem, true>(
@@ -17086,9 +17081,37 @@ int main() {
       return problem == c23::TranslationUnitProblem::unsupported_declarator;
     });
   }
+  // #4872. N3096 §§6.7.6.3, 6.9.2. Parentheses bind the star
+  // to the name. These are tentative objects, not function declarations.
+  {
+    constexpr std::string_view text = "int (*get)(void); int (*f)(void);";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/direct-callbacks.c");
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, owner, item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->objects.size() == 2 && unit->functions.empty(), text);
+    if (unit) for (const auto& object : unit->objects)
+      check(object.first_tentative && ast::is_pointer(in, object.type) &&
+            ast::is_function(in, ast::pointee_of(in, object.type)), text);
+  }
+  // #4870. N3096 §§6.7.6.2, 6.9.2. An extern array of callback
+  // pointers declares a bound and signature without defining storage.
+  {
+    constexpr std::string_view text = "typedef int (*F)(int); extern F slots[2];";
+    const auto input = pp::preprocess(pointer_session, text, "/c23-unit/callback-table.c");
+    const auto unit = c23::analyze_translation_unit(in, target, ast::Compatibility::spec, owner, item, input.region, &arena);
+    check(input.diags.empty() && unit && unit->objects.size() == 1 && unit->functions.empty(), text);
+    if (unit && unit->objects.size() == 1) {
+      const auto& object = unit->objects.front();
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto fn = ast::function_type(in, integer, std::array{integer}, {.linkage = ast::LangLinkage::c});
+      const auto table = ast::array_of(in, target, ast::pointer_to(in, fn), ast::int_value(in, target, target.size_type, 2));
+      check(in.same_type(object.type, table) && object.linkage == ast::Linkage::external &&
+            object.first_bound == object.first_token && !object.first_tentative && !object.initializer &&
+            input.region.site(object.first_token).offset == text.find("slots"), text);
+    }
+  }
   reject.operator()<c23::TranslationUnitProblem>(
-      "typedef int (*F)(int); extern F slots[2];", "[", {}, [](auto problem) {
-        return problem == c23::TranslationUnitProblem::unsupported_declarator;
+      "typedef int (*F)(int); const F massive[33554433] = {};", "massive", {}, [](auto problem) {
+        return problem == c23::TranslationUnitProblem::static_array_budget_exceeded;
       });
   reject.operator()<c23::TranslationUnitProblem>("typedef void (**Method)(void);", "(", {}, [](auto problem) {
     return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
