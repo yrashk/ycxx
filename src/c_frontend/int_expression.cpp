@@ -529,13 +529,13 @@ private:
     return {builder_.add(literal, width), literal.info.type};
   }
 
-  // N3096 §6.4.4.2. Limit this path to finite, unsuffixed binary64
-  // constants. Preserve unsupported suffix and range diagnostics.
+  // N3096 §6.4.4.2. Phase 7 has already checked the spelling and
+  // reported range diagnostics. Keep the rounded value, including
+  // infinity and zero, for both stores and comparisons.
   Expression double_literal() {
     const auto& lit = region_.literal(region_.tokens[pos_]);
     const auto format = target_[ast::Builtin::double_].format;
-    if (lit.float_suffix != lex::FloatSuffix::none || lit.overflow ||
-        (lit.nonzero_float_spelling && !lit.value) || format != ast::FloatFormat::binary64)
+    if (lit.float_suffix != lex::FloatSuffix::none || lit.bad || format != ast::FloatFormat::binary64)
       return failure(IntExpressionProblem::unsupported_literal_type);
     const auto type = ast::builtin(in_, ast::Builtin::double_);
     const auto value = ast::float_value(in_, target_, type, sema::floating_literal_bits(lit, format));

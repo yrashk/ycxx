@@ -151,6 +151,9 @@ enum class LexDiag : u32 {
   cond_c23_evaluated_comma_extension [[=message{Severity::warning, "comma operator in an evaluated C preprocessor expression", Warning::pedantic}]],
   c23_macro_name_spacing [[=message{Severity::warning, "whitespace required after an object-like macro name", Warning::c_macro_name_spacing}]],
   embed_probe_depth [[=message{Severity::error, "__has_embed probes nested too deeply"}]],
+  c_double_overflow [[=message{Severity::warning, "floating-point literal overflows 'double' and becomes infinity"}]],
+  c_double_underflow_gcc [[=message{Severity::warning, "floating-point literal is too small for 'double' and rounds to zero", Warning::overflow}]],
+  c_double_underflow_clang [[=message{Severity::warning, "floating-point literal is too small for 'double' and rounds to zero", Warning::literal_range}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.

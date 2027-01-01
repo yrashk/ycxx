@@ -73,7 +73,7 @@ auto Sema::float_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
     emit_diagnostic(std::move(diagnostic));
   };
   if (suffix == l && overflow) report_range_warning(Diag::float_literal_out_of_range, Diag::float_overflow_help);
-  if (lit.nonzero_float_spelling && bits.lo == 0 && bits.hi == 0) {
+  if (lit.rounded_to_zero(bits.lo, bits.hi)) {
     if (compatibility() == ast::Compatibility::gcc)
       report_range_warning(Diag::float_literal_underflow_gcc, Diag::float_underflow_help);
     if (compatibility() == ast::Compatibility::clang)

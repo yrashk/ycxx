@@ -5819,3 +5819,17 @@ gcc_observed = "GCC 16.2.0 rejects both repetitions with -std=c23 -pedantic-erro
 clang_observed = "Clang 23.1.6 accepts matching children and rejects the changed field type with -std=c23 -pedantic-errors."
 limits = "Named inline tagless members in tagged structures, including nested anonymous containers (#5009). Anonymous members alone may repeat in every mode."
 evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/own/c23/nested-tagless-repeats/nested-spec.reject.c", "tests/own/c23/nested-tagless-repeats/nested-gcc.reject.c", "tests/own/c23/nested-tagless-repeats/nested-clang.accept.c", "https://github.com/yrashk/ycxx/issues/4074"]
+
+[[divergence]]
+id = "c23-double-literal-underflow-warning"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "WG14 N3096 §6.4.4.2, #5010"
+probe = "Store 1e-9999 into a double array member and compare the stored value with zero."
+spec = "Round to zero without an underflow warning."
+gcc = "Warn under -Woverflow for a nonzero literal rounded to zero."
+clang = "Warn under -Wliteral-range for a nonzero literal rounded to zero."
+gcc_observed = "GCC 16.2 warns twice for the two spellings in the paired store and comparison. The result compares equal to zero."
+clang_observed = "Clang 23.1.6 warns on both spellings. The result compares equal to zero."
+limits = "Unsuffixed binary64 literals in supported C expression contexts. Exact zero and retained subnormals do not underflow to zero."
+evidence = ["tests/daemon/c23_member_boundaries.py", "tests/own/c23/member-double-range/extremes.run.c", "tests/own/c23/member-double-range/finite.run.c"]

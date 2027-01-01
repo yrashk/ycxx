@@ -64,6 +64,9 @@ set_tests_properties(daemon.c23_block_enumerators PROPERTIES LABELS "daemon;comp
 add_test(NAME daemon.c23_double_addresses
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_double_addresses.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_double_addresses PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_member_boundaries
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_member_boundaries.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_member_boundaries PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_double_elements
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_double_elements.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_double_elements PROPERTIES LABELS "daemon;compat")
