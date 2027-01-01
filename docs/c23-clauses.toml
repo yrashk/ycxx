@@ -48,6 +48,8 @@ title = "Program structure"
 scope = "leaf"
 owner = 3419
 tests = [
+  "returned-callback-abi/direct-caller/apply.run.c",
+  "returned-callback-abi/direct-provider/apply.run.c",
   "opaque-pointer-objects/ordered/extern.run.c",
   "ordered-enums/enum-provider/echo.run.c",
   "ordered-enums/int-provider/echo.run.c",
@@ -2991,6 +2993,9 @@ scope = "leaf"
 owner = 3419
 related = [3421, 3424]
 tests = [
+  "returned-callback-abi/arity.reject.c",
+  "returned-callback-abi/direct-caller/apply.run.c",
+  "returned-callback-abi/direct-provider/apply.run.c",
   "ordered-enums/enum-provider/echo.run.c",
   "ordered-enums/int-provider/echo.run.c",
   "byte-range/discard-byte-const.reject.c",
