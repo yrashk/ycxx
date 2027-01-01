@@ -1150,6 +1150,13 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined", "unspecified"]
 tests = [
+  "enum-parameter-definitions/after.run.c",
+  "enum-parameter-definitions/before.run.c",
+  "enum-parameter-definitions/bridge-clang.accept.c",
+  "enum-parameter-definitions/bridge-gcc.reject.c",
+  "enum-parameter-definitions/bridge-spec.reject.c",
+  "enum-parameter-definitions/distinct.reject.c",
+  "enum-parameter-definitions/integer-first.run.c",
   "block-array/alias.run.c",
   "block-array/first.run.c",
   "block-array/inherited.run.c",
@@ -10300,6 +10307,13 @@ scope = "leaf"
 owner = 3419
 tags = ["unspecified"]
 tests = [
+  "enum-parameter-definitions/after.run.c",
+  "enum-parameter-definitions/before.run.c",
+  "enum-parameter-definitions/bridge-clang.accept.c",
+  "enum-parameter-definitions/bridge-gcc.reject.c",
+  "enum-parameter-definitions/bridge-spec.reject.c",
+  "enum-parameter-definitions/distinct.reject.c",
+  "enum-parameter-definitions/integer-first.run.c",
   "declarations/array-record-parameters/caller.run.c",
   "declarations/array-record-parameters/packed-caller.run.c",
   "declarations/array-record-parameters/packed-check.run.c",

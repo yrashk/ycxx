@@ -476,9 +476,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     functions.note_use(name, {source_item, token});
     if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
   };
-  // Both a file initializer and a function body see the same prior
-  // declaration, including the first visible nominal enum signature.
+  // N3096 §6.2.7/4. A use captures the current composite. Updating
+  // lookup never mutates a prior call or the written definition.
+  std::unordered_map<ast::NameId, ast::DeclSema> composite_functions;
   const auto prior_function = [&](ast::NameId callee) -> const ast::DeclSema* {
+    if (const auto it = composite_functions.find(callee); it != composite_functions.end()) return &it->second;
     const auto prior = functions.lookup(callee);
     if (!prior) return nullptr;
     const auto site = prior->first_enum_component.value_or(prior->first);
@@ -918,7 +920,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         group && found != enum_integers.end() && ast::cv_of(type) == ast::Cv::none &&
             (found->second.tagless || found->second.compatible == types.builtin(ast::Builtin::int_))
             ? std::optional{found->second.compatible} : std::nullopt,
-        group && group->first_distinct ? std::optional{group->first_distinct->at.offset} : std::nullopt};
+        group && group->first_distinct && !signed_integer_signature(in, group->visible.type, signature_integer)
+            ? std::optional{group->first_distinct->at.offset} : std::nullopt};
   };
   const bool native_layout = target.triple == ast::x86_64_linux.triple || target.triple == ast::aarch64_linux.triple ||
                              target.triple == ast::aarch64_darwin.triple;
@@ -2366,10 +2369,15 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         in.intern_seq(std::span<const ast::TemplateParamSema>{})};
 
     // The current function's name is visible in its body (N3096 and N3220 §6.2.1/7).
-    // Expose a nominal spelling whenever one is visible. A mixed group
-    // must not bypass the enum checks via its first integer declaration.
+    const bool composed = group->first_distinct && group->first_enum_component &&
+                          signed_integer_signature(in, group->visible.type, signature_integer);
+    if (composed) {
+      auto visible = declaration;
+      visible.type = group->visible.type;
+      composite_functions.insert_or_assign(name, visible);
+    }
     auto lookup = [&](ast::NameId callee) -> const ast::DeclSema* {
-      if (callee == name) return &declaration;
+      if (callee == name && !composed) return &declaration;
       return prior_function(callee);
     };
     std::optional<FunctionDefinition> body;
