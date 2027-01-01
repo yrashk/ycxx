@@ -913,10 +913,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   // The type of a stored integer is independent of which enum
   // representations the direct function ABI currently admits.
   const auto object_integer = [&](ast::QualType type) { return compatible_integer(type, true); };
-  const auto signature_integer = [&](ast::QualType type) -> std::optional<ast::QualType> {
+  const auto direct_integer = [&](ast::QualType type) -> std::optional<ast::QualType> {
     auto rep = object_integer(type);
-    if (rep == types.builtin(ast::Builtin::int_) || rep == types.builtin(ast::Builtin::unsigned_int)) return rep;
+    if (rep == types.builtin(ast::Builtin::short_) || rep == types.builtin(ast::Builtin::int_) ||
+        rep == types.builtin(ast::Builtin::unsigned_int)) return rep;
     return std::nullopt;
+  };
+  // §6.7.6.3. Direct short parameters and results do not extend
+  // the supported pointer, object composite or local enum forms.
+  const auto signature_integer = [&](ast::QualType type) {
+    auto rep = direct_integer(type);
+    return rep == types.builtin(ast::Builtin::short_) ? std::nullopt : rep;
   };
   // N3096 §§6.2.3, 6.7.2.3. Fields, results and local declarations
   // share tag lookup. Each context checks the compatible type separately.
@@ -935,7 +942,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // argument conversions as a tagless enum with that representation.
     // Result conversions and mixed prototype checks remain separate.
     return EnumCallResult{
-        group && ast::cv_of(type) == ast::Cv::none ? signature_integer(type) : std::nullopt,
+        group && ast::cv_of(type) == ast::Cv::none ? direct_integer(type) : std::nullopt,
         group && group->first_distinct && !signed_integer_signature(in, group->visible.type, signature_integer)
             ? std::optional{group->first_distinct->at.offset} : std::nullopt};
   };
@@ -1976,7 +1983,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto base = record_pointer(in, type) ? ast::pointee_of(in, type) : type;
       // N3096 §§6.7.6.3 and 6.7.8. In direct declarations a named
       // union or enum alias and its tag designate the same parameter type.
-      if (!signature_integer(type) && !struct_referent(base, allow_grouped_callback) &&
+      if (!direct_integer(type) && !struct_referent(base, allow_grouped_callback) &&
           !(allow_grouped_callback && named_record_kind(type) == kw_union))
         return std::nullopt;
       return alias->second.at.offset;
@@ -1986,7 +1993,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // for a result. An enum is neither a class nor a typedef use.
       if (kind(token - 1) == kw_enum) {
         const auto tag = visible_enum(token);
-        if (!tag || !signature_integer(tag->type)) return std::nullopt;
+        if (!tag || !direct_integer(tag->type)) return std::nullopt;
         return PrototypeStructBinding{tag->type, result.enum_tag_uses.back().second};
       }
       return prototype_struct(token, kind(token - 1));
@@ -2406,7 +2413,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (!nothrow_tokens.empty()) nothrow = ast::Loc{source_item, nothrow_tokens.front()};
     const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
                                           storage, definition, nothrow, gnu_purity, asm_label},
-                                         LookupEnumInteger{signature_integer}, va_list_parameter, AdmitsRecordParameter{admits_record});
+                                         LookupEnumInteger{direct_integer}, va_list_parameter, AdmitsRecordParameter{admits_record});
     if (!group) {
       const auto& error = group.error();
       const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
@@ -3698,7 +3705,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // declaration. Only scalar initialization uses its representation.
       const bool scalar_enum = enum_alias && kind(pos) == identifier &&
                                (declarator_end(pos + 1) || kind(pos + 1) == equal);
-      if (enum_alias && !scalar_enum && !signature_integer(base_type))
+      if (enum_alias && !scalar_enum && !(direct ? direct_integer(base_type) : signature_integer(base_type)))
         return failure(pos, unsupported_enum_declarator);
       const bool enum_object = enum_alias && !direct && ast::cv_of(in.canonical(base_type)) == ast::Cv::none &&
                                (scalar_enum || pointer_object(pos));
@@ -4557,7 +4564,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::record_store_operator)
       return "C record pointer first assignment requires '='";
     if (*problem == IntExpressionProblem::unsupported_enum_call_result)
-      return "C enum call requires an unqualified result compatible with int";
+      return "C enum call requires an unqualified result compatible with int or short";
     if (*problem == IntExpressionProblem::mixed_enum_call_prototypes)
       return "mixed C enum calls require an int-compatible result and at most one int-compatible parameter";
     if (*problem == IntExpressionProblem::expected_enum_guard_equality)

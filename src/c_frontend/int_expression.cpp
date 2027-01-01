@@ -996,9 +996,14 @@ private:
     // N3096 §§6.3.1.1, 6.8.6.4. A signed enum contributes its
     // promoted value to an integer return expression. Preserve the
     // nominal call itself and any more local assignment destination.
+    const auto short_type = ast::builtin(in_, ast::Builtin::short_);
+    const auto signed_formal = [&](std::optional<ast::QualType> rep) {
+      return rep == int_type || rep == short_type;
+    };
     const bool integer_operand = returning_int_ && !enum_result && !enum_guard &&
         in_.types.is<ast::TEnum>(fn.ret) && calls_->lookup_enum_integer &&
-        signed_integer_signature(in_, type, *calls_->lookup_enum_integer);
+        (signed_integer_signature(in_, type, *calls_->lookup_enum_integer) ||
+         (calls_->object_integer && (*calls_->object_integer)(fn.ret) == short_type));
     const bool enum_call = !indirect && begin == designator.token && calls_->enum_call &&
                            (enum_guard || enum_result || integer_operand || discarded_root_ == begin) &&
                            in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
@@ -1009,9 +1014,10 @@ private:
                           std::nullopt, std::nullopt, result.distinct);
       // N3096 §§6.7.2.2, 6.8.6.4. A matching destination supplies
       // its nominal type. Other uses check the group at the call site.
-      const auto integer = enum_result && calls_->lookup_enum_integer && ast::cv_of(fn.ret) == ast::Cv::none
-          ? (*calls_->lookup_enum_integer)(fn.ret) : result.argument_integer;
-      if (integer != int_type) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
+      const auto& lookup = calls_->object_integer ? calls_->object_integer : calls_->lookup_enum_integer;
+      const auto integer = enum_result && lookup && ast::cv_of(fn.ret) == ast::Cv::none
+          ? (*lookup)(fn.ret) : result.argument_integer;
+      if (!signed_formal(integer)) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2, 6.5.16.1. Only the direct callee supplying
     // this store can return a record pointer. Argument calls have
@@ -1073,6 +1079,7 @@ private:
         const auto parameter_type = in_.canonical(param);
         const bool record = in_.types.is<ast::TClass>(parameter_type);
         const bool enumeration = in_.types.is<ast::TEnum>(parameter_type);
+        bool signed_enum_argument = false;
         // structure_value checks the designator for a by-value structure.
         // N3096 §§6.5.2.2, 6.5.3.4. A size or product is a full
         // assignment-expression. Use the direct call parser and its
@@ -1104,10 +1111,11 @@ private:
             return Expression(std::unexpect, begin, IntExpressionProblem::mixed_enum_call_prototypes,
                               std::nullopt, std::nullopt, formal.distinct);
           if (!formal.argument_integer) return fail(designator.token, unsupported_prototype);
+          signed_enum_argument = signed_formal(formal.argument_integer);
           const bool literal = kind() == Tk::int_lit ||
               (kind() == Tk::minus && at + 1 < end_ && region_.tokens[at + 1].kind == Tk::int_lit);
           if (kind() != Tk::l_paren && kind() != Tk::identifier && kind() != Tk::star &&
-              !(formal.argument_integer == int_type && literal))
+              !(signed_enum_argument && literal))
             return fail(at, unsupported_argument);
         } else if (!pointer_param && !admitted_integer_value(in_, param)) {
           return fail(designator.token, unsupported_prototype);
@@ -1178,8 +1186,7 @@ private:
             return fail(at, unsupported_argument);
           const auto type = ast::without_cv(local.type);
           if (!in_.same_type(type, parameter_type) &&
-              !(in_.same_type(type, int_type) && calls_->lookup_enum_integer &&
-                (*calls_->lookup_enum_integer)(parameter_type) == int_type)) return fail(at, unsupported_argument);
+              !(in_.same_type(type, int_type) && signed_enum_argument)) return fail(at, unsupported_argument);
           ++pos_;
           arg_depth = 1;
           const auto value = integer_object_value(int_local_designator(builder_, local.type, *slot), type);
@@ -1998,6 +2005,9 @@ private:
         // even with no update. _Generic restores the selected arm's count.
         if (!unevaluated_ && sema::Types::is_volatile(type)) ++effects_;
         const auto local = int_local_designator(builder_, type, *index);
+        if (enum_result_site_ && enum_result_site_->first == pos_ - 1 && pos_ == end_ &&
+            in_.same_type(enum_result_site_->second, ast::without_cv(type)))
+          return integer_object_value(local, enum_result_site_->second);
         return in_.types.is<ast::TEnum>(ast::without_cv(type)) ? enum_designator(local) : Expression{local};
       }
       case Tk::int_lit: {
