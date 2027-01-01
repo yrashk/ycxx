@@ -3673,10 +3673,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // A direct pointer result can use the same complete tagless
       // referent as a parameter (N3096 §§6.7.6.1, 6.7.8/3).
       const bool direct = (kind(pos) == identifier && kind(pos + 1) == l_paren) || grouped_function_name(pos);
-      if (enum_tag && (!direct || !in.same_type(object_type, **type)))
-        return failure(pos, unsupported_enum_declarator);
-      if (return_enum_typedef) {
-        if (!direct) return failure(pos, unsupported_enum_declarator);
+      // N3096 §§6.7.2.2, 6.9.2. A visible enum is also an object
+      // specifier. Retain its nominal type through tentative storage.
+      const bool enum_object = enum_alias && !direct && kind(pos) == identifier &&
+                               declarator_end(pos + 1) && ast::cv_of(in.canonical(base_type)) == ast::Cv::none;
+      if (enum_alias && !direct && !enum_object) return failure(pos, unsupported_enum_declarator);
+      if (enum_object && return_enum_typedef && declarator == first)
+        result.record_type_uses.emplace_back(return_enum_typedef->use_token, return_enum_typedef->declaration_token);
+      if (return_enum_typedef && direct) {
         // N3096 §6.7.6.3/4. Check even inherited qualifiers before
         // prototype normalization can erase them.
         if (ast::cv_of(in.canonical(object_type)) != ast::Cv::none)
@@ -3885,7 +3889,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto canonical = in.canonical(object_type);
       // N3096 §§6.7.8, 6.9.2. Admit callback typedef objects without
       // admitting function pointers to the object arithmetic domain.
-      if (!array && !bare_pointer && !literal_pointer && !record_object && !callback &&
+      if (!array && !bare_pointer && !literal_pointer && !record_object && !enum_object && !callback &&
           !admitted_scalar_object(in, canonical))
         return failure(pos, unsupported_declarator);
       // Mixed linkage in one TU is undefined, not a constraint (§6.2.2/7).

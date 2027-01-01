@@ -1948,6 +1948,10 @@ private:
           if (!calls_ || !calls_->lookup_object) return failure(index.error());
           const auto object = (*calls_->lookup_object)(name);
           if (!object) return failure(unresolved_identifier);
+          if (in_.types.is<ast::TEnum>(ast::without_cv(object->info.type))) {
+            ++pos_;
+            return enum_designator({builder_.add(*object, 1), object->info.type, object->info.category});
+          }
           // N3096 §6.3.2.1/3. File and block arrays use the same decay.
           // measure_value still checks the source-point bound before decay.
           if (ast::is_array(in_, object->info.type))
@@ -1987,15 +1991,7 @@ private:
         // even with no update. _Generic restores the selected arm's count.
         if (!unevaluated_ && sema::Types::is_volatile(type)) ++effects_;
         const auto local = int_local_designator(builder_, type, *index);
-        if (!in_.types.is<ast::TEnum>(type)) return local;
-        // N3096 §§6.3.1.1, 6.3.2.1/2. A direct assignment designates
-        // the enum object. Only a read converts to its compatible integer.
-        if (calls_->lookup_enum_integer)
-          if (const auto integer = (*calls_->lookup_enum_integer)(ast::without_cv(type))) {
-            if (discarded_root_ == pos_ - 1 && kind() == Tk::equal) return local;
-            return integer_object_value(local, integer);
-          }
-        return failure_at(pos_ - 1, unsupported_identifier_operand);
+        return in_.types.is<ast::TEnum>(ast::without_cv(type)) ? enum_designator(local) : Expression{local};
       }
       case Tk::int_lit: {
         const auto& literal = region_.literal(region_.tokens[pos_]);
@@ -2410,6 +2406,17 @@ private:
         (generic_controller_ && address_name_ == begin) ||
         ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
     return integer_object_value(field, member->enum_integer);
+  }
+
+  // N3096 §§6.3.2.1, 6.5.16. File and block enum objects share
+  // the same assignment conversion. Only a read needs the integer value.
+  Expression enum_designator(IntExpression object) {
+    if (calls_ && calls_->lookup_enum_integer)
+      if (const auto integer = (*calls_->lookup_enum_integer)(ast::without_cv(object.type))) {
+        if (assignment_site_ == pos_ - 1 && kind() == Tk::equal) return object;
+        return integer_object_value(object, integer);
+      }
+    return failure_at(pos_ - 1, IntExpressionProblem::unsupported_identifier_operand);
   }
 
   IntExpression integer_object_value(IntExpression object, std::optional<ast::QualType> underlying = {}) {
@@ -3708,10 +3715,10 @@ private:
       // Both lookups checked the compatible integer type. Keep the
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
-      const bool enum_store = simple && (member || local) && in_.types.is<ast::TEnum>(type);
+      const bool global = ast::kind_of(value->node) == ast::Nodes::index_of<ast::DeclRef>();
+      const bool enum_store = simple && (member || local || global) && in_.types.is<ast::TEnum>(type);
       const bool callback_store = callback_pointer(type) &&
                                   (field_store || (simple && (local || dereferenced_slot(*value))));
-      const bool global = ast::kind_of(value->node) == ast::Nodes::index_of<ast::DeclRef>();
       const bool link_store = simple && record_pointer(in_, type) &&
                               (member || local || global || dereferenced_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
