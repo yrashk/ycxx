@@ -22,7 +22,8 @@ TESTS = Path(__file__).resolve().parents[1]
 if __name__ == '__main__':
     sys.path.insert(0, str(TESTS.parent))
 from tests.driver.discover import C23_ROOTS, directives_of, kind_of
-from tests.driver.kinds import ANGLED_INCLUDE, QUOTED_INCLUDE, expected_errors, verdict_problems, with_headers
+from tests.driver.kinds import (ANGLED_INCLUDE, QUOTED_INCLUDE, c23_ordered_inputs, expected_errors,
+                                verdict_problems, with_headers)
 
 TARGETS = ('x86_64-pc-linux-gnu', 'aarch64-unknown-linux-gnu', 'arm64-apple-darwin')
 MODES = ('spec', 'gcc', 'clang')
@@ -69,7 +70,11 @@ def manifest(root):
             continue
         data = read_input(root, rel)
         hashes[rel.as_posix()] = sha256(data).hexdigest()
-        for header in QUOTED_INCLUDE.findall(data.decode('utf-8')):
+        text = data.decode('utf-8')
+        if rel.suffix == '.c' and kind_of(rel) in STAGES:
+            for companion, _ in c23_ordered_inputs(root / rel, directives_of(text)):
+                pending.append(rel.with_name(companion.name))
+        for header in QUOTED_INCLUDE.findall(text):
             pending.append(rel.parent / header)
     return dict(sorted(hashes.items()))
 
@@ -97,7 +102,8 @@ def fixtures(root, hashes):
         if path.suffix != '.c' or kind not in STAGES:
             continue
         text = path.read_text(encoding='utf-8')
-        flags = shlex.split(' '.join(directives_of(text).get('FLAGS', [])))
+        directives = directives_of(text)
+        flags = shlex.split(' '.join(directives.get('FLAGS', [])))
         selectors = [flag for flag in flags if flag.startswith('-fcompat=')]
         profile = selectors[0].removeprefix('-fcompat=') if selectors else None
         if selectors:
@@ -106,12 +112,19 @@ def fixtures(root, hashes):
             flags.remove(selectors[0])
         if set(flags) - {'-pedantic-errors', '-Werror', '-D_POSIX_C_SOURCE=200809L'}:
             raise ValueError(f'unhandled flags for {name}: {flags}')
-        markers = expected_errors(with_headers(path, flags), compiler='ycxx', standard='c23')
-        if bool(markers) != (kind == 'reject'):
-            raise ValueError(f'inconsistent diagnostic markers: {name}')
-        if not ANGLED_INCLUDE.search(text):
-            flags.append('-nostdinc')
-        yield name, kind, flags, markers, profile
+        # N3096 §5.1.1.1. Each separately translated source contributes
+        # a syntax check and an object. The manifest supplies the flags.
+        units = c23_ordered_inputs(path, directives)
+        sources = [path.with_name(unit.name) for unit, role in units if role is None] if units else [path]
+        for source in sources:
+            source_name = source.relative_to(root).as_posix()
+            markers = expected_errors(with_headers(source, flags), compiler='ycxx', standard='c23',
+                                      pp_literals=bool(units))
+            if bool(markers) != (kind == 'reject'):
+                raise ValueError(f'inconsistent diagnostic markers: {source_name}')
+            content = text if source == path else source.read_text(encoding='utf-8')
+            options = flags if ANGLED_INCLUDE.search(content) else [*flags, '-nostdinc']
+            yield source_name, kind, options, markers, profile
 
 
 def signature(blob, target):

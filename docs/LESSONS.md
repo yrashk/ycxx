@@ -2896,6 +2896,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   separate translations. Record typographic changes in the runnable adaptation and
   preserve the archived spelling. [#3772](https://github.com/yrashk/ycxx/issues/3772)
 
+- **A multi-source fixture must exercise the link.** In #3448 the C23
+  fixture reused the ordered driver path to compile each source to an
+  object. Removing the provider from the manifest left the caller valid
+  and made the link fail at its unresolved symbol.
+
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned

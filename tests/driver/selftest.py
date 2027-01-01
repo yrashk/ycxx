@@ -307,6 +307,106 @@ class C23Fixtures(unittest.TestCase):
         quoted = r'"\u00F8" u8"ø"'
         self.assertEqual(pp_tokens.spellings(quoted, standard='c23'), [r'"\u00F8"', 'u8"ø"'])
 
+    def test_ordered_c23_translation_units(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            root = folder / 'program.run.c'
+            sources = ['caller.c', 'provider.c']
+            for name in sources:
+                (folder / name).touch()
+            root.write_text(''.join(f'// DRAFT-UNIT: {name}\n' for name in sources))
+            test = discover.Test('own/c23/program.run.c', root, 'own', 'run',
+                                 discover.directives_of(root.read_text()))
+            self.assertEqual(kinds.draft_units(test), [(folder / name, None) for name in sources])
+            for name in sources:
+                self.assertEqual(state.affected([f'tests/own/c23/{name}'], [test])[0], [test])
+            (folder / 'provider.c').unlink()
+            self.assertEqual(state.affected(['tests/own/c23/provider.c'], [test])[0], [test])
+            (folder / 'provider.c').touch()
+            header = folder / 'api.h'
+            header.touch()
+            test.directives['DRAFT-UNIT'].append('api.h @include')
+            self.assertEqual(kinds.draft_units(test)[-1], (header, '@include'))
+            self.assertEqual(state.affected(['tests/own/c23/api.h'], [test])[0], [test])
+            (folder / 'alias.h').symlink_to(header)
+            test.directives['DRAFT-UNIT'][-1] = 'alias.h @include'
+            with self.assertRaisesRegex(kinds.Unresolved, 'must name a .h textual header directly'):
+                kinds.draft_units(test)
+            test.directives['DRAFT-UNIT'].pop()
+            for declaration in ('provider.c module_name', 'api.h @header'):
+                test.directives['DRAFT-UNIT'][1] = declaration
+                with self.assertRaisesRegex(kinds.Unresolved, 'C23 DRAFT-UNIT expects a .c source'):
+                    kinds.draft_units(test)
+            alias = folder / 'alias.c'
+            (folder / 'provider.cpp').touch()
+            test.directives['DRAFT-UNIT'][1] = 'provider.cpp'
+            with self.assertRaisesRegex(kinds.Unresolved, 'must name a sibling .c basename'):
+                kinds.draft_units(test)
+            test.directives['DRAFT-UNIT'][1] = alias.name
+            for target in ('provider.cpp', 'provider.c'):
+                alias.symlink_to(folder / target)
+                with self.assertRaisesRegex(kinds.Unresolved, 'must name a .c source directly'):
+                    kinds.draft_units(test)
+                alias.unlink()
+
+    def test_ordered_c23_link_uses_declared_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            root = repo / 'ordered.run.c'
+            sources = ['provider.c', 'caller.c']
+            for source in sources:
+                (repo / source).touch()
+            (repo / 'provider.c').write_text('char const *example = "//! error";\n')
+            (repo / 'api.h').touch()
+            test = discover.Test('own/c23/ordered.run.c', root, 'own', 'run',
+                                 {'DRAFT-UNIT': [*sources, 'api.h @include'], 'FLAGS': ['-I inc -L libs']})
+            cut = toolchain.Compiler('ycxx', 'ycxx', {'run'}, standard='c23')
+            ctx = kinds.Ctx(repo, cut, {'ycxx': cut}, 'clang', repo / 'work', 1)
+            commands = []
+
+            def record_command(_, step, argv, timeout, *, cwd):
+                commands.append((step, argv))
+                if step == 'link':
+                    self.assertEqual(cwd, repo.resolve())
+                    self.assertIn('libs', argv)
+                if step.startswith('compile '):
+                    self.assertEqual(cwd, repo.resolve())
+                    self.assertIn('inc', argv)
+                    Path(argv[argv.index('-o') + 1]).touch()
+                return Run(0, '', '', 0)
+
+            with mock.patch.object(kinds, 'run', side_effect=record_command):
+                code, output, _ = kinds.execute(test, ctx)
+            self.assertEqual(code, 'PASS', output)
+            self.assertEqual([step for step, _ in commands], ['compile provider.c', 'compile caller.c', 'link', 'run'])
+            self.assertTrue(all(argv[1] == '-std=c23' for _, argv in commands[:-1]))
+            self.assertEqual([Path(arg).name for arg in commands[2][1] if Path(arg).suffix == '.o'],
+                             ['provider.o', 'caller.o'])
+
+            # A successful compiler exit alone cannot satisfy the object contract.
+            with mock.patch.object(kinds, 'run', return_value=Run(0, '', '', 0)) as run:
+                code, output, _ = kinds.execute(test, ctx)
+            self.assertEqual(code, 'UNRESOLVED', output)
+            self.assertIn('compile provider.c did not produce an object', output)
+            run.assert_called_once()
+
+    def test_ordered_c23_rejects_other_inputs_before_compiling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / 'caller.c').touch()
+            (repo / 'peer.c').touch()
+            compiler = toolchain.Compiler('gcc', 'gcc', {'run', 'syntax'}, standard='c23')
+            ctx = kinds.Ctx(repo, compiler, {'gcc': compiler}, 'gcc', repo / 'work', 1)
+            for kind, extra in [('accept', {}), ('run', {'PEER': ['peer.c']}),
+                                ('run', {'FLAGS': ['peer.c']}), ('run', {'FLAGS': ['-std=c17']})]:
+                with self.subTest(kind=kind, extra=extra), mock.patch.object(kinds, 'run') as run:
+                    path = repo / f'ordered.{kind}.c'
+                    test = discover.Test('own/c23/' + path.name, path, 'own', kind,
+                                         {'DRAFT-UNIT': ['caller.c'], **extra})
+                    code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, 'UNRESOLVED', output)
+                    run.assert_not_called()
+
     def test_fixture_flags_cannot_switch_dialect(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
