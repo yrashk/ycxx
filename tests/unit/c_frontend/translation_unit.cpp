@@ -4791,6 +4791,8 @@ void file_scope_extern_pointer_objects() {
              std::pair{std::string_view{"struct A; typedef int slot; extern struct A slot;"}, Problem::object_name_conflict},
              std::pair{std::string_view{"typedef struct End Handle; struct Other; extern Handle *slot; "
                                         "extern struct Other *slot;"}, Problem::incompatible_object_type},
+             std::pair{std::string_view{"typedef struct End Handle; typedef Handle *HandlePtr; extern HandlePtr slot; "
+                                        "extern struct Other *slot;"}, Problem::incompatible_object_type},
              std::pair{std::string_view{"typedef struct End Handle; extern const Handle *slot; extern Handle *slot;"},
                        Problem::incompatible_object_type},
              std::pair{std::string_view{"typedef struct End Handle; int slot(void); extern Handle *slot;"},
@@ -4885,6 +4887,17 @@ void file_scope_extern_pointer_objects() {
       const auto unit = analyze(words.region);
       check(words.diags.empty() && !unit && words.region.site(unit.error().at.offset).offset == text.find(op), text);
     }
+    {
+      constexpr std::string_view text = "typedef struct End Handle; typedef Handle *HandlePtr; extern HandlePtr slot;";
+      const auto words = pp::preprocess(session, text, file);
+      const auto unit = analyze(words.region);
+      check(words.diags.empty() && unit && !unit->records.empty() && unit->objects.size() == 1 &&
+            in.types.is<ast::TClass>(unit->records.front().type) &&
+            in.canonical(unit->objects.front().type) == ast::pointer_to(in, unit->records.front().type) &&
+            unit->objects.front().linkage == ast::Linkage::external && !unit->objects.front().first_tentative &&
+            !unit->objects.front().initializer && words.region.site(unit->objects.front().first_token).offset ==
+                text.find("slot"), text);
+    }
     for (const std::string_view deferred : {
              "struct End; struct End slot = {};",
              "struct End; extern struct End slot[2];",
@@ -4892,7 +4905,6 @@ void file_scope_extern_pointer_objects() {
              "typedef struct End Handle; extern Handle **slot;",
              "typedef struct End Handle; extern Handle *slot = nullptr;",
              "typedef struct End Handle; extern Handle *slot[2];",
-             "typedef struct End Handle; typedef Handle *HandlePtr; extern HandlePtr slot;",
          }) {
       const auto outside = pp::preprocess(session, deferred, file);
       check(!analyze(outside.region), deferred);
