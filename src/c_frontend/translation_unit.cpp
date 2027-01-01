@@ -3088,9 +3088,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     };
     if (named_enum && kind(pos + 2) == semi)
       return failure(pos + 1, unsupported_enum_declarator);
+    const FileScopeEnum* repeated = nullptr;
     if (ordinary_definition) {
-      if (const auto prior = file_tags.find(name_at(pos + 1)); prior != file_tags.end())
-        return failure(pos + 1, unsupported_repeated_enum_definition, ast::Loc{source_item, prior->second.first});
+      if (const auto prior = file_tags.find(name_at(pos + 1)); prior != file_tags.end()) {
+        repeated = &result.enums[*prior->second.enum_index];
+        if (repeated->record.fixed)
+          return failure(pos + 1, incompatible_fixed_enum_base, ast::Loc{source_item, prior->second.first});
+      }
     }
     FileScopeEnum* fixed = nullptr;
     if (named_enum && kind(pos + 2) == colon) {
@@ -3140,10 +3144,30 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!fixed) pos = enum_token + (ordinary_definition ? 3 : 2);
       auto scope = file_scope;
       scope.lookup_enumerator = LookupIntEnumerator{initializer_enumerator};
-      const auto publish = [&](ast::NameId name, FileScopeEnumeratorSource entry) {
-        enumerator_names.emplace(name, entry);
+      // N3096 §§6.2.7/1, 6.7.2.3/1,4,7. Match by name, not position.
+      // Parse a second list without publishing new entities or replacing
+      // the first definition's source sites, even on a failed comparison.
+      std::unordered_map<ast::NameId, std::optional<u32>> members;
+      if (repeated)
+        for (const auto& entry : repeated->record.enumerators) members.emplace(entry.name, std::nullopt);
+      const auto previous = [&](ast::NameId name) -> std::optional<ast::Loc> {
+        if (const auto it = members.find(name); it != members.end()) {
+          if (it->second) return ast::Loc{source_item, *it->second};
+          return std::nullopt;
+        }
+        return prior_ordinary(name);
       };
-      auto parsed = read_enumerators(pos, u32(tokens.size() - 1), fixed, scope, prior_ordinary, publish);
+      bool matches = true;
+      const auto publish = [&](ast::NameId name, FileScopeEnumeratorSource entry) {
+        if (!repeated) {
+          enumerator_names.emplace(name, entry);
+          return;
+        }
+        auto [it, added] = members.try_emplace(name);
+        it->second = entry.token;
+        if (added || entry.value != enumerator_names.at(name).value) matches = false;
+      };
+      auto parsed = read_enumerators(pos, u32(tokens.size() - 1), fixed, scope, previous, publish);
       if (!parsed) return std::unexpected(parsed.error());
       const auto& pending = *parsed;
       const auto int_type = types.builtin(ast::Builtin::int_);
@@ -3157,6 +3181,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(pos, fixed ? unsupported_fixed_enum_declarator : unsupported_enum_declarator);
       ++pos;
 
+      if (repeated) {
+        if (!matches || pending.size() != repeated->record.enumerators.size())
+          return failure(enum_token + 1, incompatible_enum_definition, ast::Loc{source_item, *repeated->definition_token});
+        result.enum_tag_uses.emplace_back(enum_token + 1, *repeated->tag_token);
+        continue;
+      }
       if (!fixed) {
         const auto tag = ordinary_definition ? std::optional<u32>{enum_token + 1} : std::nullopt;
         const auto entity = [&] {
@@ -4019,7 +4049,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_fixed_enum_base: return "unsupported C fixed enum underlying type specifier";
       case invalid_fixed_enum_base: return "C fixed enum underlying type must be an integer type other than an enum or _BitInt";
       case incompatible_fixed_enum_base: return "incompatible underlying type in a C fixed enum redeclaration";
-      case unsupported_repeated_enum_definition: return "repeated C enum definitions are unsupported";
+      case incompatible_enum_definition: return "incompatible definition of C enum tag";
       case duplicate_fixed_enum_definition: return "redefinition of C fixed enum tag";
       case fixed_enumerator_out_of_range: return "C enumerator value is not representable in the fixed underlying type";
       case fixed_enumerator_successor_overflow: return "implicit C enumerator exceeds the fixed underlying type";
