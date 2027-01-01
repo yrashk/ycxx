@@ -3119,11 +3119,11 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     // N3096 §§6.7.2.2–3. Tag identity is independent of the
     // representation selected from the enumerator values in this revision.
-    const bool named_enum = kind(pos) == kw_enum && kind(pos + 1) == identifier;
+    const bool named_enum = key == kw_enum && kind(type_keyword + 1) == identifier;
+    const bool enum_typedef = key == kw_enum && type_keyword != pos;
     // N3096 §§6.7.2.3, 6.7.8. A leading typedef changes only
     // the trailing declarator, not the tag or its enumerators.
-    const bool ordinary_definition = key == kw_enum && kind(type_keyword + 1) == identifier &&
-                                     kind(type_keyword + 2) == l_brace;
+    const bool ordinary_definition = named_enum && kind(type_keyword + 2) == l_brace;
     const auto declare_enum_tag = [&](u32 token) {
       const auto tag = name_at(token);
       const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.enum_tag"), owner), in.names.fp(tag));
@@ -3132,8 +3132,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       file_tags.emplace(tag, FileTag{entity, token, kw_enum, result.enums.size()});
       return entity;
     };
-    if (named_enum && kind(pos + 2) == semi)
-      return failure(pos + 1, unsupported_enum_declarator);
+    if (named_enum && kind(type_keyword + 2) == semi)
+      return failure(type_keyword + 1, unsupported_enum_declarator);
     const FileScopeEnum* repeated = nullptr;
     if (ordinary_definition) {
       if (const auto prior = file_tags.find(name_at(type_keyword + 1)); prior != file_tags.end()) {
@@ -3143,10 +3143,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       }
     }
     FileScopeEnum* fixed = nullptr;
-    if (named_enum && kind(pos + 2) == colon) {
-      const auto tag_token = pos + 1;
+    if (named_enum && kind(type_keyword + 2) == colon) {
+      const auto tag_token = type_keyword + 1;
       const auto tag = name_at(tag_token);
-      pos += 3;
+      pos = type_keyword + 3;
       const auto base = pos;
       BuiltinSpecifiers specifiers;
       while (specifiers.add(kind(pos), pos)) ++pos;
@@ -3156,6 +3156,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!*written) return failure(base, unsupported_fixed_enum_base);
       const auto builtin = ast::builtin_of(in, **written);
       if (!builtin || !ast::is_integral(*builtin)) return failure(base, invalid_fixed_enum_base);
+      // N3096 §6.7.2.2/6,20. An explicit base without a body is
+      // permitted only on a standalone tag declaration.
+      if (enum_typedef && kind(pos) != l_brace)
+        return failure(type_keyword + 2, unsupported_fixed_enum_declarator);
       if (kind(pos) != semi && kind(pos) != l_brace) return failure(pos, unsupported_fixed_enum_declarator);
 
       // N3096 §§6.7.2.2/5–7,15, 6.7.2.3/6. The first fixed declaration
@@ -3167,7 +3171,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           return failure(tag_token, incompatible_fixed_enum_base, ast::Loc{source_item, earlier->second.first});
       } else {
         const auto entity = declare_enum_tag(tag_token);
-        result.enums.push_back({.type = types.enum_type(entity), .enum_token = begin,
+        result.enums.push_back({.type = types.enum_type(entity), .enum_token = type_keyword,
                                 .record = {.fixed = true, .underlying = underlying, .promotion = {}, .enumerators = {}},
                                 .sources = {}, .tag_token = tag_token});
         fixed = &result.enums.back();
@@ -3183,7 +3187,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       ++pos;
     }
     if (fixed || ordinary_definition || (key == kw_enum && kind(type_keyword + 1) == l_brace)) {
-      const bool has_alias = !fixed && type_keyword != pos;
       const u32 enum_token = type_keyword;
       if (!native_layout) return failure(enum_token, unsupported_enum_target);
       if (!fixed) pos = enum_token + (ordinary_definition ? 3 : 2);
@@ -3225,7 +3228,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto int_type = types.builtin(ast::Builtin::int_);
       const auto constant_type = fixed ? fixed->type : int_type;
       std::optional<u32> alias_token;
-      if (has_alias) {
+      if (enum_typedef) {
         if (kind(pos) != identifier) return failure(pos, unsupported_enum_declarator);
         alias_token = pos++;
       }
@@ -3278,7 +3281,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §§6.2.1/7, 6.7.2.3/9, 6.7.8/3. Only the completed
       // declarator introduces a synonym for this fresh nominal type.
       if (alias_token) {
-        const auto bound = declare_alias(*alias_token, enumeration.type, !ordinary_definition);
+        const auto bound = declare_alias(*alias_token, enumeration.type, !named_enum);
         if (!bound) return std::unexpected(bound.error());
       }
       continue;
