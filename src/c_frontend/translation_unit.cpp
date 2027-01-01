@@ -504,7 +504,12 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §§6.3.2.1/4, 6.5.3.2, 6.6. For a single function
       // designator, &f and decay of f denote the same address. Check
       // the signature and record the use at f through callback_designator.
-      if (end - first == 2 && kind(first) == amp && kind(first + 1) == identifier) ++first;
+      // N3096 §6.3.2.3/3. A zero-valued enumerator is a null
+      // pointer constant. Taking its address is never equivalent.
+      if (end - first == 2 && kind(first) == amp && kind(first + 1) == identifier)
+        ++first;
+      else
+        scope.lookup_enumerator.emplace(initializer_enumerator);
       if (end - first == 1 && kind(first) == identifier) {
         scope.lookup = prior_function;
         scope.note_use = note_function_use;
