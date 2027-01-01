@@ -62,7 +62,7 @@ with patch.object(c23_reports, 'api', side_effect=OSError('offline')), redirect_
 pp = 'own/c23/new.pp.c'
 reject = 'wg14/c23/constraint.reject.c'
 run = 'own/c23/new.run.c'
-expected = {pp: ('preprocess', ()), reject: ('reject', ()), run: ('run', ())}
+expected = {pp: ('preprocess', ()), reject: ('reject', ()), run: ('run', ('build',))}
 x86 = 'test-logs-linux-x86_64'
 arm = 'test-logs-linux-arm64'
 mac1 = 'test-logs-macos-arm64-shard-1'
@@ -210,6 +210,47 @@ with TemporaryDirectory() as directory:
         except ValueError:
             continue
         raise AssertionError('accepted invalid checkout peer directives')
+
+    # Preserve declaration order even when it differs from filename order.
+    # The wrapper and the textual header supply no objects to the link.
+    case.with_name('entry.c').touch()
+    case.with_name('api.h').touch()
+    case.write_text('// DRAFT-UNIT: other.c\n// DRAFT-UNIT: api.h @include\n'
+                    '// DRAFT-UNIT: entry.c\n// EXIT: 42\n')
+    ordered = c23_reports.inventory(repo)
+    other = 'compile other.c exit 0 0.01s'
+    entry = 'compile entry.c exit 0 0.02s'
+    link = 'link exit 0 0.03s'
+    execute = terminal[1]
+    good = fixtures()
+    good[x86]['tests'][2]['steps'] = [other, entry, link, execute]
+    assert c23_reports.collect(ordered, checkout, good) == observed
+    invalid(good)  # A standalone case cannot claim an ordered build.
+    invalid(fixtures(), ordered)
+    for steps in ([entry, link, execute], [other, link, execute], [entry, other, link, execute],
+                  [other, other, link, execute], [other, entry, entry, link, execute],
+                  [other, 'compile api.h exit 0 0.01s', entry, link, execute],
+                  ['compile new.run.c exit 0 0.01s', other, entry, link, execute],
+                  ['compile otherXc exit 0 0.01s', entry, link, execute],
+                  ['compile other.c exit 1 0.01s', entry, link, execute],
+                  [other, 'compile entry.c exit 0', link, execute],
+                  [other, entry, 'link exit 1 0.03s', execute],
+                  [other, entry, link + ' extra', execute],
+                  [other, entry, execute], [other, entry, link], [other, entry, execute, link],
+                  [other, entry, link, link, execute], [other, entry, link, execute, execute]):
+        bad = fixtures()
+        bad[x86]['tests'][2]['steps'] = steps
+        invalid(bad, ordered)
+    case.with_name('alias.c').symlink_to('entry.c')
+    for companions in (('absent.c',), ('alias.c',), ('../entry.c',), ('provider.cpp',),
+                       ('entry.c', 'entry.c'), ('entry.c', 'api.h'), ('entry.c', 'api.h @header'),
+                       ('entry.c', 'absent.h @include'), ('api.h @include',)):
+        case.write_text(''.join(f'// DRAFT-UNIT: {unit}\n' for unit in companions))
+        try:
+            c23_reports.inventory(repo)
+        except ValueError:
+            continue
+        raise AssertionError(f'accepted invalid checkout companions {companions}')
 
 
 # Exercise the network boundary with synthetic GitHub responses. An unrelated

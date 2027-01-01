@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from tests.driver.discover import C23_ROOTS, c23_peers, directives_of, kind_of  # noqa: E402
 
+from tests.driver.kinds import c23_ordered_inputs  # noqa: E402
+
 REPO = 'yrashk/ycxx'
 HOSTS = {
     'test-logs-linux-x86_64': 'linux-x86_64',
@@ -42,16 +44,22 @@ def inventory(repo):
             kind = kind_of(path)
             if not kind or not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(tests / root):
                 continue
-            # Derive each peer command from the checkout using the driver's sibling checks.
+            # Derive the build steps from the checkout using the driver's sibling checks.
             directives = directives_of(path.read_text(encoding='utf-8', errors='replace'))
             names = c23_peers(path, kind, directives)
             compiler = directives.get('PEER-WITH', ['clang'])[0]
-            peers = tuple(f'{compiler} -c {name}' for name in names)
-            expected[path.relative_to(tests).as_posix()] = (kind, peers)
+            units = c23_ordered_inputs(path, directives)
+            if units:
+                commands = tuple(f'compile {src.name}' for src, role in units if role is None) + ('link',)
+            elif kind == 'run':
+                commands = tuple(f'{compiler} -c {name}' for name in names) + ('build',)
+            else:
+                commands = ()
+            expected[path.relative_to(tests).as_posix()] = (kind, commands)
     return expected
 
 
-def verify_steps(host, name, kind, peers, code, steps):
+def verify_steps(host, name, kind, commands, code, steps):
     require(isinstance(steps, list) and all(isinstance(s, str) for s in steps))
     if code not in ('PASS', 'XPASS'):
         return
@@ -59,12 +67,11 @@ def verify_steps(host, name, kind, peers, code, steps):
         require(any(s.startswith(f'ycxx -E {Path(name).name} exit 0 ') for s in steps))
     elif kind == 'run':
         # The driver's verdict checks the expected exit status (which can be nonzero).
-        require(len(steps) == len(peers) + 2)
-        for command, step in zip(peers, steps):
+        require(len(steps) == len(commands) + 1)
+        for command, step in zip(commands, steps):
             require(host.startswith('darwin-') or not command.startswith('apple-clang '))
             require(re.fullmatch(re.escape(command) + r' exit 0 [0-9]+\.[0-9]{2}s', step))
-        require(re.fullmatch(r'build exit 0 [0-9]+\.[0-9]+s', steps[-2]) and
-                re.fullmatch(r'run exit [0-9]+ [0-9]+\.[0-9]+s', steps[-1]))
+        require(re.fullmatch(r'run exit [0-9]+ [0-9]+\.[0-9]+s', steps[-1]))
     else:
         status = 1 if kind == 'reject' else 0
         require(any(s.startswith(f'syntax exit {status} ') for s in steps))
@@ -92,9 +99,9 @@ def collect(expected, revision, reports):
             if test.get('standard') != 'c23' and not name.endswith('.c'):
                 continue
             require(name in expected and name not in rows and test.get('standard') == 'c23')
-            kind, peers = expected[name]
+            kind, commands = expected[name]
             require(test.get('kind') == kind and test.get('code') in VERDICTS)
-            verify_steps(host, name, kind, peers, test['code'], test.get('steps'))
+            verify_steps(host, name, kind, commands, test['code'], test.get('steps'))
             rows[name] = test['code']
         require(len(rows) > before)
     require(all(rows.keys() == expected.keys() for rows in results.values()))
