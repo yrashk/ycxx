@@ -1,0 +1,4 @@
+// N3096 6.7.2.2p6,p20 and 6.7.8.
+enum q : short;
+typedef enum q T;
+static_assert(sizeof(T) == sizeof(short));

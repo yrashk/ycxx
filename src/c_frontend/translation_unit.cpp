@@ -3158,9 +3158,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (!builtin || !ast::is_integral(*builtin)) return failure(base, invalid_fixed_enum_base);
       // N3096 §6.7.2.2/6,20. An explicit base without a body is
       // permitted only on a standalone tag declaration.
-      if (enum_typedef && kind(pos) != l_brace)
-        return failure(type_keyword + 2, unsupported_fixed_enum_declarator);
-      if (kind(pos) != semi && kind(pos) != l_brace) return failure(pos, unsupported_fixed_enum_declarator);
+      if (kind(pos) != l_brace && (kind(pos) != semi || enum_typedef))
+        return failure(pos, unsupported_fixed_enum_declarator);
 
       // N3096 §§6.7.2.2/5–7,15, 6.7.2.3/6. The first fixed declaration
       // completes the layout. A later definition fills the same enum.
@@ -3233,7 +3232,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         alias_token = pos++;
       }
       if (kind(pos) != semi)
-        return failure(pos, fixed ? unsupported_fixed_enum_declarator : unsupported_enum_declarator);
+        return failure(pos, unsupported_enum_declarator);
       ++pos;
 
       if (repeated) {
@@ -3423,7 +3422,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
       const auto token = pos + 1;
       const auto result_type = visible_enum(token);
-      if (!result_type || !signature_integer(result_type->type)) return failure(token, unsupported_enum_declarator);
+      // N3096 §§6.7.2.2/15, 6.7.8. A visible fixed tag is complete
+      // even when its representation is outside the direct call subset.
+      if (!result_type || (!is_typedef && !signature_integer(result_type->type)))
+        return failure(token, unsupported_enum_declarator);
       pos += 2;
       if (specifiers.qualifiers() != ast::Cv::none || kind(pos) == kw_const || kind(pos) == kw_volatile)
         return failure(token, unsupported_qualified_enum_result, ast::Loc{source_item, result.enum_tag_uses.back().second});
@@ -4134,7 +4136,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case incompatible_enum_definition: return "incompatible definition of C enum tag";
       case fixed_enumerator_out_of_range: return "C enumerator value is not representable in the fixed underlying type";
       case fixed_enumerator_successor_overflow: return "implicit C enumerator exceeds the fixed underlying type";
-      case unsupported_fixed_enum_declarator: return "only standalone C fixed enum declarations are supported";
+      case unsupported_fixed_enum_declarator: return "a C enum declaration with an explicit underlying type and a declarator requires an enumerator list";
       case unsupported_enum_target: return "the C enum definition is unsupported for this target";
       case expected_enumerator: return "expected a C enumerator name";
       case enumerator_name_conflict: return "a C enumerator and another ordinary declaration use the same name";

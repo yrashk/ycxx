@@ -12340,7 +12340,8 @@ void file_scope_fixed_enums(const ast::Target& target) {
   constexpr std::string_view tag_conflict = "a C tag is used with a different tag kind";
   constexpr std::string_view base_conflict = "incompatible underlying type in a C fixed enum redeclaration";
   constexpr std::string_view invalid_base = "C fixed enum underlying type must be an integer type other than an enum or _BitInt";
-  constexpr std::string_view unsupported_declarator = "only standalone C fixed enum declarations are supported";
+  constexpr std::string_view missing_enumerators =
+      "a C enum declaration with an explicit underlying type and a declarator requires an enumerator list";
   constexpr std::array rejected{
       RejectedEnum{"enum Reading : unsigned short; enum Reading : short;", 7, 1, base_conflict},
       RejectedEnum{"enum Reading : unsigned short; enum Reading : unsigned int;", 7, 1, base_conflict},
@@ -12357,7 +12358,10 @@ void file_scope_fixed_enums(const ast::Target& target) {
       RejectedEnum{"enum Reading : double;", 3, {}, invalid_base},
       RejectedEnum{"enum Reading : unsigned _BitInt(10);", 4, {}, invalid_base},
       RejectedEnum{"enum Base : unsigned short; enum Reading : enum Base;", 9, {}, invalid_base},
-      RejectedEnum{"enum Reading : unsigned short value;", 5, {}, unsupported_declarator},
+      // N3096 §6.7.2.2p6. The declarator requires a body even with a visible tag.
+      RejectedEnum{"enum Reading : unsigned short value;", 5, {}, missing_enumerators},
+      RejectedEnum{"typedef enum q : short T;", 5, {}, missing_enumerators},
+      RejectedEnum{"enum q : short; typedef enum q : short T;", 10, {}, missing_enumerators},
   };
   for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
     pp::Config config;
@@ -12650,6 +12654,46 @@ void file_scope_enum_typedefs(const ast::Target& target) {
     const auto analyze = [&](const pp::Region& region) {
       return c23::analyze_translation_unit(in, target, mode, ast::seed(path), item, region, &arena);
     };
+    // N3096 §§6.7.2.2, 6.7.2.3 and 6.7.8. The tag, defining
+    // enumerators and both typedef names retain separate source sites.
+    for (const std::string_view text : {
+             "typedef enum q : short { s } R; typedef enum q T; static_assert(s == 0);",
+             "enum q : short; typedef enum q T; typedef enum q : short { s, t } R; "
+             "enum q : short int { t = 1, s = 0 }; static_assert(s == 0);",
+             "enum q : short { s, t }; typedef enum q : short { t = 1, s = 0 } R; "
+             "typedef enum q T; static_assert(s == 0);"}) {
+      const auto words = pp::preprocess(session, text, path);
+      const auto unit = analyze(words.region);
+      const auto inspect = [&] {
+        if (!words.diags.empty() || !unit || unit->enums.size() != 1 || unit->standalone_aliases.size() != 2 ||
+            unit->assertion_enumerators.size() != 1) return false;
+        const auto& q = unit->enums.front();
+        const auto base = ast::builtin(in, ast::Builtin::short_);
+        const auto count = text.contains("{ s,") ? 2u : 1u;
+        if (!q.tag_token || !q.definition_token || !q.record.fixed || !q.record.defined ||
+            !in.types.is<ast::TEnum>(q.type) || q.record.underlying != base || q.sources.size() != count ||
+            q.record.enumerators.size() != count || words.region.site(*q.tag_token).offset != text.find("q") ||
+            words.region.site(*q.definition_token).offset != text.find("q : short {")) return false;
+        for (unsigned i = 0; i < count; ++i) {
+          const auto& src = q.sources[i];
+          const auto& stored = q.record.enumerators[i];
+          if (src.type != q.type || src.initializer != ast::ConstId::none || src.value != stored.value ||
+              stored.value != ast::int_value(in, target, base, i ? 1 : 0) ||
+              in.names.spelling(stored.name) != (i ? "t" : "s") ||
+              words.region.site(src.token).offset != text.find(i ? "t }" : "s", text.find('{'))) return false;
+        }
+        const auto& r = unit->standalone_aliases[text.find("R;") < text.find("T;") ? 0 : 1];
+        const auto& t = unit->standalone_aliases[text.find("T;") < text.find("R;") ? 0 : 1];
+        const auto [use, declaration] = unit->assertion_enumerators.front();
+        return in.types.is<ast::STypedef>(r.type) && in.types.is<ast::STypedef>(t.type) && r.type != t.type &&
+               in.canonical(r.type) == q.type && in.canonical(t.type) == q.type &&
+               words.region.site(r.first_token).offset == text.find("R;") &&
+               words.region.site(t.first_token).offset == text.find("T;") &&
+               declaration == q.sources.front().token && words.region.site(use).offset == text.find("s ==");
+      };
+      check(inspect(), text);
+    }
+
     const auto input = pp::preprocess(session, source, path);
     const auto result = analyze(input.region);
     check(input.diags.empty() && result && result->enums.size() == 2 && result->standalone_aliases.size() == 3 &&
