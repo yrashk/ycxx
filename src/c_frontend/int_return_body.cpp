@@ -705,6 +705,37 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
     return Initializer{type, value->node, init};
   };
+  // N3096 §§6.5.16.1, 6.7.10. A complete compatible record
+  // expression consumes a whole subobject before brace elision.
+  // Use ordinary initialization for the type check and lvalue read.
+  const auto record_operand_at = [&](u32 at) {
+    const bool dereference = kind(at) == star;
+    at += dereference;
+    if (kind(at) != identifier) return false;
+    const auto name = name_at(at);
+    if (kind(at + 1) == l_paren && !dereference && !hidden(name)) {
+      const auto* decl = lookup(name);
+      if (!decl || !ast::is_function(in, decl->type)) return false;
+      return in.types.is<ast::TClass>(in.canonical(in.types.get<ast::TFunction>(in.canonical(decl->type)).ret));
+    }
+    const auto delimiter = at + 1 + (dereference && (kind(at + 1) == plusplus || kind(at + 1) == minusminus));
+    if (kind(delimiter) != comma && kind(delimiter) != r_brace) return false;
+    const auto index = find_local(name);
+    if (!index) return false;
+    auto type = in.canonical(locals[*index].type);
+    if (dereference) {
+      if (!ast::is_pointer(in, type)) return false;
+      type = in.canonical(ast::pointee_of(in, type));
+    }
+    return in.types.is<ast::TClass>(type);
+  };
+  const auto initialize_record_operand = [&](ast::NameId name, ast::QualType type, u32& pos)
+      -> std::expected<Initializer, IntReturnBodyError> {
+    const auto range = scalar_initializer_range(tokens, pos);
+    if (!range) return failure(unsupported_local_initializer, range.error());
+    pos = range->next;
+    return automatic_initializer(name, type, *range);
+  };
   // N3096 §§6.2.1, 6.7.10. A standalone array publishes its bound
   // after the declarator. A member uses the containing object's name
   // for self-reference checks and needs no separate local slot.
@@ -1418,7 +1449,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (const auto ok = charge(1); !ok) return std::unexpected(ok.error());
       }
       Initializer prior{element};
-      const bool elided = kind(pos) != l_brace;
+      const bool copy = !is_static && !chained && record_operand_at(pos);
+      const bool elided = !copy && kind(pos) != l_brace;
       if (elided) {
         if ((!designated && !simple_integer_record(record, !is_static)) || record.members.empty() ||
             kind(pos) == r_brace || (kind(pos) == period && !chained))
@@ -1432,7 +1464,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           }
         }
       }
-      const auto row = record_initializer(local.name, record, pos, is_static, elided ? &prior : nullptr);
+      // A later partial update cannot discard the other fields of a
+      // copied row. Keep that case diagnosed until it can retain the read.
+      if (chained && prior.node != ast::NodeId::none &&
+          ast::kind_of(prior.node) != ast::Nodes::index_of<ast::InitList>() &&
+          ast::kind_of(prior.node) != ast::Nodes::index_of<ast::ValueInit>())
+        return failure(unsupported_local_initializer, pos);
+      const auto row = copy
+          ? initialize_record_operand(local.name, element, pos)
+          : record_initializer(local.name, record, pos, is_static, elided ? &prior : nullptr);
       if (!row) return std::unexpected(row.error());
       if (is_static) {
         if (next >= size) constants.resize(next + 1, ast::ConstId::none);

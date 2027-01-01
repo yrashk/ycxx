@@ -2051,10 +2051,14 @@ private:
 
   // N3096 §§6.5.2.4, 6.5.3.1, 6.5.16. Both C forms yield a value,
   // including prefix, and the lvalue is evaluated only once.
-  Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
+  Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated,
+                    bool copy_source = false) {
     using enum IntExpressionProblem;
     const auto type = object.type;
-    const bool record_step = unevaluated && !prefix && measured_update_ == begin &&
+    // N3096 §§6.5.2.4, 6.5.3.2. A record copy from *p++ reads
+    // through the old pointer and updates the pointer slot once.
+    const bool copy_step = copy_source && record_operand_site_ == begin;
+    const bool record_step = !prefix && ((unevaluated && measured_update_ == begin) || copy_step) &&
         object.category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none &&
         record_pointer(in_, type) && calls_ && calls_->lookup_member &&
         calls_->lookup_member->complete(ast::pointee_of(in_, type));
@@ -2466,7 +2470,7 @@ private:
       if (step(kind())) {
         const auto at = pos_++;
         if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
-        left = update(*left, begin, at, false, unevaluated_);
+        left = update(*left, begin, at, false, unevaluated_, context == PostfixUse::copy_source);
         continue;
       }
       const auto bracket = pos_++;
@@ -2921,7 +2925,9 @@ private:
     const bool record_designator = !constant_ && at == begin + 1 && region_.tokens[begin].kind == Tk::star &&
         kind() == Tk::identifier &&
         ((discarded_root_ == begin && at + 1 < end_ && region_.tokens[at + 1].kind == Tk::equal) ||
-         (context == PostfixUse::copy_source && (at + 1 == end_ || region_.tokens[at + 1].kind == Tk::comma)));
+         (context == PostfixUse::copy_source &&
+          (at + 1 == end_ || region_.tokens[at + 1].kind == Tk::comma ||
+           (end_ - at == 2 && step(region_.tokens[at + 1].kind)))));
     if (record_designator) record_operand_site_ = at;
     // N3096 §§6.3.2.1, 6.3.2.2, 6.5.4. Discarding a pointer
     // reads its slot, without requiring a complete referent. Leave
@@ -2967,6 +2973,7 @@ private:
       if (slot_address == SlotAddress::field) return field_path(depth, FieldUse::link);
       if (kind() == Tk::kw_sizeof || kind() == Tk::kw_alignof) return measure_type(depth, size_specs);
       if (addressing) return postfix(depth, PostfixUse::address);
+      if (record_designator && context == PostfixUse::copy_source) return postfix(depth, context);
       // N3096 §§6.5.2.3, 6.5.9, 6.8.4.1. A grouped cast
       // can supply either scalar operand of the comparison.
       if (condition_projection_ && kind() == Tk::l_paren && end_ - pos_ > 1 &&
