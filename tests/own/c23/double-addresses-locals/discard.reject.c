@@ -7,4 +7,6 @@ int bad(void)
     dp = view;
     return 0;
 }
-//! error@7:8
+//! error[gcc]@7:8
+//! error[clang]@7:8
+//! error[ycxx]@7:10

@@ -4411,7 +4411,7 @@ std::string describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::invalid_pointer_compound)
       return "C pointer compound assignment requires += or -= with an integer offset and a complete object pointee";
     if (*problem == IntExpressionProblem::invalid_assignment_target)
-      return "C assignment requires a supported modifiable integer or pointer lvalue";
+      return "C assignment requires a supported modifiable scalar lvalue";
     if (*problem == IntExpressionProblem::nonzero_null_pointer_cast)
       return "unsupported C cast from a nonzero integer to a pointer";
     if (*problem == IntExpressionProblem::nonzero_pointer_assignment)

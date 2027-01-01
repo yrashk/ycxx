@@ -6035,14 +6035,16 @@ void double_member_elements(const ast::Target& target, ast::Compatibility mode) 
   const std::string body =
       "int put(struct Sample *p, int i) { p->d[i++] = 4.2; return i; }\n"
       "int convert(struct Sample *p, int i) { p->d[i] = 42; return i; }\n"
-      "int differs(const struct Sample *p, int i) { return p->d[i] != 8.; }\n";
+      "int differs(const struct Sample *p, int i) { return p->d[i] != 8.; }\n"
+      "int address(const struct Sample *p, int i) { const double *view = &(p->d[i++]); return i; }\n"
+      "int indirect(struct Sample *p, int i) { double *dp = &p->d[i++]; *dp = 42; return i; }\n";
   pp::Config config;
   config.standard = ycxx::lex::SourceStandard::c23;
   config.target = &target;
   config.compatibility = mode;
   const auto inspect = [&](pl::Session& s, bool tail) {
     const auto& unit = s.get<pl::TuUnit>(tu);
-    if (unit.front_failed || unit.functions.size() != 3 ||
+    if (unit.front_failed || unit.functions.size() != 5 ||
         s.get<Probe>(tu) != Probe::Value{{tail ? 8u : 24u, 8, 0, 8}}) return false;
     auto& in = s.interners();
     const auto& tree = in.ast;
@@ -6057,6 +6059,14 @@ void double_member_elements(const ast::Target& target, ast::Compatibility mode) 
       if (!tree.is<ast::Compound>(fn.body.tree)) return false;
       const auto stmts = tree.children(tree.get<ast::Compound>(fn.body.tree).stmts);
       if (stmts.empty()) return false;
+      const bool takes_address = i >= 3, indirect = i == 4;
+      if (takes_address) {
+        const auto slots = in.seqs.elements(fn.body.locals);
+        const auto element = indirect ? real : ast::with_cv(real, ast::Cv::const_);
+        if (slots.size() != 3 || slots.back().type != ast::pointer_to(in, element) ||
+            !tree.is<ast::LocalVar>(slots.back().decl) ||
+            tree.get<ast::LocalVar>(slots.back().decl).init.id == ast::NodeId::none) return false;
+      }
       if (i == 2) {
         if (!tree.is<ast::Return>(stmts.front().id)) return false;
         const auto result = tree.get<ast::Return>(stmts.front().id).value.id;
@@ -6068,9 +6078,10 @@ void double_member_elements(const ast::Target& target, ast::Compatibility mode) 
             !tree.is<ast::ImplicitConversion>(cmp.lhs.id)) return false;
         const auto read = tree.get<ast::ImplicitConversion>(cmp.lhs.id);
         if (read.conversion != ast::ConversionKind::lvalue_to_rvalue || read.info.type != real) return false;
-      } else {
-        if (!tree.is<ast::ExprStmt>(stmts.front().id)) return false;
-        const auto expr = tree.get<ast::ExprStmt>(stmts.front().id).expr.id;
+      } else if (!takes_address || indirect) {
+        const unsigned index = indirect ? 1 : 0;
+        if (stmts.size() <= index || !tree.is<ast::ExprStmt>(stmts[index].id)) return false;
+        const auto expr = tree.get<ast::ExprStmt>(stmts[index].id).expr.id;
         if (!tree.is<ast::ImplicitConversion>(expr)) return false;
         const auto discard = tree.get<ast::ImplicitConversion>(expr);
         if (!tree.is<ast::ScalarAssign>(discard.operand.id)) return false;
@@ -6090,9 +6101,11 @@ void double_member_elements(const ast::Target& target, ast::Compatibility mode) 
       if (!lowered.body || !ir::verify(*lowered.body)) return false;
       const auto& g = *lowered.body;
       const auto count = [&](ir::Op op) { return std::ranges::count(g.nodes, op, &ir::Node::op); };
-      if (count(ir::Op::add) != (i == 0) || count(ir::Op::ptr_add) != 1 || count(ir::Op::fcmp) != (i == 2))
+      const bool increments = i == 0 || takes_address;
+      if (count(ir::Op::add) != increments || count(ir::Op::ptr_add) != 1 || count(ir::Op::fcmp) != (i == 2))
         return false;
-      unsigned accesses = 0, updates = 0;
+      unsigned accesses = 0, updates = 0, indirect_stores = 0;
+      std::optional<ir::ValueId> saved, reloaded;
       for (auto node : g.nodes_of(ir::BlockId{0})) {
         const auto op = g.node(node).op;
         if (op != ir::Op::store && op != ir::Op::load) continue;
@@ -6100,6 +6113,15 @@ void double_member_elements(const ast::Target& target, ast::Compatibility mode) 
         if (op == ir::Op::store) {
           const auto value = g.value(args.back());
           if (!value.param && g.node(ir::NodeId(value.def)).op == ir::Op::add) ++updates;
+          if (!value.param && g.node(ir::NodeId(value.def)).op == ir::Op::ptr_add) saved = args[1];
+          if (takes_address && value.type == ir::Ty::of(real)) {
+            if (args[1] != reloaded) return false;
+            ++indirect_stores;
+          }
+        } else if (takes_address) {
+          const auto result = g.results_of(node).back();
+          if (g.value(result).type == ir::Ty::of(real)) return false;
+          if (args[1] == saved) reloaded = result;
         }
         const auto address = g.value(args[1]);
         if (address.param || g.node(ir::NodeId(address.def)).op != ir::Op::ptr_add) continue;
@@ -6108,7 +6130,8 @@ void double_member_elements(const ast::Target& target, ast::Compatibility mode) 
             g.value(i == 2 ? g.results_of(node).back() : args.back()).type != ir::Ty::of(real)) return false;
         ++accesses;
       }
-      if (accesses != 1 || updates != (i == 0)) return false;
+      if (accesses != !takes_address || saved.has_value() != takes_address ||
+          updates != increments || indirect_stores != indirect) return false;
     }
     return true;
   };
@@ -6125,7 +6148,7 @@ void double_member_elements(const ast::Target& target, ast::Compatibility mode) 
   config.standard = ycxx::lex::SourceStandard::cxx26;
   pl::Session cpp;
   cpp.set_source(tu, "sample.cpp", fixed + body, "sample.o", {}, config);
-  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts the same fixed-array stores and comparison");
+  check(cpp.get<pl::Tu>({tu}).object.has_value(), "C++ accepts fixed-array addresses, stores and comparison");
 }
 
 // #4972–#4975. N3096 §§6.2.1, 6.5.3.4, 6.5.16.1 and 6.7.2.1/23.

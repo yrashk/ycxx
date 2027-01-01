@@ -3892,6 +3892,9 @@ title = "Address and indirection operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-addresses-formation/constant.reject.c",
+  "double-addresses-formation/fixed.run.c",
+  "double-addresses-formation/qualified.accept.c",
   "address-offsets/block.run.c",
   "address-offsets/parameter.reject.c",
   "address-offsets/scalar.run.c",
@@ -5098,6 +5101,11 @@ title = "Simple assignment"
 scope = "leaf"
 owner = 3421
 tests = [
+  "double-addresses-locals/local.run.c",
+  "double-addresses-locals/discard.reject.c",
+  "double-addresses-locals/incompatible.reject.c",
+  "double-addresses-stores/capacities.run.c",
+  "double-addresses-stores/readonly.reject.c",
   "double-elements-stores/constant.reject.c",
   "double-elements-stores/global.run.c",
   "allocation-stores/calls.run.c",
