@@ -2586,6 +2586,17 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const auto note_enumerator = [&](u32 use, u32 declaration) {
         result.body_enumerators.emplace_back(use, declaration);
       };
+      const auto check_assertion = [&](u32& cursor, const IntCallContext& context) {
+        const auto assertion = analyze_static_assertion(in, target, compatibility, source_item, region,
+                                                        cursor, arena, context);
+        if (!assertion) record_error = assertion.error();
+        else if (assertion->second > end) record_error = failure(cursor, expected_assertion_close_paren).error();
+        else {
+          result.static_assertions.emplace_back(cursor, assertion->first);
+          cursor = assertion->second;
+        }
+        return !record_error;
+      };
       auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
                                           NoteFunctionUse{note_function_use}, LookupTypedef{lookup_typedef}, hosted_main,
                                           LookupIntObject{lookup_object},
@@ -2595,7 +2606,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           members, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define,
                                                                              note_designator, define_enumerators, note_enumerator,
-                                                                             declare_tag, restore_tags},
+                                                                             check_assertion, declare_tag, restore_tags},
                                           LookupEnumInteger{signature_integer}, LookupEnumCall{enum_call});
       if (record_error) return std::unexpected(*record_error);
       if (!sema) {
