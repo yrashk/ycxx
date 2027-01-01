@@ -10452,6 +10452,11 @@ title = "External object definitions"
 scope = "leaf"
 owner = 3420
 tests = [
+  "inline-record-lists/array.run.c",
+  "inline-record-lists/duplicate.reject.c",
+  "inline-record-lists/excess.reject.c",
+  "inline-record-lists/multiple.run.c",
+  "inline-record-lists/outside.reject.c",
   "inline-record-storage/declaration.run.c",
   "inline-record-storage/inherited.run.c",
   "inline-record-storage/internal.run.c",

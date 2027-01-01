@@ -3256,10 +3256,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.2/4, 6.7, 6.9.2. A bare extern declaration
     // needs no layout. Its eventual initializer requires a complete
     // type at the definition, even when that definition says extern.
-    const auto record_object_name = [&](u32 token, bool first_declarator, ast::QualType type) {
+    const auto record_object_name = [&](u32 token, ast::QualType type) {
       if (kind(token) != identifier) return false;
       if (kind(token + 1) == equal || kind(token + 1) == l_square) return true;
-      if (!first_declarator || kind(token + 1) != semi) return false;
+      if (!declarator_end(token + 1)) return false;
       if (storage == ast::Storage::extern_) return true;
       // N3096 §6.9.2. A complete, writable structure can use the
       // same compact tentative storage as other uninitialized objects.
@@ -3285,8 +3285,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         ++pos;
         continue;
       }
-      if (kind(pos) != identifier || (kind(pos + 1) != equal && kind(pos + 1) != semi))
-        return failure(pos, unsupported_record_use);
+      if (!record_object_name(pos, base)) return failure(pos, unsupported_record_use);
       *type = in.qualified(base, specifiers.qualifiers());
     } else if (enum_tag) {
       // N3096 §§6.2.3, 6.7.2.3, 6.7.6.3. A result tag uses the
@@ -3332,7 +3331,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
         const auto tag = prototype_struct(token, kind(keyword));
-        if (kind(pos) != star && !(tag && record_object_name(pos, true, tag->type)) &&
+        if (kind(pos) != star && !(tag && record_object_name(pos, tag->type)) &&
             !(kind(pos) == identifier && kind(pos + 1) == l_paren && tag))
           return failure(pos, unsupported_record_return_type);
         if (!tag) return failure(token, kind(pos) == star ? unknown_return_struct_tag : unsupported_record_use);
@@ -3565,7 +3564,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       const bool initialized_union = kind(pos + 1) == equal &&
           (record_kind == kw_union || (defines_record && kind(begin) == kw_union));
       const bool record_object = record_alias && (initialized_union || struct_referent(base_type, true)) &&
-                                 record_object_name(pos, declarator == first, base_type);
+                                 record_object_name(pos, base_type);
       if (record_object && declarator == first && return_record_typedef)
         result.record_type_uses.emplace_back(return_record_typedef->use_token, return_record_typedef->declaration_token);
       const bool record_result = direct && (return_record_typedef || return_struct_tag);
