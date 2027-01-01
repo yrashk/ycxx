@@ -6740,6 +6740,9 @@ title = "Tags"
 scope = "leaf"
 owner = 3420
 tests = [
+  "extern-record-introduction/completion.run.c",
+  "extern-record-introduction/union-completion.run.c",
+  "extern-record-introduction/wrong-kind.reject.c",
   "alias-parameters/completion.accept.c",
   "alias-parameters/distinct.reject.c",
   "alias-results/completion.accept.c",

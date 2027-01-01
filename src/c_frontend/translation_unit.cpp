@@ -3330,13 +3330,18 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         if (factory && tag.first != token) result.result_struct_tags.push_back({token, tag.first});
         *type = in.qualified(base, specifiers.qualifiers());
       } else {
+        // N3096 §6.7.2.3. A first tag use in an extern object
+        // declaration introduces an incomplete type at file scope.
+        if (storage == ast::Storage::extern_ && kind(pos) == identifier && declarator_end(pos + 1))
+          publish_forward(keyword, bind_tag(token));
         const auto tag = prototype_struct(token, kind(keyword));
         if (kind(pos) != star && !(tag && record_object_name(pos, tag->type)) &&
             !(kind(pos) == identifier && kind(pos + 1) == l_paren && tag))
           return failure(pos, unsupported_record_return_type);
         if (!tag) return failure(token, kind(pos) == star ? unknown_return_struct_tag : unsupported_record_use);
         *type = in.qualified(tag->type, specifiers.qualifiers());
-        return_struct_tag = PrototypeStructTagUse{token, tag->declaration_token};
+        if (tag->declaration_token != token)
+          return_struct_tag = PrototypeStructTagUse{token, tag->declaration_token};
       }
     }
     if (!*type) return failure(pos, missing_type_specifier);
@@ -3375,7 +3380,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // N3096 §§6.2.3/1, 6.7.8/3. Preserve the ordinary alias spelling
     // separately from the nominal result or pointee type.
     std::optional<PrototypeTypedefUse> return_record_typedef;
-    if ((record_alias || record_pointer(in, **type)) && !is_typedef && !return_struct_tag && !defines_record) {
+    if ((record_alias || record_pointer(in, **type)) && !is_typedef && !tag_specifier) {
       if (!alias_specifier) return failure(begin, unsupported_record_use);
       const auto& alias = typedefs.at(name_at(*alias_specifier));
       return_record_typedef = PrototypeTypedefUse{*alias_specifier, alias.at.offset};
