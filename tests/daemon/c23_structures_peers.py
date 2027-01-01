@@ -5,8 +5,8 @@
 Require 32 peer workloads, four additional wide mixed controls and 96 ABI
 runs. The ABI runs use both directions and both header variants, with the
 consumer's linker. Pass --peers-only for just the 36 independent controls.
-Use --record-abi to run a separate set of 28 peer controls and 336 ABI runs.
-Use --callback-abi for 12 peer controls and 144 callback ABI runs.
+Use --record-abi to run a separate set of 48 peer controls and 576 ABI runs.
+Use --callback-abi for 16 peer controls and 192 callback ABI runs.
 """
 
 import argparse
