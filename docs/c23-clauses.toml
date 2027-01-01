@@ -9056,6 +9056,8 @@ tests = [
   "expressions/nested-structure-links/shadow.run.c",
   "expressions/nested-union-copy/distinct.reject.c",
   "expressions/nested-union-copy/union-copy.run.c",
+  "expressions/nested-union-elision/excess.reject.c",
+  "expressions/nested-union-elision/union-elision.run.c",
   "expressions/pointer-fields/drop.reject.c",
   "expressions/pointer-fields/pointers.run.c",
   "expressions/pointer-fields/type.reject.c",

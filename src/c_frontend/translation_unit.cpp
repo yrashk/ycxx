@@ -2561,6 +2561,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     // Only single record members may be unions here. The positional
     // slot stays zero independently of which variant occupies it.
     u32 union_member = 0;
+    // When the first member is a structure its fields form one row.
+    // The union around that row still has its own brace level and type.
+    const CompleteRecord* enclosing_union = nullptr;
   };
   const auto prepare_aggregate_member = [&](ast::QualType type, u32 at, u32 declaration,
                                         std::map<std::size_t, RecordRows>& aggregates, std::size_t index)
@@ -2579,10 +2582,26 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     const auto* found = visible_record(element, !array, !array);
     if (!found || found->copy_limits.flexible)
       return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    const auto fields = initializer_fields(*found);
-    if (found->union_ && (fields.size() != 1 || fields.front().bit_width ||
-                          !admitted_integer_object(in, in.canonical(fields.front().type))))
-      return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+    const CompleteRecord* enclosing_union = nullptr;
+    auto fields = initializer_fields(*found);
+    if (found->union_) {
+      if (fields.size() != 1 || fields.front().bit_width)
+        return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+      const auto first = in.canonical(fields.front().type);
+      if (types.is_class(first)) {
+        // N3096 §6.7.10/18,21. The positional union slot belongs
+        // to its first member. Reuse a single structure row for it.
+        enclosing_union = found;
+        found = visible_record(first, false, true);
+        if (!found || found->copy_limits.flexible)
+          return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+        if (!charge_dense_initializer(remaining_table_bytes, 1, 0))
+          return failure(at, static_record_budget_exceeded);
+        fields = initializer_fields(*found);
+      } else if (!admitted_integer_object(in, first)) {
+        return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
+      }
+    }
     if (!ast::array_size_fits(fields.size(), count, remaining_table_bytes) ||
         !charge_dense_initializer(remaining_table_bytes, fields.size() * count, 0))
       return failure(at, static_record_budget_exceeded);
@@ -2605,7 +2624,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       values.push_back(static_scalar_zero(in, target, leaf));
     }
     if (values.empty()) return failure(at, unsupported_object_initializer, ast::Loc{source_item, declaration});
-    aggregates.emplace(index, RecordRows{found, count, std::move(values), {}});
+    aggregates.emplace(index, RecordRows{found, count, std::move(values), {}, 0, enclosing_union});
     return ast::ConstId::none;
   };
 
@@ -2725,13 +2744,16 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         const auto field = in.canonical(member.type);
         const auto found_group = aggregates.find(cursor.member);
         auto* rows = found_group == aggregates.end() ? nullptr : &found_group->second;
-        const bool single_record = rows && types.is_class(field);
+        const bool single_record = rows && !rows->enclosing_union && types.is_class(field);
         if (designated) {
           bool needs_equal = true;
+          if (rows && rows->enclosing_union && (cursor.level == Level::element ||
+                                                (cursor.level == Level::member && kind(next) == period)))
+            return failure(next, unsupported_object_initializer);
           if (single_record && cursor.level == Level::member && kind(next) == period)
             cursor.level = Level::field;
           if (cursor.level == Level::element || (cursor.level == Level::member && kind(next) == l_square)) {
-            if (!rows || single_record) return failure(next, unsupported_object_initializer);
+            if (!rows || single_record || rows->enclosing_union) return failure(next, unsupported_object_initializer);
             if (kind(next) != l_square) return failure(next, expected_array_designator_index);
             const auto selected = file_designator(next, rows->count, rows->count, period);
             if (!selected) return std::unexpected(selected.error());
@@ -2818,7 +2840,14 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (types.is_class(field)) {
         auto cells = rows.zero;
         for (const auto& [at, value] : rows.writes) cells[at] = value;
-        values[index] = sema::Values(in, types).aggregate(ast::without_cv(field), cells, rows.union_member);
+        sema::Values constants(in, types);
+        if (rows.enclosing_union) {
+          const auto& variant = record_source(*rows.enclosing_union).members[rows.union_member];
+          const std::array active{constants.aggregate(variant.type, cells)};
+          values[index] = constants.aggregate(field, active, rows.union_member);
+        } else {
+          values[index] = constants.aggregate(field, cells, rows.union_member);
+        }
         continue;
       }
       const auto element = ast::without_cv(in.canonical(types.rec(field).inner));
