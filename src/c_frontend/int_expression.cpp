@@ -1013,6 +1013,7 @@ private:
     const bool enum_call = !indirect && begin == designator.token && calls_->enum_call &&
                            (enum_guard || enum_result || enum_formal || integer_operand || discarded_root_ == begin) &&
                            in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
+    std::optional<ast::QualType> call_integer;
     if (enum_call) {
       const auto result = (*calls_->enum_call)(name, in_.canonical(fn.ret));
       if (result.distinct)
@@ -1020,9 +1021,9 @@ private:
                           std::nullopt, std::nullopt, result.distinct);
       // N3096 §§6.7.2.2, 6.8.6.4. A matching destination supplies
       // its nominal type. Other uses check the group at the call site.
-      const auto integer = enum_result && ast::cv_of(fn.ret) == ast::Cv::none
+      call_integer = enum_result && ast::cv_of(fn.ret) == ast::Cv::none
           ? enum_representation(fn.ret) : result.argument_integer;
-      if (!signed_formal(integer)) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
+      if (!signed_formal(call_integer)) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2–3, 6.5.16.1. A direct record pointer
     // result must supply either an arrow or the designated store.
@@ -1421,7 +1422,9 @@ private:
       return field_suffix(receiver, begin, depth, FieldUse::scalar);
     }
     if (factory) return this->call(depth, {designator.token, pos_}, {.indirect = &call});
-    return enum_call && (enum_guard || integer_operand) ? integer_object_value(call, int_type) : call;
+    // N3096 §§6.5.1.1, 6.5.3.4. sizeof and _Generic can observe
+    // this type before any promotion by the surrounding expression.
+    return call_integer && (enum_guard || integer_operand) ? integer_object_value(call, call_integer) : call;
   }
 
   struct GenericType {
