@@ -26,3 +26,31 @@ int send9(int offset, int expected, int base, int extended)
                          -1, -2, -3, -4, -5, -6, -7, -8);
     return scan9(offset, expected, 3, 4, 5, 6, 7, 8, base + 7, first, base + 2, last, base + 6);
 }
+
+int send_last9(int offset, int expected, int base, int extended)
+{
+    struct Last last = {{base + 1, base + 2, base + 3}};
+    if (extended)
+        return extended_last9(offset, expected, 3, 4, 5, 6, 7, 8, base + 5, last, base + 4,
+                              -1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12);
+    return scan_last9(offset, expected, 3, 4, 5, 6, 7, 8, base + 5, last, base + 4);
+}
+
+int send_last7(int offset, int expected, int base, int extended)
+{
+    struct Last last = {{base + 1, base + 2, base + 3}};
+    if (extended)
+        return extended_last7(offset, expected, 3, 4, 5, 6, 7, last, base + 4,
+                              -1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12);
+    return scan_last7(offset, expected, 3, 4, 5, 6, 7, last, base + 4);
+}
+
+int send_pair8(int offset, int expected, int base, int extended)
+{
+    struct First first = {{base + 1}};
+    struct First second = {{base + 2}};
+    if (extended)
+        return extended_pair8(offset, expected, 3, 4, 5, 6, 7, 8, first, second, base + 3,
+                              -1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12);
+    return scan_pair8(offset, expected, 3, 4, 5, 6, 7, 8, first, second, base + 3);
+}

@@ -33,10 +33,11 @@ def positions(lines):
     """Require reciprocal evidence for every field within the measured windows."""
     expected = []
     result = {}
-    for n, limit in (('8', 24), ('9', 28)):
-        fields = ['first.a[0]', 'between', 'last.a[0]', 'last.a[1]', 'last.a[2]', 'end']
-        if n == '9':
-            fields.append('p9')
+    last = ['last.a[0]', 'last.a[1]', 'last.a[2]', 'end']
+    original = ['first.a[0]', 'between', *last]
+    for n, limit, fields in (('8', 24, original), ('9', 28, [*original, 'p9']),
+                             ('last9', 20, [*last, 'p9']), ('last7', 8, last),
+                             ('pair8', 12, ['first.a[0]', 'second.a[0]', 'end'])):
         offsets = {}
         for field in fields:
             key = f'{n} callee {field} SP+'
