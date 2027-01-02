@@ -218,6 +218,8 @@ struct StaticLocalContext {
   std::optional<DeclareExtern> declare_extern = std::nullopt;
   struct Definition { ast::u32 begin, name; };
   std::optional<Definition> definition = std::nullopt;
+  using DeclareFunction = std::function_ref<const ast::DeclSema*(ast::NameId, ast::QualType, ast::u32 token)>;
+  std::optional<DeclareFunction> declare_function = std::nullopt;
 };
 
 // Parameter name offsets in the prototype must refer to identifiers in this region.

@@ -176,7 +176,7 @@ bool prepare_static_element(std::vector<ast::ConstId>& values, ast::u32 index, a
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
-    LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use,
+    LookupReturnFunction file_function, std::optional<NoteFunctionUse> note_function_use,
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
     std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
@@ -247,7 +247,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // without consuming runtime slots. Compare their declaration sites.
   struct Binding {
     u32 at;
-    std::variant<u32, ast::QualType, ast::DeclRef, IntEnumerator, std::monostate> value;
+    std::variant<u32, ast::QualType, ast::DeclRef, IntEnumerator, const ast::DeclSema*, std::monostate> value;
   };
   std::unordered_map<ast::NameId, Binding> slots;
   slots.reserve(params.size());
@@ -405,6 +405,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return std::nullopt;
   };
+  // A block prototype names a linked function without publishing its
+  // name in the enclosing scope (N3096 §§6.2.1, 6.2.2).
+  const auto lookup = [&](ast::NameId name) -> const ast::DeclSema* {
+    if (const auto current = binding(name)) {
+      if (const auto* decl = std::get_if<const ast::DeclSema*>(&current->value)) return *decl;
+      return nullptr;
+    }
+    return file_function(name);
+  };
   const auto find_local = [&](ast::NameId name) -> std::optional<u32> {
     if (const auto current = binding(name))
       if (const auto* index = std::get_if<u32>(&current->value)) return *index;
@@ -436,7 +445,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return lookup_object ? (*lookup_object)(name) : std::nullopt;
   };
   const auto file_object = [&](ast::NameId name) { return visible_linked_object(name).has_value(); };
-  const auto hidden = [&](ast::NameId name) { return slots.contains(name) || file_object(name); };
+  const auto hidden = [&](ast::NameId name) {
+    if (const auto current = binding(name)) return !std::holds_alternative<const ast::DeclSema*>(current->value);
+    return file_object(name);
+  };
   const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     // Parameters and in-scope locals hide file-scope typedefs, including
     // within their own initializers (both drafts §§6.2.1/4,7, 6.2.3/1).
@@ -500,6 +512,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     scope.lookup_enum_integer = lookup_enum_integer;
     if (local_types) scope.object_integer = local_types->object_integer;
     if (local_types) scope.enum_tag = local_types->enum_tag;
+    scope.lookup.emplace(lookup);
     scope.hidden.emplace(hidden);
     if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);
     scope.block_enumerator.emplace(block_enumerator);
@@ -1880,11 +1893,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     if (!*resolved) return failure(unsupported_local_declarator, at);
     std::vector<ast::Child> vars;
+    const auto first_declarator = pos;
     while (true) {
-      const u32 first = vars.empty() ? at : pos;
+      const u32 first = pos == first_declarator ? at : pos;
       auto type = in.canonical(**resolved);
       const auto declarator = pos;
       const auto group = grouped_function_pointer(tokens, pos, true);
+      const auto compatibility = statics ? statics->compatibility : ast::Compatibility::spec;
       if (group) {
         // N3096 §§6.2.1/7, 6.7.6.1, 6.7.6.3. Parse the complete
         // signature before binding the local name. The grouped star
@@ -1892,7 +1907,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (tagged || storage != eof || scope.switch_entry || !group->name)
           return failure(unsupported_local_declarator, declarator);
         if (group->restricted) return failure(unsupported_local_declarator, *group->restricted);
-        const auto compatibility = statics ? statics->compatibility : ast::Compatibility::spec;
         // N3096 §§6.2.1, 6.7.6.2–3. Check the outer bound before
         // adjustment. Earlier prototype names hide block constants.
         const auto first_formal = locals.size();
@@ -2050,6 +2064,41 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto name = name_at(name_token);
       const auto prior = binding(name);
       const bool same_scope = prior && prior->at >= scope.first;
+      // N3096 §§6.2.2/4–5, 6.7.6.3p15. In int f(void), *g(), (*p)()
+      // the first two names declare functions. Only p has a local slot.
+      if (!group && !tagged && kind(pos) == identifier && kind(pos + 1) == l_paren &&
+          (storage == eof || storage == kw_extern)) {
+        const auto integer = ast::builtin(in, ast::Builtin::int_);
+        if (type != integer && type != ast::pointer_to(in, integer))
+          return failure(unsupported_local_declarator, name_token);
+        const auto open = pos + 1;
+        if (kind(open + 1) != r_paren && !(kind(open + 1) == kw_void && kind(open + 2) == r_paren))
+          return failure(unsupported_local_declarator, name_token);
+        const auto signature = parse_direct_prototype(in, type, compatibility, tokens.subspan(open),
+                                                      begin + open, visible_typedef);
+        if (!signature) return failure(unsupported_local_declarator, name_token);
+        pos = signature->next_token - begin;
+        if (kind(pos) != semi && kind(pos) != comma) return failure(unsupported_local_declarator, pos);
+        const auto* decl = lookup(name);
+        if (same_scope && !decl) return failure(duplicate_local_name, name_token);
+        // A hidden declaration cannot confer internal linkage. An
+        // external function still denotes the same linked entity.
+        if (!decl && prior) {
+          const auto* outer_function = file_function(name);
+          if (outer_function && outer_function->linkage == ast::Linkage::external)
+            decl = outer_function;
+        }
+        if (!decl && statics && statics->declare_function)
+          decl = (*statics->declare_function)(name, signature->function_type, begin + name_token);
+        if (!decl || !in.same_type(decl->type, signature->function_type))
+          return failure(unsupported_local_declarator, name_token);
+        if (!same_scope) {
+          if (scope.nested) scope.previous.emplace_back(name, prior);
+          slots.insert_or_assign(name, Binding{name_token, decl});
+        }
+        if (kind(pos++) == semi) break;
+        continue;
+      }
       if (storage == kw_typedef || storage == kw_extern) {
         const bool is_extern = storage == kw_extern;
         sema::Types types(in, target);

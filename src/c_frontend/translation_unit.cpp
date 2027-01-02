@@ -421,8 +421,33 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     return result.objects[object->second];
   };
+  const auto function_entity = [&](ast::NameId name, const FunctionDeclarationGroup& group) {
+    // Bind direct enum providers from their first declaration. A later
+    // composite type never changes the World key of a scalar-first group.
+    const auto first_type = in.types.get<ast::TFunction>(in.canonical(group.first.type));
+    return bind && (group.first_enum_component != group.first || types.is_enum(first_type.ret) ||
+        std::ranges::any_of(in.seqs.elements(first_type.params), [&](auto p) { return types.is_enum(p); }))
+        ? (*bind)(name, group) : in.entities.add<ast::EntityId>(group.identity);
+  };
+  // N3096 §§6.2.1, 6.2.2, 6.2.7. A first block prototype has
+  // external linkage but no file-scope visibility. Use the same entity
+  // key without changing the first source site of a later file group.
+  FileScopeFunctions block_functions(in, owner, compatibility);
+  std::unordered_map<ast::NameId, ast::DeclSema> block_declarations;
+  std::unordered_map<ast::NameId, ast::Loc> block_uses;
+  const auto declare_function = [&](ast::NameId name, ast::QualType type, u32 token) -> const ast::DeclSema* {
+    if (linked_object(name) || functions.lookup(name)) return nullptr;
+    const auto group = block_functions.declare({name, {type, {source_item, token}}, ast::Storage::extern_});
+    if (!group) return nullptr;
+    if (const auto prior = block_declarations.find(name); prior != block_declarations.end()) return &prior->second;
+    const ast::DeclSema decl{function_entity(name, *group), type, ast::DeclKind::function, group->linkage,
+        ast::Storage::extern_, ast::Access::none, sema::decl_flag::lang_c, in.intern_seq(std::span<const ast::NodeId>{}),
+        ast::NodeId::none, ast::ConstId::none, ast::NodeId::none, in.intern_seq(std::span<const ast::ParamSema>{}),
+        in.intern_seq(std::span<const ast::TemplateParamSema>{})};
+    return &block_declarations.emplace(name, decl).first->second;
+  };
   const auto declare_extern = [&](ast::NameId name, ast::QualType type, u32 token) -> std::optional<ast::DeclRef> {
-    if (functions.lookup(name)) return std::nullopt;
+    if (functions.lookup(name) || block_declarations.contains(name)) return std::nullopt;
     if (!linked_object(name)) block_only.insert(name);
     auto& object = declare_object(name, type, ast::Linkage::external, token);
     if (object.first_token == token && types.is_array(type)) object.first_bound = token;
@@ -486,6 +511,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
+    if (block_declarations.contains(name) && !functions.lookup(name))
+      block_uses.try_emplace(name, ast::Loc{source_item, token});
     functions.note_use(name, {source_item, token});
     if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
   };
@@ -2463,12 +2490,25 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     ast::u16 flags = sema::decl_flag::lang_c;
     if (definition) flags |= sema::decl_flag::definition;
     if (function.variadic) flags |= sema::decl_flag::variadic;
-    // Bind direct enum providers from their first declaration. A later
-    // composite type never changes the World key of a scalar-first group.
-    const auto first_type = in.types.get<ast::TFunction>(in.canonical(group->first.type));
-    const auto entity = bind && (group->first_enum_component != group->first || types.is_enum(first_type.ret) ||
-        std::ranges::any_of(in.seqs.elements(first_type.params), [&](auto p) { return types.is_enum(p); }))
-        ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
+    const auto entity = function_entity(name, *group);
+    if (const auto pending = block_declarations.find(name); pending != block_declarations.end()) {
+      const auto& earlier = pending->second;
+      const auto site = block_functions.lookup(name)->first;
+      using P = FunctionDeclarationProblem;
+      const auto conflict = [&](P problem) {
+        return failure(name_token, FunctionDeclarationError{problem, {prototype->function_type, {source_item, name_token}},
+                                                            site}, site.at);
+      };
+      if (group->linkage != earlier.linkage) return conflict(P::conflicting_linkage);
+      if (entity != earlier.entity || !in.same_type(earlier.type, prototype->function_type))
+        return conflict(P::incompatible_type);
+      if (const auto used = block_uses.find(name); used != block_uses.end()) {
+        if (asm_label && group->first.at.offset == name_token)
+          return failure(asm_label->at.offset, FunctionDeclarationError{P::asm_label_after_use,
+              {prototype->function_type, asm_label->at}, PrototypeSite{earlier.type, used->second}}, used->second);
+        functions.note_use(name, used->second);
+      }
+    }
     auto attributes = in.intern_seq(std::span<const ast::NodeId>{});
     if (!attribute_nodes.empty())
       attributes = builder.commit(builder.seq(std::span<const ast::NodeId>(attribute_nodes)));
@@ -2655,7 +2695,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
                                           LookupIntObject{lookup_object},
                                           StaticLocalContext{bind_static, evaluate_scalar, compatibility,
                                                              remaining_table_bytes, source_item, warn, declare_extern,
-                                                             StaticLocalContext::Definition{begin, name_token}},
+                                                             StaticLocalContext::Definition{begin, name_token}, declare_function},
                                           members, LookupIntEnumerator{body_enumerator},
                                           va_list_parameter, LookupLocalTypes{local_struct, nested_record, visible_enum, define,
                                                                              note_designator, define_enumerators, note_enumerator,
@@ -3966,6 +4006,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
         return failure(name_token, object_name_conflict, alias->second.at);
       if (const auto function = functions.lookup(name))
         return failure(name_token, object_name_conflict, function->first.at);
+      if (const auto function = block_functions.lookup(name))
+        return failure(name_token, object_name_conflict, function->first.at);
       auto& declared = declare_object(name, object_type, linkage, name_token);
       // Earlier DeclRefs keep the type visible at their source position.
       if (composite) declared.type = *composite;
@@ -4064,6 +4106,13 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   if (!enum_integers.empty())
     for (auto& function : result.functions)
       function.enum_prototype_group = functions.lookup(function.name)->first_enum_component.has_value();
+  // Native publication currently needs a file declaration. Choose
+  // the earliest missing use independently of hash iteration order.
+  std::optional<ast::Loc> missing_publication;
+  for (const auto& [name, use] : block_uses)
+    if (!functions.lookup(name) && (!missing_publication || use.offset < missing_publication->offset))
+      missing_publication = use;
+  if (missing_publication) return failure(missing_publication->offset, unpublished_block_function);
   // An internal function used in a call or stored by address needs a definition in this translation unit.
   // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
   for (const auto& [name, token] : internal_function_uses) {
@@ -4239,6 +4288,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case inline_requires_function: return "C inline requires a function declaration";
       case hosted_inline_main: return "hosted C main cannot be declared inline";
       case unsupported_external_inline: return "C inline with external linkage is unsupported";
+      case unpublished_block_function: return "use of a block-declared C function without a file-scope declaration is not yet supported";
       case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
       case expected_declaration_end: return "expected ';' or a C function body";
       case invalid_gnu_function_attribute: return "malformed GNU attribute list on a C function";

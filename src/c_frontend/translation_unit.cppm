@@ -88,6 +88,7 @@ enum class TranslationUnitProblem {
   invalid_object_initializer,
   duplicate_initialized_object,
   missing_internal_function_definition,
+  unpublished_block_function,
   inline_requires_function,
   hosted_inline_main,
   unsupported_external_inline,
