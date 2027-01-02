@@ -7586,6 +7586,46 @@ void field_edits(const std::string& root, const std::string& first, const std::s
   }
 }
 
+// #5057. N3096 §§6.5.2.2, 6.5.16.1, 6.7.6.3 and 6.7.10.
+// One direct call initializes the local. Only the live path calls through it.
+void callback_factory_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int read_poll(void) { int (*saved)(void) = select_poll(KEY); if (!saved) return 0; return saved(); }\n";
+  field_edits(root, "#define KEY 0\nint (*select_poll(int))();\n",
+      "#define KEY 1\nint (*select_poll(int))(void);\n",
+      {{"#define KEY 1\nint (*select_poll(int))(int);\n", "select_poll"},
+       {"#define KEY 1\nlong (*select_poll(int))(void);\n", "select_poll"}},
+      [](pl::Session& s, const std::string&) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto factory = std::ranges::find(unit.entities, std::string_view("select_poll"), &pl::Entity::name);
+    if (factory == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 1 || !in.ast.is<ast::LocalVar>(locals[0].decl) ||
+        (locals[0].flags & ast::local_flag::indeterminate)) return false;
+    const auto init = in.ast.get<ast::LocalVar>(locals[0].decl).init;
+    if (!in.ast.is<ast::Call>(init.id)) return false;
+    const auto call = in.ast.get<ast::Call>(init.id);
+    const auto type = in.canonical(locals[0].type);
+    if (call.function != factory->id || call.info.category != ast::ValueCategory::prvalue ||
+        in.canonical(call.info.type) != type || !ast::is_pointer(in, type)) return false;
+    const auto pointee = ast::pointee_of(in, type);
+    if (!in.types.is<ast::TFunction>(pointee)) return false;
+    const auto signature = in.types.get<ast::TFunction>(pointee);
+    if (!in.seqs.elements(signature.params).empty() || signature.ret != ast::builtin(in, ast::Builtin::int_))
+      return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& nodes = generated.body->nodes;
+    return std::ranges::count(nodes, ir::Op::call, &ir::Node::op) == 1 &&
+           std::ranges::count(nodes, ir::Op::call_ind, &ir::Node::op) == 1;
+  });
+}
+
 // #4815. N3096 §§6.3.1.1, 6.3.1.8, 6.5.2.3, 6.5.3.2 and 6.5.3.4.
 // An unsigned field narrower than int promotes to int. A full-width
 // field instead converts the negative comparison operand to unsigned.
@@ -23342,6 +23382,7 @@ int main(int argc, char** argv) {
     record_link_truth();
     integer_member_reads();
     nested_union_reads();
+    callback_factory_initializers();
     integer_bit_field_reads();
     generic_bit_field_profiles();
     integer_bit_field_stores();

@@ -2325,6 +2325,17 @@ spec	own/c23/expressions/generic_bitfield_cv/spec.run.c
 *	own/c23/function-shapes/mixed/prior.run.c
 *	own/c23/function-shapes/mixed/restore.run.c
 *	own/c23/function-shapes/mixed/same-block.reject.c
+*	own/c23/function-shapes/returns/absent.run.c
+*	own/c23/function-shapes/returns/arity.reject.c
+*	own/c23/function-shapes/returns/file.reject.c
+*	own/c23/function-shapes/returns/grouped.run.c
+*	own/c23/function-shapes/returns/linked.run.c
+*	own/c23/function-shapes/returns/select.run.c
+*	own/c23/function-shapes/returns/self.reject.c
+*	own/c23/function-shapes/returns/shadow.reject.c
+*	own/c23/function-shapes/returns/stored-arity.reject.c
+*	own/c23/function-shapes/returns/stored-result.reject.c
+*	own/c23/function-shapes/returns/stored.run.c
 *	own/c23/function-typedef-parameters/adjust.run.c
 *	own/c23/function-typedef-parameters/conflict.reject.c
 *	own/c23/function-typedef-parameters/const-assign.reject.c

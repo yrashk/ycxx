@@ -402,8 +402,13 @@ public:
     // N3096 §§6.3.2.1, 6.8.6.4. A named function decays identically
     // in initializers and returns. Nulls use ordinary pointer conversion.
     if ((use == ExpressionUse::integer_value || use == ExpressionUse::returned_value) && calls_ && calls_->destination &&
-        callback_pointer(*calls_->destination) && kind() == Tk::identifier && pos_ + 1 == end_)
-      return callback_designator(*calls_->destination);
+        callback_pointer(*calls_->destination)) {
+      if (kind() == Tk::identifier && pos_ + 1 == end_) return callback_designator(*calls_->destination);
+      // N3096 §§6.5.2.2, 6.7.10/12. Only the outer call in an
+      // automatic initializer may supply a stored function pointer.
+      // File and static evaluation have no local resolver.
+      if (use == ExpressionUse::integer_value && resolve_) callback_initializer_site_ = pos_;
+    }
     // N3096 §§6.5.2.2, 6.5.4, 6.7.10/12. A call supplying a
     // record pointer initializer uses the same conversion as a first
     // store. Probe without consuming an ordinary grouped operand.
@@ -455,6 +460,8 @@ public:
     // selections. The caller checks the delimiter after a constant prefix.
     if (use != ExpressionUse::constant_prefix && !complete()) return invalid_continuation();
     const auto destination = calls_ ? calls_->destination : std::nullopt;
+    if (callback_initializer_site_ && callback_pointer(expr->type))
+      return callback_value(*expr, *destination, begin, std::nullopt);
     if (destination && ast::is_pointer(in_, *destination))
       return pointer_store_value(*expr, *destination, begin);
     if (destination && boolean_destination(*destination))
@@ -1383,7 +1390,8 @@ private:
     if (record_result && record_result_site_ != begin && kind() != Tk::arrow)
       return fail(designator.token, unsupported_prototype);
     if (projection && kind() != Tk::period) return fail(designator.token, unsupported_prototype);
-    if (factory && kind() != Tk::l_paren) return fail(designator.token, unsupported_prototype);
+    if (factory && kind() != Tk::l_paren && after_group(callback_initializer_site_, begin) != end_)
+      return fail(designator.token, unsupported_prototype);
     if (discarded_void && !void_operand(begin)) {
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
@@ -1437,7 +1445,8 @@ private:
       const IntExpression receiver{builder_.add(object, pos_ - begin), fn.ret, object.info.category};
       return field_suffix(receiver, begin, depth, FieldUse::scalar);
     }
-    if (factory) return this->call(depth, {designator.token, pos_}, {.indirect = &call});
+    if (factory && kind() == Tk::l_paren)
+      return this->call(depth, {designator.token, pos_}, {.indirect = &call});
     // N3096 §§6.5.1.1, 6.5.3.4. sizeof and _Generic can observe
     // this type before any promotion by the surrounding expression.
     return call_integer && (enum_guard || integer_operand) ? integer_object_value(call, call_integer) : call;
@@ -2633,17 +2642,22 @@ private:
     return value;
   }
 
-  // N3096 §§6.3.2.1, 6.5.2.2. A complete row argument may be
-  // parenthesized. Leave the actual grouping and argument conversion
-  // to their ordinary builders. Never admit a prefix of another operand.
-  bool whole_row_argument(u32 begin) const {
-    if (!row_argument_ || begin < *row_argument_ || begin - *row_argument_ > max_depth) return false;
+  // N3096 §§6.3.2.1, 6.5.1, 6.5.2.2. Only parentheses may surround a
+  // whole operand. Leave their construction to the expression parser.
+  std::optional<u32> after_group(std::optional<u32> start, u32 begin) const {
+    if (!start || begin < *start || begin - *start > max_depth) return std::nullopt;
     auto after = pos_;
-    for (auto i = *row_argument_; i < begin; ++i) {
+    for (auto i = *start; i < begin; ++i) {
       if (region_.tokens[i].kind != Tk::l_paren || after == end_ ||
-          region_.tokens[after++].kind != Tk::r_paren) return false;
+          region_.tokens[after++].kind != Tk::r_paren) return std::nullopt;
     }
-    return after < end_ && (region_.tokens[after].kind == Tk::comma || region_.tokens[after].kind == Tk::r_paren);
+    return after;
+  }
+
+  bool whole_row_argument(u32 begin) const {
+    const auto after = after_group(row_argument_, begin);
+    return after && *after < end_ &&
+           (region_.tokens[*after].kind == Tk::comma || region_.tokens[*after].kind == Tk::r_paren);
   }
 
   enum class PostfixUse { ordinary, prefix_update, copy_source, address };
@@ -4562,6 +4576,7 @@ private:
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;
+  std::optional<u32> callback_initializer_site_;
   std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_, row_argument_;
   bool int_destination_ = false;
   std::optional<u32> enum_guard_start_, guard_enumerator_;
