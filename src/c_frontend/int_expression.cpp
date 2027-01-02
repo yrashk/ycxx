@@ -713,7 +713,7 @@ private:
     return direct_name();
   }
 
-  enum class NameUse { ordinary, equality, truth, address };
+  enum class NameUse { ordinary, equality, truth, address, generic_function };
   std::optional<DirectName> direct_name(NameUse use = NameUse::ordinary) const {
     u32 cursor = pos_;
     while (cursor < end_ && region_.tokens[cursor].kind == Tk::l_paren) {
@@ -723,7 +723,9 @@ private:
     // For equality the operand site of &((x)) is the ampersand.
     // Unary analysis checks the addressable object and its lifetime.
     const auto site = cursor;
-    const bool address = use == NameUse::equality && cursor < end_ && region_.tokens[cursor].kind == Tk::amp;
+    const bool generic = use == NameUse::generic_function;
+    const bool address = (use == NameUse::equality || generic) && cursor < end_ &&
+                         region_.tokens[cursor].kind == Tk::amp;
     if (address) {
       ++cursor;
       while (cursor < end_ && region_.tokens[cursor].kind == Tk::l_paren) {
@@ -732,6 +734,7 @@ private:
       }
     }
     if (cursor == end_ || region_.tokens[cursor].kind != Tk::identifier) return std::nullopt;
+    const auto identifier = cursor;
     auto groups = cursor - pos_ - unsigned(address);
     ++cursor;
     // N3096 §§6.5.2.1, 6.5.3.2, 6.5.9. For &name[index] look
@@ -743,12 +746,12 @@ private:
       cursor = close + 1;
       return true;
     };
-    if (address && cursor == site + 2 && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square &&
+    if (!generic && address && cursor == site + 2 && cursor < end_ && region_.tokens[cursor].kind == Tk::l_square &&
         !skip_subscript()) return std::nullopt;
     // Equality, truth tests and address formation can follow a bounded arrow chain.
     // Equality permits a typed null, (Alias)0. A cast's
     // opening parenthesis belongs to the type, not to a group.
-    if (!address && use != NameUse::ordinary && end_ - cursor >= 2 &&
+    if (!generic && !address && use != NameUse::ordinary && end_ - cursor >= 2 &&
         (region_.tokens[cursor].kind == Tk::arrow ||
          (use != NameUse::truth && region_.tokens[cursor].kind == Tk::period)) &&
         region_.tokens[cursor + 1].kind == Tk::identifier) {
@@ -781,7 +784,7 @@ private:
       if (cursor == end_ || region_.tokens[cursor].kind != Tk::r_paren) return std::nullopt;
       ++cursor;
     }
-    return DirectName{site, cursor};
+    return DirectName{generic ? identifier : site, cursor};
   }
 
   // N3096 §§6.2.1, 6.3.2.1. A local or parameter hides an outer function.
@@ -1538,13 +1541,18 @@ private:
   }
 
   Expression generic_operand(u32& depth) {
-    // N3096 §§6.5.1.1, 6.5.3.2, 6.9. Only the type of &f is
-    // needed. Do not register an evaluated use or require a definition.
-    if (kind() == Tk::amp && pos_ + 2 < end_ && region_.tokens[pos_ + 1].kind == Tk::identifier &&
-        region_.tokens[pos_ + 2].kind == Tk::comma) {
-      const auto name = in_.names.intern(region_.name(region_.tokens[pos_ + 1]));
+    // N3096 §§6.3.2.1, 6.5.1.1, 6.5.3.2, 6.9. A function
+    // designator and its address have the same converted type here.
+    // Neither registers an evaluated use or requires a definition.
+    if (const auto id = direct_name(NameUse::generic_function);
+        id && id->after < end_ &&
+        (region_.tokens[id->after].kind == Tk::comma || region_.tokens[id->after].kind == Tk::l_square)) {
+      const auto name = in_.names.intern(region_.name(region_.tokens[id->token]));
       if (const auto decl = visible_function(name)) {
-        pos_ += 2;
+        // §6.5.2.1 requires a pointer to a complete object type.
+        if (region_.tokens[id->after].kind == Tk::l_square)
+          return failure_at(id->after, IntExpressionProblem::unsupported_generic_controller);
+        pos_ = id->after;
         return IntExpression{ast::NodeId::none, ast::pointer_to(in_, in_.canonical((*decl)->type))};
       }
     }

@@ -1,4 +1,4 @@
-"""C23 function parameters across declaration and definition edits (#5029–5031)."""
+"""C23 function parameters across declaration and definition edits (#5029–5032)."""
 
 import os
 import sys
@@ -20,6 +20,10 @@ int apply(int (*op)(int), int);
 PROVIDER = """#include "api.h"
 int apply(int op(int x), int x) { return op(x) + 2; }
 """
+TYPE_CHECK = """#include "api.h"
+static_assert(_Generic(&apply, int (*)(int (*)(int), int): 1, default: 0), "wrong callback");
+int main(void) { return 0; }
+"""
 CALLER = """#include "api.h"
 #ifdef __cplusplus
 extern "C"
@@ -34,6 +38,7 @@ def check(world, target, profile):
     c = ['-std=c23', *flags]
     header = world.scope / 'api.h'
     provider = world.scope / 'provider.c'
+    probe = world.scope / 'signature.c'
     consumers = ((world.scope / 'caller.c', c), (world.scope / 'control.cpp', ['-std=c++26', *flags]))
 
     def run(parameter, definition='int op(int x)'):
@@ -41,7 +46,9 @@ def check(world, target, profile):
         text = PROVIDER.replace('int op(int x)', definition)
         body, calls = check_valid(world, provider, text, c, ('apply',), {}, lambda ir: ir.count('call_ind'))
         assert calls['apply'] == 1, (flags, text, calls)
-        objects = [body]
+        # The unevaluated address must link without a definition of apply.
+        objects = [body, valid(world, probe, TYPE_CHECK, c)]
+        observe(world, target, profile, [probe], 0)
         for source, options in consumers:
             objects.append(valid(world, source, CALLER, options))
             observe(world, target, profile, [source, provider], 40)
@@ -55,6 +62,8 @@ def check(world, target, profile):
     alias = run('Fn')
     header.write_text(HEADER.replace('int (*op)(int)', 'Fn').replace('Fn(int)', 'Fn(void)'))
     check_error(world, provider, PROVIDER, c, 'apply(', 'apply')
+    check_error(world, probe, TYPE_CHECK, c, 'static_assert(_Generic', '_Generic',
+                'static assertion failed: wrong callback')
     assert run('Fn') == alias, flags
     assert run('int (*op)(int)') == original, flags
     world.same_daemon(f'C23 adjusted callbacks {target}/{profile}', pid)
