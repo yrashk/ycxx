@@ -143,8 +143,9 @@ def expected_stack_status(row):
         return None
     endpoints = {row['provider'], row['consumer']}
     if 'ycxx' in endpoints:
-        peer = 'clang' if row['profile'] == 'gcc' else 'gcc'
-        if endpoints != {'ycxx', peer}:
+        # Require a fresh native measurement of the GCC profile
+        # against both peers before recording any new expectation.
+        if row['profile'] == 'gcc' or endpoints != {'ycxx', 'gcc'}:
             return None
     elif endpoints != {'gcc', 'clang'}:
         return None

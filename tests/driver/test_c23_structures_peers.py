@@ -132,10 +132,11 @@ class RecordAbiPeers(unittest.TestCase):
                     pair, profile = programs[Path(work)]
                     if isinstance(fault, tuple) and fault[:2] == pair and fault[3:] in ((), (profile,)):
                         return fault[2], b'', b''
-                    # #5033. Infer placement from each object compilation, never from the link command.
-                    layouts = [profile if maker == 'ycxx' else maker for maker in pair]
-                    if darwin_stack and layouts.count('gcc') == 1:
-                        if 'clang' not in pair or (clang or pin) == '23.1.5':
+                    # #5033. Only measured GCC disagreements qualify during capture.
+                    if darwin_stack and pair.count('gcc') == 1:
+                        if 'ycxx' in pair and profile in ('spec', 'clang'):
+                            return 62, b'', b''
+                        if 'clang' in pair and (clang or pin) == '23.1.5':
                             return 62, b'', b''
                 elif fault == 'run':
                     return 0, b'unexpected output', b''
@@ -226,7 +227,7 @@ class RecordAbiPeers(unittest.TestCase):
                         if r['kind'] == 'peer':
                             measured = darwin and r['provider'] != r['consumer']
                         else:
-                            measured = darwin and (r['peer'] == 'gcc') != (r['profile'] == 'gcc')
+                            measured = darwin and r['peer'] == 'gcc' and r['profile'] in ('spec', 'clang')
                         self.assertEqual(r['passed'], not measured)
                         if measured:
                             self.assertEqual(r['expected_stack_status'], 62)
@@ -272,7 +273,7 @@ class RecordAbiPeers(unittest.TestCase):
                         self.assertEqual('-nostdlib' in cmd, ycxx and not darwin and src == 'link')
 
     def test_darwin_stack_evidence_is_version_specific(self):
-        for version, count in (('23.1.5', 112), ('23.1.8', 64)):
+        for version, count in (('23.1.5', 80), ('23.1.8', 64)):
             with self.subTest(version=version):
                 ok, rows = self.sweep(HOSTS[2], suite='stack', clang=version)
                 self.assertTrue(ok)
@@ -282,13 +283,28 @@ class RecordAbiPeers(unittest.TestCase):
                     pair = {row['provider'], row['consumer']}
                     if pair == {'gcc', 'ycxx'}:
                         measured = row['profile'] in ('spec', 'clang')
-                    elif pair == {'clang', 'ycxx'}:
-                        measured = version == '23.1.5' and row['profile'] == 'gcc'
                     else:
                         measured = version == '23.1.5' and pair == {'gcc', 'clang'}
                     self.assertEqual(row['status']['run'], 62 if measured else 0)
                     self.assertEqual(row['passed'], not measured)
                     self.assertEqual(row.get('expected_stack_status'), 62 if measured else None)
+
+    def test_capture_rejects_unmeasured_gcc_profile_mismatches(self):
+        # Even the familiar mask is unmeasured in both YCXX-gcc vs Clang directions.
+        for pair in (('ycxx', 'clang'), ('clang', 'ycxx')):
+            with self.subTest(pair=pair):
+                ok, rows = self.sweep(HOSTS[2], suite='stack', fault=(*pair, 62, 'gcc'))
+                self.assertFalse(ok)
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected('stack', False))
+                affected = [r for r in rows if (r['provider'], r['consumer']) == pair and r['profile'] == 'gcc']
+                self.assertEqual(len(affected), 16)
+                self.assertEqual(sum(not r['passed'] for r in rows), 96)
+                for r in affected:
+                    self.assertFalse(r['passed'])
+                    self.assertNotIn('expected_stack_status', r)
+                    self.assertEqual(r['status']['run'], 62)
+                    self.assertEqual(r['stack_mismatches'],
+                                     ['between', 'last.a[0]', 'last.a[1]', 'last.a[2]', 'end'])
 
     def test_stack_gate_rejects_unmeasured_outcomes(self):
         for host, clang, fault in (
@@ -300,7 +316,7 @@ class RecordAbiPeers(unittest.TestCase):
                 (HOSTS[2], None, ('gcc', 'gcc', 62)),
                 (HOSTS[2], None, ('ycxx', 'clang', 62)),
                 (HOSTS[2], None, ('gcc', 'ycxx', 62, 'gcc')),
-                (HOSTS[2], None, ('ycxx', 'clang', 0, 'gcc')),
+                (HOSTS[2], None, ('ycxx', 'gcc', 0, 'spec')),
                 (HOSTS[2], None, ('clang', 'ycxx', 42, 'gcc')),
                 (HOSTS[2], None, ('ycxx', 'clang', 'link', 'gcc')),
                 (HOSTS[2], '23.1.8', ('ycxx', 'clang', 62, 'gcc')),

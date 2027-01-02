@@ -5751,8 +5751,8 @@ evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c
 
 [[divergence]]
 id = "c23-darwin-packed-record-arguments"
-status = "supported"
-mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+status = "partial"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
 reference = "Apple arm64 calling convention, stack arguments, AAPCS64 §6.8 stages B and C, N3096 §6.5.2.2 (#4628, #4656, #4999, #5033)"
 probe = "After eight or nine int arguments, pass a structure containing int[1], an int, a structure containing int[3] and a final int. Check each field in a separately compiled C or C++ callee."
 prior = "The C frontend did not accept these by-value structure parameters."

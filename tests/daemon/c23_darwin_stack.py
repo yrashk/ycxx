@@ -12,6 +12,8 @@ PACKED = Path(__file__).with_name('c23_packed')
 # After seven ints the four-byte record takes x7. The scalar and the
 # twelve-byte record spill. After nine ints isolate the four-byte case
 # with a trailing scalar, then use a whole eight-byte record as control.
+# A twelve-byte record alone needs both x6 and x7. With only x7 left,
+# AAPCS64 §6.8 spills the entire record and the following integer.
 EDGES = """
 struct Full { int a[2]; };
 
@@ -23,6 +25,20 @@ int send7(void) {
     struct First x = {{11}};
     struct Last y = {{13, 17, 19}};
     return after7(1, 2, 3, 4, 5, 6, 7, x, 23, y, 29);
+}
+int fit6(int a, int b, int c, int d, int e, int f, struct Last y, int end) {
+    return f + y.a[0] + y.a[1] + y.a[2] + end;
+}
+int send_fit6(void) {
+    struct Last y = {{53, 59, 61}};
+    return fit6(1, 2, 3, 4, 5, 6, y, 67);
+}
+int spill7(int a, int b, int c, int d, int e, int f, int g, struct Last y, int end) {
+    return g + y.a[0] + y.a[1] + y.a[2] + end;
+}
+int send_spill7(void) {
+    struct Last y = {{53, 59, 61}};
+    return spill7(1, 2, 3, 4, 5, 6, 7, y, 67);
 }
 int narrow(int a, int b, int c, int d, int e, int f, int g, int h, int i,
            struct First x, int end) {
@@ -41,8 +57,9 @@ int send_full(void) {
     return full(1, 2, 3, 4, 5, 6, 7, 8, 9, x, 47);
 }
 """
-MIXED = {'after7', 'send7', 'after8', 'send8', 'after9', 'send9', 'narrow', 'send_narrow'}
-FUNCTIONS = MIXED | {'full', 'send_full'}
+MIXED = {'after7', 'send7', 'after8', 'send8', 'after9', 'send9', 'narrow', 'send_narrow',
+         'spill7', 'send_spill7'}
+FUNCTIONS = MIXED | {'full', 'send_full', 'fit6', 'send_fit6'}
 
 
 def program():
