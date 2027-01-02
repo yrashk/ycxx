@@ -722,7 +722,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §§6.5.16.1, 6.7.10. A complete compatible record
   // expression consumes a whole subobject before brace elision.
   // Use ordinary initialization for the type check and lvalue read.
-  const auto record_operand_at = [&](u32 at) {
+  const auto record_operand_at = [&](u32 at, const LocalStructBinding& destination) {
+    // N3096 §6.7.10. An incompatible record can still initialize
+    // the first subaggregate through elided braces. Descend only on
+    // a known mismatch, never on an unsupported compatibility check.
+    const auto whole = [&](ast::QualType source) {
+      source = ast::without_cv(in.canonical(source));
+      if (!in.types.is<ast::TClass>(source)) return false;
+      if (source == ast::without_cv(in.canonical(destination.type)) || destination.members.empty() ||
+          !in.types.is<ast::TClass>(in.canonical(destination.members.front().type))) return true;
+      return !lookup_member || lookup_member->compare(source, destination.type) != RecordMatch::different;
+    };
     const bool dereference = kind(at) == star;
     at += dereference;
     if (kind(at) != identifier) return false;
@@ -730,18 +740,25 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(at + 1) == l_paren && !dereference && !hidden(name)) {
       const auto* decl = lookup(name);
       if (!decl || !ast::is_function(in, decl->type)) return false;
-      return in.types.is<ast::TClass>(in.canonical(in.types.get<ast::TFunction>(in.canonical(decl->type)).ret));
+      return whole(in.types.get<ast::TFunction>(in.canonical(decl->type)).ret);
     }
     const auto delimiter = at + 1 + (dereference && (kind(at + 1) == plusplus || kind(at + 1) == minusminus));
     if (kind(delimiter) != comma && kind(delimiter) != r_brace) return false;
     const auto index = find_local(name);
-    if (!index) return false;
+    if (!index) {
+      // N3096 §6.7.10 example 12. A linked record source consumes
+      // the entire child. The ordinary copy path checks compatibility
+      // before any later designator can replace a field.
+      if (dereference) return false;
+      const auto object = visible_linked_object(name);
+      return object && whole(object->info.type);
+    }
     auto type = in.canonical(locals[*index].type);
     if (dereference) {
       if (!ast::is_pointer(in, type)) return false;
       type = in.canonical(ast::pointee_of(in, type));
     }
-    return in.types.is<ast::TClass>(type);
+    return whole(type);
   };
   const auto initialize_record_operand = [&](ast::NameId name, ast::QualType type, u32& pos)
       -> std::expected<Initializer, IntReturnBodyError> {
@@ -1167,7 +1184,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (const auto ok = charge(1); !ok) return std::unexpected(ok.error());
       }
       Initializer prior{element};
-      const bool copy = !is_static && !chained && record_operand_at(pos);
+      const bool copy = !is_static && !chained && record_operand_at(pos, record);
       const bool elided = !copy && kind(pos) != l_brace;
       if (elided) {
         if ((!designated && !simple_integer_record(record, !is_static)) || record.members.empty() ||
@@ -1385,7 +1402,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // any earlier slot. Validate every written clause and fill
       // omissions only after visiting the entire list.
       if (kind(pos) == r_brace) continue;
-      if (child && !is_static && !chained && record_operand_at(pos)) {
+      if (child && !is_static && !chained && record_operand_at(pos, *child)) {
         const auto copy = initialize_record_operand(name, type, pos);
         if (!copy) return std::unexpected(copy.error());
         elements[i] = {copy->node, copy->at - init};
@@ -1393,7 +1410,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         // N3096 §6.7.10. Elision and a path both continue in the child.
         // A new brace pair below instead replaces the entire child.
         if (!child || is_static) return failure(unsupported_local_initializer, pos + 1);
-        if (!chained && (kind(pos) == period || child->members.empty() || !simple_integer_record(*child)))
+        if (!chained && (kind(pos) == period || child->members.empty() || !simple_integer_record(*child, true)))
           return failure(unsupported_local_initializer, pos);
         const Initializer prior{type, elements[i].id, init + elements[i].at};
         const auto field = parse(name, *child, pos, false, &prior);
