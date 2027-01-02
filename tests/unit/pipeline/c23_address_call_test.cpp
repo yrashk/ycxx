@@ -19211,6 +19211,39 @@ void callback_element_addresses() {
                       "return before(&p[0], &p[i]); }", "volatile");
 }
 
+// #5050. N3096 6.7.10 and 6.5.16.1. An omitted initializer emits no null store.
+void omitted_callback_initializer() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  pl::Session s;
+  const auto inspect = [&](const std::string& declaration, bool assigned) {
+    source(s, "/callback/slot.c", "typedef int (*Poll)(void); int f(void); int run(void) { " +
+           declaration + (assigned ? " p = f; return p(); }" : " return 0; }"));
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 1 || locals.front().decl == ast::NodeId::none ||
+        !in.ast.is<ast::LocalVar>(locals.front().decl) ||
+        in.ast.get<ast::LocalVar>(locals.front().decl).init.id != ast::NodeId::none ||
+        !(locals.front().flags & ast::local_flag::indeterminate)) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(body.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::alloc) != 1 || count(ir::Op::store) != int(assigned) ||
+        count(ir::Op::load) != int(assigned) || count(ir::Op::call_ind) != int(assigned)) return false;
+    const auto alloc = std::ranges::find(body.nodes, ir::Op::alloc, &ir::Node::op);
+    const auto imms = body.imms_of(ir::NodeId(alloc - body.nodes.begin()));
+    return imms.size() >= 3 && imms[1] == std::to_underlying(ir::Storage::automatic) &&
+           (imms[2] & 0xffu) == std::to_underlying(ir::Init::indeterminate);
+  };
+  for (const auto* decl : {"int (*p)();", "Poll p;"})
+    for (bool assigned : {false, true})
+      check(inspect(decl, assigned), decl);
+}
+
 // #4568. N3096 §§6.5.2.2, 6.5.2.3 and 6.5.9. Each call can change
 // the handler through its first argument, so the next call must reload it.
 void automatic_callback_dispatch() {
@@ -23435,6 +23468,7 @@ int main(int argc, char** argv) {
     wide_record_callbacks();
     callback_parameter_calls();
     callback_element_addresses();
+    omitted_callback_initializer();
     automatic_callback_dispatch();
     paired_record_reads();
     callback_member_calls();

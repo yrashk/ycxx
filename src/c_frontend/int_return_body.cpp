@@ -683,8 +683,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
     return Initializer{type, builder.add(ast::ValueInit{info}, 2), open};
   };
+  std::vector<PointerStore> written_pointers;
+  u32 last_named_label = 0;
+  std::optional<bool> has_goto;
+  const auto assigned_slot = [&](u32 slot) {
+    // A goto to an intervening label could bypass even a top-level store.
+    return slot < written_pointers.size() &&
+           written_pointers[slot].unconditional_at > last_named_label;
+  };
   const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, ScalarInitializerRange range,
-                                         LiteralStorage* literals = nullptr)
+                                         LiteralStorage* literals = nullptr, bool assigned_reads = false)
       -> std::expected<Initializer, IntReturnBodyError> {
     if (range.empty_braces()) return empty_initializer(type, range.begin - 1);
     const auto init = range.begin;
@@ -700,6 +708,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.1/7, 6.3.1.3, 6.7.10/12. Resolve a visible
     // enumerator at its own type before the assignment conversion.
     auto calls = call_context();
+    if (assigned_reads) calls.assigned_slot.emplace(assigned_slot);
     if (enum_call && (in.types.is<ast::TEnum>(type) || ast::without_cv(type) == ast::builtin(in, ast::Builtin::int_)))
       calls.enum_call.emplace(*enum_call);
     calls.pending_literals = literals;
@@ -1078,7 +1087,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return list_initializer(array_type, false, member ? *member : Initializer{array_type});
   };
   const auto scalar_initializer = [&](ast::NameId name, ast::QualType type, u32& pos, bool is_static,
-                                      LiteralStorage* literals)
+                                      LiteralStorage* literals, bool assigned_reads)
       -> std::expected<Initializer, IntReturnBodyError> {
     const auto zero = [&] {
       return Initializer{.type = type, .constant = static_scalar_zero(in, target, type)};
@@ -1108,7 +1117,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{.type = type, .constant = *constant};
     }
 
-    return automatic_initializer(name, type, *range, literals);
+    return automatic_initializer(name, type, *range, literals, assigned_reads);
   };
   // N3096 §6.7.10. Initialization converts to the unqualified
   // value type. Retain the declared field type for later access.
@@ -1739,7 +1748,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return {};
   };
-  const auto declaration = [&](u32 at, Scope& scope)
+  const auto declaration = [&](u32 at, Scope& scope, bool assigned_reads)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
     // N3096 §§6.7.11, 6.8.2. A static assertion observes the current
     // bindings but declares no local and introduces no lifetime barrier.
@@ -1933,7 +1942,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!supported_callback_declaration(in, signature->function_type))
           return failure(unsupported_local_declarator, group->prototype_open);
         pos = signature->next_token - begin;
-        if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
+        if (kind(pos) != equal && kind(pos) != semi && kind(pos) != comma)
+          return failure(unsupported_local_declarator, pos);
         type = ast::pointer_to(in, signature->function_type, group->qualifiers);
       }
       const auto base = type;
@@ -1947,7 +1957,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // qualification through automatic initialization.
       const bool callback = callback_object(base);
       if (callback && (storage != eof || scope.switch_entry || sema::Types::is_volatile(base) ||
-                       (!group && (kind(pos) != identifier || (kind(pos + 1) != equal && kind(pos + 1) != l_square)))))
+                       (!group && (kind(pos) != identifier ||
+                                   (kind(pos + 1) != equal && kind(pos + 1) != l_square &&
+                                    kind(pos + 1) != semi && kind(pos + 1) != comma)))))
         return failure(unsupported_local_declarator, pos);
       if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !scalar_enum(base) ||
                           kind(pos) != identifier ||
@@ -2193,7 +2205,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto init = record_list ? record_initializer(name, *tagged, pos, is_static)
                       : record_array ? record_array_initializer(index, name_token, pos, *tagged, is_static)
                       : array ? array_initializer(name, locals[index].type, index, name_token, pos, is_static, alias_bound)
-                              : scalar_initializer(name, type, pos, is_static, scope.literal_storage ? &pending : nullptr);
+                              : scalar_initializer(name, type, pos, is_static, scope.literal_storage ? &pending : nullptr,
+                                                   assigned_reads);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
       auto& local = locals[index];
@@ -2255,14 +2268,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!returns_void && kind(at + 1) == semi)
       return failure(returns_record_pointer ? missing_record_pointer_return_value : missing_return_value, at + 1);
     return expression_end(at + 1);
-  };
-  std::vector<RecordStore> written_record_pointers;
-  u32 last_named_label = 0;
-  std::optional<bool> has_goto;
-  const auto assigned_slot = [&](u32 slot) {
-    // A goto to an intervening label could bypass even a top-level store.
-    return slot < written_record_pointers.size() &&
-           written_record_pointers[slot].unconditional_at > last_named_label;
   };
   const auto build_return = [&](u32 at, u32 semicolon_at, bool allow_assigned_reads, LiteralStorage* literals)
       -> std::expected<ast::NodeId, IntReturnBodyError> {
@@ -2353,7 +2358,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   enum class OperationSite { statement, for_clause, comma_operand };
   const auto operation_operand = [&](u32 at, u32 rhs_end, OperationSite site,
-                                     std::optional<RecordStoreContext> store, LiteralStorage* literals)
+                                     std::optional<PointerStoreContext> store, LiteralStorage* literals)
       -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
     const bool prefix = step_token(kind(at));
@@ -2375,7 +2380,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (site == OperationSite::statement && (call_start || assignment_start) && enum_call)
       calls.enum_call.emplace(*enum_call);
     if (store) {
-      calls.record_store.emplace(*store);
+      calls.pointer_store.emplace(*store);
       if (store->assigned) calls.assigned_slot.emplace(*store->assigned);
     }
     const auto operand = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
@@ -2435,7 +2440,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
   const auto operation = [&](u32 at, u32 end_at, OperationSite site,
-                             std::optional<RecordStoreContext> store = std::nullopt, LiteralStorage* literals = nullptr)
+                             std::optional<PointerStoreContext> store = std::nullopt, LiteralStorage* literals = nullptr)
       -> ParsedNode {
     auto parsed = operation_operand(at, end_at, site, store, literals);
     if (!parsed) return parsed;
@@ -2455,7 +2460,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return parsed;
   };
   const auto operation_statement = [&](u32 at, u32 semicolon, OperationSite site,
-                                       std::optional<RecordStoreContext> store = std::nullopt, LiteralStorage* literals = nullptr)
+                                       std::optional<PointerStoreContext> store = std::nullopt, LiteralStorage* literals = nullptr)
       -> ParsedNode {
     auto value = operation(at, semicolon, site, store, literals);
     if (!value) return value;
@@ -2523,7 +2528,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // body and tests. Never publish a loop store as unconditional.
   const auto allow_assigned_reads = [&](const Control* control) {
     if (!control) return true;
-    if (control->selection || written_record_pointers.empty()) return false;
+    if (control->selection || written_pointers.empty()) return false;
     if (!has_goto)
       has_goto = std::ranges::any_of(tokens, [](const auto& t) { return t.kind == kw_goto; });
     return !*has_goto;
@@ -2570,14 +2575,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!label && expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
       if (!semicolon) return std::unexpected(semicolon.error());
-      std::optional<RecordStoreContext> store;
+      std::optional<PointerStoreContext> store;
       if (int_body || returns_void) {
         // N3096 §§6.2.1, 6.2.4, 6.8.2. A conditional compound
         // dominates reads of its own locals after a direct store. Those
         // slots cannot escape the block. Never export a conditional
         // write to an outer binding. A bare branch has no block here.
         const bool local_path = !enclosing && block && !straight;
-        store.emplace(&written_record_pointers, straight || local_path ? at : 0u,
+        store.emplace(&written_pointers, straight || local_path ? at : 0u,
                       local_path ? block->first_local : 0u);
         if (allow_assigned_reads(enclosing))
           store->assigned.emplace(assigned_slot);
@@ -2647,7 +2652,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       ++pos;
       ast::Child child;
       if (!block || kind(pos) != r_brace) {
-        const auto item = block && starts_declaration(pos) ? declaration(pos, *block)
+        const auto item = block && starts_declaration(pos) ? declaration(pos, *block, allow_assigned_reads(enclosing))
                                                             : parse(pos, nesting + 1, enclosing, block);
         if (!item) return std::unexpected(item.error());
         child = {item->first, pos - at};
@@ -2675,7 +2680,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       while (kind(next) != r_brace) {
         if (kind(next) == eof) return failure(expected_close_brace, next);
         const bool declares = starts_declaration(next);
-        const auto item = declares ? declaration(next, scope) : parse(next, nesting + 1, enclosing, &scope);
+        const auto item = declares ? declaration(next, scope, allow_assigned_reads(enclosing))
+                                   : parse(next, nesting + 1, enclosing, &scope);
         if (!item) return std::unexpected(item.error());
         children.push_back({item->first, next - at});
         next = item->second;
@@ -2735,7 +2741,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto initializer = [&]() -> ParsedNode {
         // N3096 §6.8.5/2, N3220 §6.8.6.1/2. C23 no longer restricts
         // the declaration to automatic objects.
-        if (starts_declaration(init_at)) return declaration(init_at, scope);
+        if (starts_declaration(init_at)) return declaration(init_at, scope, allow_assigned_reads(enclosing));
         const auto end_at = clause_end(init_at);
         if (kind(end_at) != semi) return failure(expected_for_header_semicolon, end_at);
         if (init_at == end_at) return success(std::pair{builder.add(ast::ExprStmt{}, 1), end_at + 1});

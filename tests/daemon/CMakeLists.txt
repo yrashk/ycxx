@@ -243,6 +243,9 @@ set_tests_properties(daemon.c23_callback_tables PROPERTIES LABELS "daemon;compat
 add_test(NAME daemon.c23_linked_record_values
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_linked_record_values.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_linked_record_values PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_zero_callbacks
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_zero_callbacks.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_zero_callbacks PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_post_store_guards
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_post_store_guards.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_post_store_guards PROPERTIES LABELS "daemon;compat")

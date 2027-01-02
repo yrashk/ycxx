@@ -2307,6 +2307,12 @@ spec	own/c23/expressions/generic_bitfield_cv/spec.run.c
 *	own/c23/function-shapes/file/replace.run.c
 *	own/c23/function-shapes/file/result.reject.c
 *	own/c23/function-shapes/file/slot-address.reject.c
+*	own/c23/function-shapes/local/address.run.c
+*	own/c23/function-shapes/local/arity.reject.c
+*	own/c23/function-shapes/local/assign.run.c
+*	own/c23/function-shapes/local/shadow.run.c
+*	own/c23/function-shapes/local/signature.reject.c
+*	own/c23/function-shapes/local/value.run.c
 *	own/c23/function-typedef-parameters/adjust.run.c
 *	own/c23/function-typedef-parameters/conflict.reject.c
 *	own/c23/function-typedef-parameters/const-assign.reject.c
