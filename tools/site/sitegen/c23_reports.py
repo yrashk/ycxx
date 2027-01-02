@@ -165,7 +165,7 @@ def api(path, limit=2 << 20):
                 process.kill()
 
 
-def read_member(artifact, run, filename, limit):
+def download_archive(artifact, run):
     ref = artifact['workflow_run']
     require(type(artifact['size_in_bytes']) is int and ref['id'] == run['id'] and ref['head_sha'] == run['head_sha'] and ref['head_branch'] == 'main'
             and ref['head_repository_id'] == ref['repository_id'] == run['repository']['id']
@@ -173,6 +173,11 @@ def read_member(artifact, run, filename, limit):
             and type(artifact['id']) is int and artifact['id'] > 0)
     data = api(f'artifacts/{artifact["id"]}/zip', artifact['size_in_bytes'])
     require(len(data) == artifact['size_in_bytes'] and 'sha256:' + hashlib.sha256(data).hexdigest() == artifact['digest'])
+    return data
+
+
+def read_member(artifact, run, filename, limit):
+    data = download_archive(artifact, run)
     # Read one member in memory. Never extract paths from the archive.
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         require(archive.namelist().count(filename) == 1)
@@ -318,6 +323,13 @@ def measure(repo, revision):
         current['controls'] = collect_controls(control_inventory(repo), revision, reports)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
         print('site: no complete verified C++26 controls for this checkout', file=sys.stderr)
+    try:
+        from .c23_gate_reports import collect_gate
+        gate, = (item for item in listing['artifacts'] if item['name'] == 'c23-corpus-linux-x86_64')
+        current['gate'] = collect_gate(repo, revision, download_archive(gate, run))
+    except (OSError, EOFError, subprocess.SubprocessError, zipfile.BadZipFile, RuntimeError, zlib.error,
+            ValueError, TypeError, KeyError, AttributeError, IndexError):
+        print('site: no complete verified C23 profiles for this checkout', file=sys.stderr)
     try:
         current['native_abi'] = native_abi(repo, revision, listing['artifacts'], run)
     except (OSError, EOFError, subprocess.SubprocessError, zipfile.BadZipFile, RuntimeError, zlib.error,

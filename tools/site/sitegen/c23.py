@@ -172,6 +172,24 @@ def page(checkout, current=None):
                 table.append(f'| [`{name}`]({url}) | ' + ' | '.join(codes) + ' |')
             html.append('</tbody></table></details>')
             md.append('\n'.join(table))
+    heading('C23 profiles on Linux x86-64', 'profiles')
+    gate = current.get('gate') if current else None
+    if gate:
+        paragraph('Each row covers the same inventory as a separate run. A case selected for another profile '
+                  'is excluded. A known failure still counts as a failure when the CI check passes.')
+        labels = ('Profile', 'Execution', 'Passed', 'Failed', 'Excluded', 'Inventory')
+        html.append('<table><thead><tr>' + ''.join(f'<th>{s}</th>' for s in labels) + '</tr></thead><tbody>')
+        table = ['| ' + ' | '.join(labels) + ' |', '|' + ' --- |' * len(labels)]
+        for profile in ('spec', 'gcc', 'clang'):
+            for mode in ('cold', 'resident'):
+                result = gate[f'{profile}-{mode}']
+                values = [profile, mode, *(str(result[k]) for k in ('passed', 'failed', 'excluded', 'total'))]
+                html.append('<tr>' + ''.join(f'<td>{escape(s)}</td>' for s in values) + '</tr>')
+                table.append('| ' + ' | '.join(values) + ' |')
+        html.append('</tbody></table>')
+        md.append('\n'.join(table))
+    else:
+        paragraph('Complete verified profile results are unavailable for this site revision.')
     heading('C++26 controls', 'controls')
     controls = current.get('controls') if current else None
     if controls:
