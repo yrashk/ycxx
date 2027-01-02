@@ -348,7 +348,11 @@ private:
     // its element. The grouped pointer can carry an outer restrict.
     const auto declarator = token();
     std::optional<ast::QualType> grouped;
-    if (resolve_rows_ && kind() == Tk::l_paren && !ast::is_pointer(in_, type) &&
+    // N3096 §§6.7.6.3/7, 6.7.7. An abstract function suffix can
+    // start here. Reserve (* for grouped callbacks and row pointers.
+    const bool suffix = context_ == PrototypeContext::direct_declaration &&
+                        kind() == Tk::l_paren && pos_ + 1 < tokens_.size() && tokens_[pos_ + 1].kind != Tk::star;
+    if (!suffix && resolve_rows_ && kind() == Tk::l_paren && !ast::is_pointer(in_, type) &&
         !grouped_function_pointer(tokens_, pos_)) {
       ++pos_;
       if (kind() != Tk::star) return failure(PrototypeProblem::unsupported_parameter_declarator, declarator);
@@ -394,7 +398,7 @@ private:
                      enum_typedef->declaration_token);
     if (record && ((!record_array && kind() == Tk::l_square) || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
-    if (name && kind() == Tk::l_paren && context_ == PrototypeContext::direct_declaration) {
+    if (kind() == Tk::l_paren && context_ == PrototypeContext::direct_declaration) {
       if (!restrict_tokens.empty())
         return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
       return read_callback(begin, type, mode, name, pos_);

@@ -1,5 +1,9 @@
 # Linux x86-64 C23 baseline, both cold and private resident. Tested tree 04c9d62a6e279880b02266b7f1d46073f1077f55.
 # Selector (* = all), test ID, optional failure signature. Failure scope is all, peers (gcc and clang), or clang.
+*	own/c23/abstract-function-parameters/adjust.run.c
+*	own/c23/abstract-function-parameters/arity.reject.c
+*	own/c23/abstract-function-parameters/malformed.reject.c
+*	own/c23/abstract-function-parameters/row.accept.c
 *	own/c23/address-offsets/array.run.c
 *	own/c23/address-offsets/block.run.c
 *	own/c23/address-offsets/imported.run.c
