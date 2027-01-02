@@ -1,5 +1,9 @@
 # Linux x86-64 C23 baseline, both cold and private resident. Tested tree 04c9d62a6e279880b02266b7f1d46073f1077f55.
 # Selector (* = all), test ID, optional failure signature. Failure scope is all, peers (gcc and clang), or clang.
+*	own/c23/abstract-function-parameters/adjust.run.c
+*	own/c23/abstract-function-parameters/arity.reject.c
+*	own/c23/abstract-function-parameters/malformed.reject.c
+*	own/c23/abstract-function-parameters/row.accept.c
 *	own/c23/address-offsets/array.run.c
 *	own/c23/address-offsets/block.run.c
 *	own/c23/address-offsets/imported.run.c
@@ -2284,6 +2288,12 @@ spec	own/c23/expressions/generic_bitfield_cv/spec.run.c
 *	own/c23/function-fields/one-member.accept.c
 *	own/c23/function-fields/qualified.accept.c
 *	own/c23/function-fields/restrict-function-pointer.reject.c
+*	own/c23/function-typedef-parameters/adjust.run.c
+*	own/c23/function-typedef-parameters/conflict.reject.c
+*	own/c23/function-typedef-parameters/const-assign.reject.c
+*	own/c23/function-typedef-parameters/const-pointer.run.c
+*	own/c23/function-typedef-parameters/hidden.reject.c
+*	own/c23/function-typedef-parameters/restrict.reject.c
 *	own/c23/function-typedefs/adjusted.accept.c
 *	own/c23/function-typedefs/arity.reject.c
 *	own/c23/function-typedefs/empty.accept.c
@@ -2300,6 +2310,14 @@ spec	own/c23/expressions/generic_bitfield_cv/spec.run.c
 *	own/c23/generic-file-enum/runtime.reject.c
 *	own/c23/generic-file-enum/tentative.accept.c
 *	own/c23/generic-file-enum/underlying.accept.c
+*	own/c23/generic-function-address/duplicate.reject.c
+*	own/c23/generic-function-address/grouped.accept.c
+*	own/c23/generic-function-address/hidden.reject.c
+*	own/c23/generic-function-address/malformed.reject.c
+*	own/c23/generic-function-address/mismatch.reject.c
+*	own/c23/generic-function-address/no-reference.run.c
+*	own/c23/generic-function-address/signatures.accept.c
+*	own/c23/generic-function-address/unselected.reject.c
 *	own/c23/gnu-always-inline/argument.reject.c
 *	own/c23/gnu-always-inline/empty.run.c
 *	own/c23/gnu-always-inline/inherited.run.c
@@ -2893,6 +2911,11 @@ spec	own/c23/inline-record-pointer/repeated-spec.run.c
 *	own/c23/named-enums/spaces.accept.c
 *	own/c23/named-enums/unknown.reject.c
 *	own/c23/named-enums/wrong-kind.reject.c
+*	own/c23/named-function-parameters/adjust.run.c
+*	own/c23/named-function-parameters/duplicate.reject.c
+*	own/c23/named-function-parameters/linked.run.c
+*	own/c23/named-function-parameters/missing.reject.c
+*	own/c23/named-function-parameters/notify.run.c
 *	own/c23/named-record-pointer-formals/changed.reject.c
 *	own/c23/named-record-pointer-formals/discard.reject.c
 *	own/c23/named-record-pointer-formals/distinct.reject.c

@@ -1875,8 +1875,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     // N3096 §§6.2.1, 6.7.8. The prototype reader has excluded names
     // hidden by earlier parameters. Keep the written alias before adjustment.
-    const auto type = lookup_typedef(token);
-    if (type && ast::is_pointer(in, *type) && ast::is_function(in, ast::pointee_of(in, *type)))
+    const auto type = declared_typedef(token);
+    if (type && (ast::is_function(in, *type) ||
+                 (ast::is_pointer(in, *type) && ast::is_function(in, ast::pointee_of(in, *type)))))
       result.callback_parameter_typedefs.push_back({token, typedefs.at(name_at(token)).at.offset});
     return type;
   };
@@ -3310,6 +3311,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     if (kind(pos) == kw_static_assert) {
       auto scope = file_scope;
       scope.lookup_enumerator = LookupIntEnumerator{assertion_enumerator};
+      scope.lookup = prior_function;
       // N3096 §§6.5.1.1, 6.7.2.2/15. An unevaluated controller
       // can use the compatible integer of a fixed enum at file scope,
       // just as it can in a function body.

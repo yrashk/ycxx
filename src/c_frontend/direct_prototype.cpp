@@ -197,8 +197,14 @@ private:
     if (group.restricted)
       return failure(PrototypeProblem::restricted_callback_pointer, first_token_ + *group.restricted);
     const auto open = token();
-    const auto prototype_open = first_token_ + group.prototype_open;
+    const auto name = group.name.transform([&](u32 n) { return first_token_ + n; });
+    return read_callback(begin, ret, mode, name, group.prototype_open, group.qualifiers,
+                         GroupedCallbackDeclarator{open, open + 1, first_token_ + group.prototype_open});
+  }
 
+  std::expected<ParameterDeclaration, DirectPrototypeError> read_callback(
+      u32 begin, ast::QualType ret, ast::Compatibility mode, std::optional<u32> name,
+      u32 offset, ast::Cv qualifiers = ast::Cv::none, std::optional<GroupedCallbackDeclarator> group = std::nullopt) {
     // N3096 §6.2.1/4,7. A fresh duplicate-name table belongs to the
     // child. Earlier outer formals hide typedefs, but the callback name
     // itself enters scope only after the whole declarator.
@@ -206,15 +212,15 @@ private:
       if (!lookup_typedef_ || names_.contains(tokens_[use - first_token_].payload)) return std::nullopt;
       return (*lookup_typedef_)(use);
     };
-    auto prototype = callback_prototype(group.prototype_open, ret, mode, LookupPrototypeTypedef{visible_typedef});
+    auto prototype = callback_prototype(offset, ret, mode, LookupPrototypeTypedef{visible_typedef});
     if (!prototype) return std::unexpected(prototype.error());
 
-    // N3096 §§6.7.6.1, 6.7.6.3/14. Qualify the parameter object
-    // independently of the nested function's return type.
-    const auto name = group.name.transform([&](u32 n) { return first_token_ + n; });
+    // N3096 §6.7.6.3/7,14. A function parameter adjusts to a pointer.
+    // Only an explicit grouped star can qualify the pointer object.
+    const auto object = group ? ast::pointer_to(in_, prototype->function_type, qualifiers)
+                              : ast::adjust_parameter(in_, prototype->function_type);
     return std::expected<ParameterDeclaration, DirectPrototypeError>(
-        std::in_place, ast::pointer_to(in_, prototype->function_type, group.qualifiers), begin, token(), name,
-        std::nullopt, std::nullopt, std::vector<u32>{}, std::nullopt, GroupedCallbackDeclarator{open, open + 1, prototype_open},
+        std::in_place, object, begin, token(), name, std::nullopt, std::nullopt, std::vector<u32>{}, std::nullopt, group,
         std::move(prototype->parameters));
   }
 
@@ -274,6 +280,27 @@ private:
     }
 
     auto type = **base;
+    // N3096 §§6.7.6.3/7, 6.7.8. A function typedef already
+    // supplies the prototype. Preserve a written pointer's qualifiers
+    // and reject array/function derivations before adjustment.
+    if (ast::is_function(in_, type)) {
+      if (context_ != PrototypeContext::direct_declaration || specifiers.qualifiers() != ast::Cv::none ||
+          !supported_scalar_prototype(in_, type))
+        return failure(PrototypeProblem::unsupported_parameter_type, begin);
+      if (kind() == Tk::star) {
+        if (!pointer_declarator(in_, type, tokens_, pos_, RowPointers::bind, 1))
+          return failure(PrototypeProblem::unsupported_parameter_declarator, token());
+        if (restrict_qualifier(kind()))
+          return failure(PrototypeProblem::restricted_callback_pointer, token());
+      } else {
+        type = ast::adjust_parameter(in_, type);
+      }
+      std::optional<u32> name;
+      if (take(Tk::identifier)) name = token() - 1;
+      if (kind() != Tk::comma && kind() != Tk::r_paren)
+        return failure(PrototypeProblem::unsupported_parameter_declarator, token());
+      return Result(std::in_place, type, begin, token(), name);
+    }
     // Check the original alias before an array qualifier can migrate to its element.
     if (alias_site && builtin_va_list_ && in_.canonical(*specifiers.written_alias()) == *builtin_va_list_) {
       if (context_ != PrototypeContext::direct_declaration || begin != *alias_site)
@@ -342,7 +369,11 @@ private:
     // its element. The grouped pointer can carry an outer restrict.
     const auto declarator = token();
     std::optional<ast::QualType> grouped;
-    if (resolve_rows_ && kind() == Tk::l_paren && !ast::is_pointer(in_, type) &&
+    // N3096 §§6.7.6.3/7, 6.7.7. An abstract function suffix can
+    // start here. Reserve (* for grouped callbacks and row pointers.
+    const bool suffix = context_ == PrototypeContext::direct_declaration &&
+                        kind() == Tk::l_paren && pos_ + 1 < tokens_.size() && tokens_[pos_ + 1].kind != Tk::star;
+    if (!suffix && resolve_rows_ && kind() == Tk::l_paren && !ast::is_pointer(in_, type) &&
         !grouped_function_pointer(tokens_, pos_)) {
       ++pos_;
       if (kind() != Tk::star) return failure(PrototypeProblem::unsupported_parameter_declarator, declarator);
@@ -388,6 +419,11 @@ private:
                      enum_typedef->declaration_token);
     if (record && ((!record_array && kind() == Tk::l_square) || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
+    if (kind() == Tk::l_paren && context_ == PrototypeContext::direct_declaration) {
+      if (!restrict_tokens.empty())
+        return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
+      return read_callback(begin, type, mode, name, pos_);
+    }
     if (kind() == Tk::l_square) {
       if (context_ == PrototypeContext::callback)
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());
