@@ -284,6 +284,46 @@ jobs:
           path: build/feature-map/measurements.json
           if-no-files-found: ignore
 
+  # PARITY: #3429 measures the standalone Linux x86-64 C23 corpus.
+  # Build separately so a slow C++ tier cannot consume a C lane's budget.
+  c23-gate:
+    name: C23 corpus (Linux x86-64)
+    runs-on: ubuntu-24.04
+    container: 'gcc:16'
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: true
+          # Compare the baseline with the first parent on PRs and main.
+          fetch-depth: 2
+
+      - name: Trust the checkout in the Linux container
+        # actions/checkout sets safe.directory in its temporary HOME only.
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/deps/libycxx"
+
+      - name: Toolchain (GCC 16 and Clang 23 oracle)
+        uses: ./.github/actions/setup
+        with:
+          oracle: 'true'
+
+      - name: Build the native compiler
+        run: tools/build --no-tests -j 4
+
+      - name: Check all C23 profiles, cold and resident
+        run: python3 -B -m tests.driver.c23_gate --base HEAD^1
+
+      - name: Publish per-case C23 results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: c23-corpus-linux-x86_64
+          path: build/c23-gate/
+          if-no-files-found: error
+          retention-days: 30
+
   macos-arm64:
     name: macos-arm64 (build & ctest)
     runs-on: macos-15
@@ -990,7 +1030,7 @@ jobs:
         run: python3 tests/unit/pipeline/policies_package.py cmake "$CXX" packages/ycxx-policies
 
   wall-time:
-    needs: [test, linux-arm64, macos-arm64, macos-arm64-tests, release-build, policies-package]
+    needs: [test, c23-gate, linux-arm64, macos-arm64, macos-arm64-tests, release-build, policies-package]
     if: always()
     runs-on: ubuntu-24.04
     steps:

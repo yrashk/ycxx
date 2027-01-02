@@ -993,6 +993,8 @@ def execute(test, ctx, *, named_results=None, report_details=None):
         elif why:
             code = 'XFAIL' if code == 'FAIL' else 'XPASS'
             tr.note(f'{"expected to fail" if code == "XFAIL" else "XPASS: passed but marked XFAIL"}: {why}')
+    if report_details is not None and ctx.c23_compat and test.standard == 'c23':
+        report_details['c23_invocations'] = tr.c23_invocations
     if report_details is not None and tr.first_error is not None:
         report_details['first_error'] = tr.first_error
     if named_results:
