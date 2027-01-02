@@ -16027,18 +16027,29 @@ void callback_member_stores() {
     const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
     if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id)) return false;
     const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
-    if (store.op != ast::AssignOp::assign || !tree.is<ast::Member>(store.lhs.id) ||
-        !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+    if (store.op != ast::AssignOp::assign || !tree.is<ast::Member>(store.lhs.id)) return false;
     const auto member = tree.get<ast::Member>(store.lhs.id);
-    const auto decay = tree.get<ast::ImplicitConversion>(store.rhs.id);
     const auto pointer = in.canonical(member.info.type);
     if (!member.arrow || member.field != ordinal || member.info.category != ast::ValueCategory::lvalue ||
         !ast::is_pointer(in, pointer) || store.info.category != ast::ValueCategory::prvalue ||
-        in.canonical(store.info.type) != pointer || decay.conversion != ast::ConversionKind::function_to_pointer ||
-        in.canonical(decay.info.type) != pointer || !tree.is<ast::DeclRef>(decay.operand.id)) return false;
-    const auto binding = tree.get<ast::DeclRef>(decay.operand.id);
+        in.canonical(store.info.type) != pointer) return false;
+    auto operand = store.rhs;
+    if (text.contains("= &")) {
+      if (!tree.is<ast::Unary>(operand.id)) return false;
+      const auto address = tree.get<ast::Unary>(operand.id);
+      if (address.op != ast::UnaryOp::address_of || in.canonical(address.info.type) != pointer) return false;
+      operand = address.operand;
+    } else {
+      if (!tree.is<ast::ImplicitConversion>(operand.id)) return false;
+      const auto decay = tree.get<ast::ImplicitConversion>(operand.id);
+      if (decay.conversion != ast::ConversionKind::function_to_pointer || in.canonical(decay.info.type) != pointer)
+        return false;
+      operand = decay.operand;
+    }
+    if (!tree.is<ast::DeclRef>(operand.id)) return false;
+    const auto binding = tree.get<ast::DeclRef>(operand.id);
     const auto rhs = fn.body_offset + statements[1].at + selected.at + expr.at + discard.operand.at +
-                     store.rhs.at + decay.operand.at;
+                     store.rhs.at + operand.at;
     if (binding.entity != target->id || in.canonical(binding.info.type) != ast::pointee_of(in, pointer) ||
         session.byte_offset(tu, {fn.item, rhs}) != text.find(name)) return false;
 
@@ -16094,7 +16105,7 @@ void callback_member_stores() {
         check(result && result == object(cold) && inspect(warm, source, name, field) && inspect(cold, source, name, field) &&
               std::ranges::count_if(result->symbols, [&](const auto& s) {
                 return !s.defined() && s.name_view() == symbol;
-              }) == 1, "cold and resident guarded stores bind the selected function, decay it and emit its address");
+              }) == 1, "cold and resident guarded stores bind the selected function and emit its address");
         return result;
       };
       const auto first = verify(original, layout, "default_alloc", 1);
@@ -16123,9 +16134,11 @@ void callback_member_stores() {
       const auto declaration = layout.substr(late, layout.find(';', late) + 1 - late);
       check(reject(original + declaration, replace(layout, declaration, ""), "default_alloc;", needs_name) &&
             reject(replace(original, "if (slot == 0)", "int default_alloc = 3; if (slot == 0)"), layout,
-                   "default_alloc;", needs_name) &&
-            reject(replace(original, "= default_alloc", "= &default_alloc"), layout, "&default_alloc", needs_name),
-            "late declarations, local shadows and explicit address expressions do not bind the original name");
+                   "default_alloc;", needs_name),
+            "late declarations and local shadows do not bind the original name");
+      // N3096 §6.5.3.2. An explicit address suppresses decay but
+      // still binds the same function and emits its relocation.
+      verify(replace(original, "= default_alloc", "= &default_alloc"), layout, "default_alloc", 1);
       constexpr auto immutable = "C assignment requires a modifiable record member";
       check(reject(replace(original, "SlotRef const", "ReadSlotRef"), layout, "alloc =", immutable) &&
             reject(original, replace(layout, "StoreCallback alloc", "StoreCallback const alloc"), "alloc =", immutable),

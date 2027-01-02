@@ -834,11 +834,18 @@ private:
 
   // N3096 §§6.3.2.1/4, 6.9/3,5. Calls and stores retain the same named
   // function beneath decay. Unevaluated uses require no definition.
-  ast::NodeId decay_function(ast::NameId name, const ast::DeclSema& decl, u32 begin, u32 token) {
+  ast::NodeId function_pointer_value(ast::NameId name, const ast::DeclSema& decl, u32 begin, u32 token,
+                                     bool explicit_address = false) {
     if (!unevaluated_ && calls_->note_use) (*calls_->note_use)(name, token, decl.linkage);
     const auto type = in_.canonical(decl.type);
     const ast::ExprInfo function{type, ast::ValueCategory::lvalue, 0};
     const auto ref = group_designator(builder_.add(ast::DeclRef{function, decl.entity}, 1), function, begin, token);
+    // N3096 §6.5.3.2. &f suppresses decay. Keep the address operator
+    // and its source width, using the same declaration and use tracking.
+    if (explicit_address) {
+      const ast::ExprInfo info{ast::pointer_to(in_, type), ast::ValueCategory::prvalue, 0};
+      return builder_.add(ast::Unary{info, ast::UnaryOp::address_of, {ref, 1}}, builder_.width(ref) + 1);
+    }
     return builder_.add(ast::builtin_conversion(ref, ast::ConversionKind::function_to_pointer,
                                                 ast::pointer_to(in_, type)), builder_.width(ref));
   }
@@ -1401,7 +1408,7 @@ private:
       if (after != end_) return failure_at(pos_ + 2, IntExpressionProblem::trailing_enum_guard_operand);
       if (!literal) guard_enumerator_ = rhs;
     }
-    const auto callee = indirect ? pointer_value(*indirect).node : decay_function(name, *decl, begin, designator.token);
+    const auto callee = indirect ? pointer_value(*indirect).node : function_pointer_value(name, *decl, begin, designator.token);
     const auto entity = indirect ? ast::EntityId::none : decl->entity;
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
     // A nested call, update or assignment can change a value read by
@@ -3551,12 +3558,17 @@ private:
   // Require exact identity before decay. A null pointer constant
   // has no designator and takes the ordinary null conversion instead.
   Expression callback_designator(ast::QualType destination, std::optional<u32> declaration = {}) {
+    const bool address = kind() == Tk::amp;
+    if (address) ++pos_;
     using enum IntExpressionProblem;
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
-    if (const auto parameter = callback_slot(name))
-      return callback_value(*parameter, destination, pos_++, declaration);
+    if (!address) {
+      if (const auto parameter = callback_slot(name))
+        return callback_value(*parameter, destination, pos_++, declaration);
+    }
     const auto decl = visible_function(name);
     if (!decl) {
+      if (address) return failure(unsupported_callback_assignment_value);
       // A lone enumerator follows the same null conversion as a
       // parenthesized integer constant expression (N3096 §6.3.2.3).
       const auto at = pos_;
@@ -3572,7 +3584,7 @@ private:
       return Expression(std::unexpect, pos_, incompatible_callback_assignment_value,
                         std::nullopt, std::nullopt, declaration);
     const auto token = pos_++;
-    return IntExpression{decay_function(name, **decl, token, token), destination};
+    return IntExpression{function_pointer_value(name, **decl, token, token, address), destination};
   }
 
   enum class CopyUse { initialization, assignment, argument, result };
@@ -3923,7 +3935,7 @@ private:
       const bool enum_store = simple && in_.types.is<ast::TEnum>(type);
       const bool enum_pointer_store = simple && global && enum_pointee(in_, type);
       const bool callback_store = callback_pointer(type) &&
-                                  (field_store || (simple && (local || dereferenced_slot(*value))));
+                                  (field_store || (simple && (local || global || dereferenced_slot(*value))));
       const bool link_store = simple && record_pointer(in_, type) &&
                               (member || local || global || dereferenced_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
@@ -3972,10 +3984,12 @@ private:
           ++depth;
           break;
         }
-        if (kind() != Tk::identifier || (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind != Tk::comma))
+        const auto name = pos_ + unsigned(kind() == Tk::amp);
+        if (name >= end_ || region_.tokens[name].kind != Tk::identifier ||
+            (name + 1 < end_ && region_.tokens[name + 1].kind != Tk::comma))
           return failure(unsupported_callback_assignment_value);
+        depth = name == pos_ ? 1 : 2;
         value = callback_designator(type, value->member_declaration);
-        depth = 1;
         break;
       }
       // Leave grouped operands and null constants to ordinary expression
@@ -4392,7 +4406,7 @@ private:
           if (const auto decl = visible_function(name)) {
             const auto at = pos_++;
             const auto type = ast::pointer_to(in_, in_.canonical((*decl)->type));
-            return IntExpression{decay_function(name, **decl, at, at), type};
+            return IntExpression{function_pointer_value(name, **decl, at, at), type};
           }
         }
         return expression(right_depth, precedence + 1);
