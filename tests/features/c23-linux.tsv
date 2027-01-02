@@ -293,6 +293,9 @@
 *	own/c23/common-initial/real/address.run.c
 *	own/c23/common-initial/real/const.reject.c
 *	own/c23/common-initial/real/payload.run.c
+*	own/c23/common-initial/visible/header.run.c
+*	own/c23/common-initial/visible/shadow.run.c
+*	own/c23/common-initial/visible/wrong.reject.c
 *	own/c23/compound-values/chain.run.c
 *	own/c23/compound-values/const.reject.c
 *	own/c23/compound-values/converted.run.c

@@ -1979,7 +1979,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!tagged->align) return failure(incomplete_local_union, pos);
         // N3096 §6.7.10. A compatible union expression initializes
         // the whole object. Only a list selects a member here.
-        if (!record_list && !record_copy) return failure(unsupported_local_declarator, pos);
+        // N3096 §§6.5.2.3/6, 6.7.10. An uninitialized automatic
+        // union has one indeterminate storage slot. A later field
+        // store selects the representation without zeroing the rest.
+        const bool bare = !is_static && !record_array && (kind(pos + 1) == semi || kind(pos + 1) == comma);
+        if (!bare && !record_list && !record_copy) return failure(unsupported_local_declarator, pos);
         if (record_list && (tagged->members.size() != 1 ||
             (kind(pos + 3) != period && (tagged->members.front().bit_width || !simple_integer_record(*tagged)))))
           return failure(unsupported_local_initializer, pos + 2);

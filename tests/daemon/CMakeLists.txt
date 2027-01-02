@@ -180,6 +180,9 @@ set_tests_properties(daemon.c23_local_union_storage PROPERTIES LABELS "daemon;co
 add_test(NAME daemon.c23_file_union_designators
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_file_union_designators.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_file_union_designators PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_common_initial
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_common_initial.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_common_initial PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_union_designators
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_union_designators.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_union_designators PROPERTIES LABELS "daemon;compat")
