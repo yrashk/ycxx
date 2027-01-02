@@ -160,6 +160,9 @@ export struct LowerConfig {
   // even-numbered register (C.8), and each stack argument takes an 8-byte slot (C.16).
   bool aapcs64_even_registers = false;
   bool eight_byte_stack_slots = false;
+  // Homebrew GCC 16.2 on Apple arm64 leaves a four-byte record tail
+  // available to the following packed stack argument (#5033).
+  bool darwin_gcc_record_tail = false;
   // `va_arg` reads AAPCS64's `va_list` record (§B.4), which `va_start` fills from the register
   // save area code generation keeps for a variadic definition.
   bool aapcs64_va_list = false;
@@ -458,6 +461,7 @@ class Lowering {
     std::uint8_t sysv_chunks = 0;
     std::uint8_t sysv_sse = 0;  // of `sysv_chunks`, the SSE eightbytes
     std::uint8_t pointer_bytes = 8;
+    bool narrow_tail = false;  // keep the eight-byte stride of preceding words
 
     // A single INTEGER or SSE eightbyte can follow an initial NO_CLASS eightbyte.
     std::uint32_t chunk(std::uint32_t word) const { return word + (sysv_chunks == 2 ? 1 : 0); }
@@ -468,6 +472,7 @@ class Lowering {
     // The L2 type of piece `word`. An SSE eightbyte is a double, or a float when only 4 of its
     // bytes are the object's; a double carries two floats' bits.
     T type_at(std::uint32_t word) const {
+      if (narrow_tail && word + 1 == words) return T::i32;
       if (!((sysv_sse >> chunk(word)) & 1)) return type;
       return width(word) == 4 ? T::f32 : T::f64;
     }
@@ -842,14 +847,8 @@ class Lowering {
           continue;
         }
         if (byval && pieces.words) {
-          if (!config_.sysv_amd64 && !config_.wasm_abi) {
-            const T piece = pieces.type;
-            const auto taken = used(params, piece, 1, indirect_result_);
-            pad_registers(taken, pieces.words, piece, [&] { params.push_back(piece); });
-            pieces = stacked_hfa(pieces, taken);
-            if (piece == T::i64)
-              align_words(params, 1, indirect_result_, pieces.words, object.align, [] { return T::i64; });
-          }
+          if (!config_.sysv_amd64 && !config_.wasm_abi)
+            place_record(params, 1, indirect_result_, pieces, object.align, [](T t) { return t; });
           objects.push_back({p, std::uint32_t(params.size()), false, pieces});
           l2_of.push_back(-1);
           for (std::uint32_t w = 0; w < pieces.words; ++w) params.push_back(pieces.type_at(w));
@@ -1323,16 +1322,8 @@ class Lowering {
         if (config_.sysv_amd64 && !pieces.words && !layout(c).trivial_calls) {
           // By the address of the caller's object (Itanium C++ ABI §3.1.2.3), below.
         } else if (pieces.words) {
-          if (!config_.sysv_amd64 && !config_.wasm_abi) {
-            const T piece = pieces.type;
-            std::span<const ValueId> args(ops.begin() + (ind ? 2 : 1), ops.end());
-            const auto taken = used(args, piece, 0, indirect);
-            pad_registers(taken, pieces.words, piece, [&] { ops.push_back(constant(piece, 0)); });
-            pieces = stacked_hfa(pieces, taken);
-            if (piece == T::i64)
-              align_words(ops, ind ? 2 : 1, indirect, pieces.words, layout(c).align,
-                          [&] { return constant(T::i64, 0); });
-          }
+          if (!config_.sysv_amd64 && !config_.wasm_abi)
+            place_record(ops, ind ? 2 : 1, indirect, pieces, layout(c).align, [&](T t) { return constant(t, 0); });
           for (std::uint32_t w = 0; w < pieces.words; ++w)
             ops.push_back(load_class_piece(state, v, pieces, w));
           continue;
@@ -2544,7 +2535,14 @@ class Lowering {
         config_.aapcs64_even_registers && align > 8 && taken % 2 != 0 && taken < config_.int_arg_registers)
       vals.push_back(word());
     pad_registers(used(vals, T::i64, first, indirect), n, T::i64, [&] { vals.push_back(word()); });
-    if (align <= 8) return;
+    if (align > 8) align_stack(vals, first, indirect, 8, align, word);
+  }
+  // Count only values actually spilled, including FP overflow but
+  // excluding the result address in x8. Natural alignment of the
+  // first piece may already provide the required object alignment.
+  template <class V, class Word>
+  void align_stack(std::vector<V>& vals, std::size_t first, std::uint32_t indirect, std::uint32_t slot,
+                   std::uint32_t align, Word&& word) {
     std::uint32_t ints = 0, floats = 0, stack = 0;
     for (std::size_t i = first; i < vals.size(); ++i) {
       T t;
@@ -2555,7 +2553,30 @@ class Lowering {
       const std::uint32_t size = config_.eight_byte_stack_slots ? 8 : l2::bytes(t, config_.pointer_bytes);
       stack = (stack + size - 1) / size * size + size;
     }
-    if (ints >= config_.int_arg_registers && (stack + 7) / 8 * 8 % align != 0) vals.push_back(word());
+    if (ints >= config_.int_arg_registers && (stack + slot - 1) / slot * slot % align != 0)
+      vals.push_back(word());
+  }
+  // AAPCS64 §6.8. Decide whether the whole argument fits before
+  // selecting its stack representation. Share this choice between
+  // entry parameters and call operands, including indirect calls.
+  template <class V, class Pad>
+  void place_record(std::vector<V>& vals, std::size_t first, std::uint32_t indirect,
+                    ClassPieces& pieces, std::uint32_t align, Pad pad) {
+    const T piece = pieces.type;
+    const auto taken = used(vals, piece, first, indirect);
+    pad_registers(taken, pieces.words, piece, [&] { vals.push_back(pad(piece)); });
+    pieces = stacked_hfa(pieces, taken);
+    if (piece != T::i64) return;
+    align_words(vals, first, indirect, pieces.words, align, [&] { return pad(T::i64); });
+    // #5033, native observations 18454970529. GCC keeps an
+    // eight-byte start but consumes only the four remaining bytes
+    // of a 4- or 12-byte record. A lone i32 needs explicit padding
+    // after a ninth int. For two pieces the initial i64 aligns itself.
+    if (!config_.darwin_gcc_record_tail || taken + pieces.words <= config_.int_arg_registers ||
+        align != 4 || (pieces.size != 4 && pieces.size != 12)) return;
+    if (pieces.words == 1)
+      align_stack(vals, first, indirect, 4, 8, [&] { return pad(T::i32); });
+    pieces.narrow_tail = true;
   }
   // Whether a parameter of the entry block passes in two words.
   bool has_words(BlockId b) const {

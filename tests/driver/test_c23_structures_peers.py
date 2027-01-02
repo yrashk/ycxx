@@ -110,13 +110,16 @@ class RecordAbiPeers(unittest.TestCase):
                     output = args[args.index('-o') + 1]
                     if suite == 'stack':
                         if output == 'program':
-                            pair = tuple(makers[Path(work) / obj] for obj in args[-4:-2])
-                            programs[Path(work)] = pair
-                            if fault == (*pair, 'link'):
+                            objects = [makers[Path(work) / obj] for obj in args[-4:-2]]
+                            pair = tuple(name for name, _ in objects)
+                            profile = next((mode for _, mode in objects if mode), '')
+                            programs[Path(work)] = pair, profile
+                            if fault in ((*pair, 'link'), (*pair, 'link', profile)):
                                 return 1, b'', b'link failed'
                         elif output.endswith('.o'):
                             maker = 'clang' if 'clang' in Path(args[0]).name else 'gcc'
-                            makers[Path(work) / output] = 'ycxx' if env is not None else maker
+                            profile = next((a.split('=')[1] for a in args[1:] if a.startswith('-fcompat=')), '')
+                            makers[Path(work) / output] = ('ycxx' if env is not None else maker, profile)
                     if fault == 'timeout' and output == 'observer.o':
                         raise subprocess.TimeoutExpired(args, 60, stderr=b'compile timeout')
                     if fault == 'link' and output == 'program':
@@ -126,11 +129,14 @@ class RecordAbiPeers(unittest.TestCase):
                 elif fault in (42, 129) and list(args) == ['./program']:
                     return fault, b'', b''
                 elif suite == 'stack' and list(args) == ['./program']:
-                    pair = programs[Path(work)]
-                    if isinstance(fault, tuple) and fault[:2] == pair:
+                    pair, profile = programs[Path(work)]
+                    if isinstance(fault, tuple) and fault[:2] == pair and fault[3:] in ((), (profile,)):
                         return fault[2], b'', b''
+                    # #5033. Only measured GCC disagreements qualify during capture.
                     if darwin_stack and pair.count('gcc') == 1:
-                        if 'ycxx' in pair or (clang or pin) == '23.1.5':
+                        if 'ycxx' in pair and profile in ('spec', 'clang'):
+                            return 62, b'', b''
+                        if 'clang' in pair and (clang or pin) == '23.1.5':
                             return 62, b'', b''
                 elif fault == 'run':
                     return 0, b'unexpected output', b''
@@ -218,7 +224,10 @@ class RecordAbiPeers(unittest.TestCase):
                     status = dict.fromkeys(r['commands'], 0)
                     if suite == 'stack':
                         consumer, *headers = headers
-                        measured = darwin and (r['provider'] == 'gcc') != (r['consumer'] == 'gcc')
+                        if r['kind'] == 'peer':
+                            measured = darwin and r['provider'] != r['consumer']
+                        else:
+                            measured = darwin and r['peer'] == 'gcc' and r['profile'] in ('spec', 'clang')
                         self.assertEqual(r['passed'], not measured)
                         if measured:
                             self.assertEqual(r['expected_stack_status'], 62)
@@ -264,7 +273,7 @@ class RecordAbiPeers(unittest.TestCase):
                         self.assertEqual('-nostdlib' in cmd, ycxx and not darwin and src == 'link')
 
     def test_darwin_stack_evidence_is_version_specific(self):
-        for version, count in (('23.1.5', 112), ('23.1.8', 96)):
+        for version, count in (('23.1.5', 80), ('23.1.8', 64)):
             with self.subTest(version=version):
                 ok, rows = self.sweep(HOSTS[2], suite='stack', clang=version)
                 self.assertTrue(ok)
@@ -272,10 +281,30 @@ class RecordAbiPeers(unittest.TestCase):
                 self.assertEqual(sum(not r['passed'] for r in rows), count)
                 for row in rows:
                     pair = {row['provider'], row['consumer']}
-                    measured = pair == {'gcc', 'ycxx'} or (version == '23.1.5' and pair == {'gcc', 'clang'})
+                    if pair == {'gcc', 'ycxx'}:
+                        measured = row['profile'] in ('spec', 'clang')
+                    else:
+                        measured = version == '23.1.5' and pair == {'gcc', 'clang'}
                     self.assertEqual(row['status']['run'], 62 if measured else 0)
                     self.assertEqual(row['passed'], not measured)
                     self.assertEqual(row.get('expected_stack_status'), 62 if measured else None)
+
+    def test_capture_rejects_unmeasured_gcc_profile_mismatches(self):
+        # Even the familiar mask is unmeasured in both YCXX-gcc vs Clang directions.
+        for pair in (('ycxx', 'clang'), ('clang', 'ycxx')):
+            with self.subTest(pair=pair):
+                ok, rows = self.sweep(HOSTS[2], suite='stack', fault=(*pair, 62, 'gcc'))
+                self.assertFalse(ok)
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected('stack', False))
+                affected = [r for r in rows if (r['provider'], r['consumer']) == pair and r['profile'] == 'gcc']
+                self.assertEqual(len(affected), 16)
+                self.assertEqual(sum(not r['passed'] for r in rows), 96)
+                for r in affected:
+                    self.assertFalse(r['passed'])
+                    self.assertNotIn('expected_stack_status', r)
+                    self.assertEqual(r['status']['run'], 62)
+                    self.assertEqual(r['stack_mismatches'],
+                                     ['between', 'last.a[0]', 'last.a[1]', 'last.a[2]', 'end'])
 
     def test_stack_gate_rejects_unmeasured_outcomes(self):
         for host, clang, fault in (
@@ -286,6 +315,11 @@ class RecordAbiPeers(unittest.TestCase):
                 (HOSTS[2], None, ('gcc', 'ycxx', 'link')),
                 (HOSTS[2], None, ('gcc', 'gcc', 62)),
                 (HOSTS[2], None, ('ycxx', 'clang', 62)),
+                (HOSTS[2], None, ('gcc', 'ycxx', 62, 'gcc')),
+                (HOSTS[2], None, ('ycxx', 'gcc', 0, 'spec')),
+                (HOSTS[2], None, ('clang', 'ycxx', 42, 'gcc')),
+                (HOSTS[2], None, ('ycxx', 'clang', 'link', 'gcc')),
+                (HOSTS[2], '23.1.8', ('ycxx', 'clang', 62, 'gcc')),
                 (HOSTS[2], '23.1.8', ('gcc', 'clang', 62)),
                 (HOSTS[0], None, ('gcc', 'ycxx', 62)),
                 (HOSTS[1], None, ('clang', 'gcc', 62))):
@@ -294,7 +328,9 @@ class RecordAbiPeers(unittest.TestCase):
                 ok, rows = self.sweep(host, suite='stack', peers_only=peers_only, clang=clang, fault=fault)
                 self.assertFalse(ok)
                 self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected('stack', peers_only))
-                affected = [r for r in rows if (r['provider'], r['consumer']) == fault[:2]]
+                affected = [r for r in rows if (r['provider'], r['consumer']) == fault[:2]
+                            and fault[3:] in ((), (r['profile'],))]
+                self.assertTrue(affected)
                 step, code = ('link', 1) if fault[2] == 'link' else ('run', fault[2])
                 for row in affected:
                     self.assertEqual(row['status'][step], code)

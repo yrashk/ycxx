@@ -136,17 +136,22 @@ DARWIN_STACK_INPUTS = {
 
 
 def expected_stack_status(row):
-    # #4999, Actions run 53254788344, Darwin artifact 18449605900.
-    # Both directions agree on the prefix and first aggregate. The next
-    # five fields differ only when exactly one endpoint is Homebrew GCC.
+    # #4999, #5033. Darwin artifacts 18449605900 and 18454970529.
+    # Require full success against the selected convention. A mismatch
+    # is expected only across conventions, with pinned native peers.
     if row['name'] not in STACK or row['target'] != 'arm64-apple-darwin':
         return None
     endpoints = {row['provider'], row['consumer']}
-    if endpoints not in ({'gcc', 'clang'}, {'gcc', 'ycxx'}):
+    if 'ycxx' in endpoints:
+        # Require a fresh native measurement of the GCC profile
+        # against both peers before recording any new expectation.
+        if row['profile'] == 'gcc' or endpoints != {'ycxx', 'gcc'}:
+            return None
+    elif endpoints != {'gcc', 'clang'}:
         return None
     banners = row['versions'].values()
-    if not any(v in ('gcc-16 (Homebrew GCC 16.2.0) 16.2.0',
-                     'g++-16 (Homebrew GCC 16.2.0) 16.2.0') for v in banners):
+    if 'gcc' in endpoints and not any(v in ('gcc-16 (Homebrew GCC 16.2.0) 16.2.0',
+                                            'g++-16 (Homebrew GCC 16.2.0) 16.2.0') for v in banners):
         return None
     if 'clang' in endpoints and not any(v.split()[:3] == ['clang', 'version', '23.1.5'] for v in banners):
         return None
