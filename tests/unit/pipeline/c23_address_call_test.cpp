@@ -3022,8 +3022,7 @@ void integer_member_reads() {
     const auto& front = session.get<pl::TuFront>(tu);
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
           front.messages.front().text ==
-              "C scalar member read requires a nonvolatile integer, "
-              "complete nonfixed enum, integer pointer, void pointer or function pointer field" &&
+              "unsupported C scalar read from a member of this type or qualification" &&
           front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
           front.messages.front().notes.front().source->first.line == 1 &&
           front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
@@ -3050,8 +3049,7 @@ void integer_member_reads() {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
                   front.messages.front().offset == root.find("key") &&
                   (layout == &missing || front.messages.front().text ==
-                      "C scalar member read requires a nonvolatile integer, "
-                      "complete nonfixed enum, integer pointer, void pointer or function pointer field"),
+                      "unsupported C scalar read from a member of this type or qualification"),
                   "the first missing or volatile member is diagnosed at its use");
           } else {
             const auto use = static_cast<ast::u32>(root.rfind("key"));
@@ -15205,8 +15203,7 @@ void null_pointer_member_stores() {
             rejected("EntryRef", "box->memo = nullptr;", "memo", immutable, locked, "memo;"),
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
-          "C member assignment currently requires a nonvolatile integer, ordinary enum, "
-          "integer pointer, void pointer, record pointer, or C function pointer field";
+          "unsupported C assignment to a member of this type or qualification";
       constexpr auto callback_rhs = "C callback conversion requires a compatible function, callback pointer or null pointer constant";
       for (const auto* rhs : {"nullptr", "0", "(0)", "(9 - 9)"}) {
         const auto text = std::string(include) + "int wipe(EntryRef box) { box->hook = " + rhs + "; return 29; }\n";
@@ -15470,8 +15467,7 @@ void integer_member_store_sequences() {
       };
       constexpr auto immutable = "C assignment requires a modifiable record member";
       constexpr auto wrong_field =
-          "C member assignment currently requires a nonvolatile integer, ordinary enum, "
-          "integer pointer, void pointer, record pointer, or C function pointer field";
+          "unsupported C assignment to a member of this type or qualification";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
@@ -16141,8 +16137,7 @@ void callback_member_stores() {
       set(warm, direct, layout);
       check(object(warm).has_value(), "the same callback conversion works outside an if");
       check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
-                   "C member assignment currently requires a nonvolatile integer, ordinary enum, "
-                   "integer pointer, void pointer, record pointer, or C function pointer field"),
+                   "unsupported C assignment to a member of this type or qualification"),
             "the volatile field is diagnosed at the store independently of a guarded read");
       // #4830. N3096 §§6.3.2.1, 6.5.16.1. Moving the source
       // and destination in opposite directions must rebind both.
@@ -20060,7 +20055,7 @@ void callback_member_null_comparisons() {
       // #4493 and #4498. Integer fields also support equality and negation.
       // Preserve the independent restrictions for callback fields.
       constexpr auto comparison_field =
-          "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";
+          "unsupported C comparison for this member type or qualification";
       const auto attempts = comparison_source("state->attempts == 0");
       install(resident, attempts);
       check(resident.get<pl::Tu>({tu}).object.has_value(), "compare an ordinary int next to callback fields");
@@ -20748,6 +20743,45 @@ void assignment_arguments() {
           std::ranges::count(first, next, store_first ? ir::Op::store : ir::Op::load, &ir::Node::op) == 1 &&
           std::ranges::count(next, last, store_first ? ir::Op::load : ir::Op::store, &ir::Node::op) == 1,
           "the write and sibling read are separate operands and the call is outside the group");
+  }
+}
+
+// #5042. N3096 §§6.9.2p2, 6.5.2.3p3 and p8, 6.7.3, 6.5.16.1,
+// 6.5.3.2p3 and 6.5.1.1p3. Only evaluated field accesses touch storage.
+void tentative_member_accesses() {
+  namespace ir = ycxx::ir;
+  pl::Session session;
+  for (bool is_union : {false, true}) {
+    const auto* tag = is_union ? "union" : "struct";
+    const auto* definition = is_union ? "union Cell { int field; }; "
+                                      : "struct Cell { int padding; int field; }; ";
+    for (bool qualified : {false, true}) {
+      const auto cv = qualified ? "volatile " : "";
+      const auto prefix = std::string(definition) + cv + tag + " Cell obj;\n";
+      const auto verify = [&](const std::string& text, int reads, int writes) {
+        source(session, "/c23-address/qualified.c", text);
+        const auto& unit = session.get<pl::TuUnit>(tu);
+        check(!unit.front_failed && unit.functions.size() == 1, text);
+        if (unit.front_failed || unit.functions.size() != 1) return;
+        const auto& generated = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+        check(generated.body && ir::verify(*generated.body), text);
+        if (!generated.body) return;
+        const auto& nodes = generated.body->nodes;
+        const auto count = [&](ir::Op op) { return std::ranges::count(nodes, op, &ir::Node::op); };
+        check(count(ir::Op::load) == reads && count(ir::Op::store) == writes && !count(ir::Op::copy), text);
+        for (const auto& node : nodes)
+          if (node.op == ir::Op::load || node.op == ir::Op::store)
+            check(((node.flags & ir::bit(ir::Flag::volatile_)) != 0) == qualified, text);
+        if (!reads && !writes) check(!count(ir::Op::global) && !count(ir::Op::ptr_member), text);
+      };
+      verify(prefix + "int f(void) { return obj.field; }", 1, 0);
+      verify(prefix + "int f(void) { obj.field = 37; return 0; }", 0, 1);
+      verify(prefix + "static_assert(_Generic(&obj.field, " + cv + "int *: 1, default: 0));\n"
+                      "int f(void) { return 0; }", 0, 0);
+      verify(prefix + "int f(void) { return _Generic(&obj.field, " + cv + "int *: 1, default: 0); }", 0, 0);
+      if (qualified)
+        verify(prefix + "int f(void) { if (obj.field) return obj.field; return 0; }", 2, 0);
+    }
   }
 }
 
@@ -23415,6 +23449,7 @@ int main(int argc, char** argv) {
     discarded_call_results();
     calls_in_returning_guards();
     assignment_arguments();
+    tentative_member_accesses();
     value_updates();
     record_link_edits();
     void_record_forwarding();

@@ -41,6 +41,8 @@ ast::u32 body_end(std::span<const lex::Tok> tokens, ast::u32 open) {
   return pos;
 }
 
+constexpr std::string_view invalid_bit_field_message = "a C bit-field cannot be the operand of unary & or sizeof";
+
 std::string_view generic_diagnostic(IntExpressionProblem problem) {
   using enum IntExpressionProblem;
   switch (problem) {
@@ -263,6 +265,8 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
       detail = std::format(": {}", reason);
     else if (error.problem == IntExpressionProblem::unsupported_record_compatibility)
       detail = ": unsupported structure compatibility comparison";
+    else if (error.problem == IntExpressionProblem::invalid_bit_field_operand)
+      detail = std::format(": {}", invalid_bit_field_message);
     else if (error.problem == IntExpressionProblem::unknown_callback_member)
       detail = ": no such member in C record";
     else if (error.problem == IntExpressionProblem::unsupported_scalar_member_base)
@@ -1090,7 +1094,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §6.7.2.3 example 4. An unseen structure tag on a
       // pointer member belongs to the enclosing block. A visible
       // tag, including an explicit inner forward, wins unchanged.
-      if (block && !*type) {
+      const bool tagless_field = (kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace;
+      if (block && !*type && !tagless_field) {
         if ((kind(pos) != kw_struct && kind(pos) != kw_union) || kind(pos + 1) != identifier)
           return failure(pos, unsupported_record_member);
         if (!file_tags.contains(name_at(pos + 1))) {
@@ -1105,15 +1110,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       bool allows_array = true;
       std::optional<u32> inline_record;
       if (const auto prior = conflicting_tag(pos)) return failure(pos + 1, conflicting_tag_kind, prior);
-      if ((kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace) {
+      if (tagless_field) {
         // N3096 §§6.7.2.1/2–3,15, 6.7.2.3/9. A named field owns a
         // distinct tagless type. Anchor its scope at the enclosing tag
         // or, for a tagless typedef, look ahead once for the alias.
         // The layout depth check runs after children. Bound parser
         // recursion separately before descending into another body.
         if (inline_depth >= 16) return failure(pos, record_nesting_too_deep);
-        if (block || (!parent && !tagged && !has_alias)) return failure(pos, unsupported_record_member);
-        if (tagged && !child_scope) child_scope = record_key(name_at(keyword + 1), true, is_union, owner);
+        if (!parent && !tagged && !has_alias) return failure(pos, unsupported_record_member);
+        // N3096 §§6.2.1, 6.7.2.3. A block tag may shadow another
+        // tag with the same spelling. Use its installed nominal type
+        // so forward declarations retain the same child scope.
+        if (tagged && !child_scope)
+          child_scope = block ? in.types.fp(types.class_type(binding->entity))
+                              : record_key(name_at(keyword + 1), true, is_union, owner);
         if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
         if (!child_scope) {
           u32 after = pos;
@@ -1132,7 +1142,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
         }
         type_site = pos;
-        if (auto child = parse(pos, pos, children, child_scope, function_type, nullptr, nullptr, inline_depth + 1);
+        if (auto child = parse(pos, pos, children, child_scope, function_type, block, nullptr, inline_depth + 1, introduce_tag);
             !child) return std::unexpected(child.error());
         inline_record = static_cast<u32>(children.size() - 1);
         while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
@@ -1692,7 +1702,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return &found->second;
   };
   const auto complete_record = [&](ast::QualType record, bool allow_union) {
-    const auto* definition = visible_record(record, allow_union);
+    // The enclosing definition must have published the inline type
+    // before its members can participate in a whole-object copy.
+    const auto* definition = visible_record(record, allow_union, true);
     return definition ? &definition->copy_limits : nullptr;
   };
   const auto member_in = [&](const FileScopeRecord& owner, const CompleteRecord& definition, ast::NameId name)
@@ -3412,10 +3424,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(token + 1) == equal || kind(token + 1) == l_square) return true;
       if (!declarator_end(token + 1)) return false;
       if (storage == ast::Storage::extern_) return true;
-      // N3096 §6.9.2. A complete, writable record can use the
-      // same compact tentative storage as other uninitialized objects.
-      return specifiers.qualifiers() == ast::Cv::none && ast::cv_of(in.canonical(type)) == ast::Cv::none &&
-             visible_record(type, true);
+      // N3096 §§6.7.3, 6.9.2. Qualification affects access, not
+      // completeness or zero initialization. Keep the qualified type
+      // on the declaration for redeclarations and member designators.
+      return visible_record(type, true) != nullptr;
     };
     // N3096 §§6.7.2.3, 6.7.6.1. Recognize the same object
     // declarator after a definition, a first tag use or a typedef.
@@ -4490,7 +4502,7 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "expected '}' after C compound literal initializer";
       case unsupported_comparison_member_base: return "C member comparison requires a visible complete struct";
       case unsupported_comparison_member_type:
-        return "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";
+        return "unsupported C comparison for this member type or qualification";
       case unsupported_callback_member_base:
         return "C callback access requires a visible complete structure object or a pointer to one";
       case unknown_callback_member: return "no such C record member";
@@ -4520,10 +4532,9 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_indirect_store_member:
         return "C indirect member store supports only simple assignment through a nonvolatile pointer "
                "to a nonvolatile integer";
-      case invalid_bit_field_operand: return "a C bit-field cannot be the operand of unary & or sizeof";
+      case invalid_bit_field_operand: return std::string(invalid_bit_field_message);
       case unsupported_scalar_member_type:
-        return "C scalar member read requires a nonvolatile integer, "
-               "complete nonfixed enum, integer pointer, void pointer or function pointer field";
+        return "unsupported C scalar read from a member of this type or qualification";
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
@@ -4534,8 +4545,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_indexed_member:
         return "C indexed member access requires a supported array or integer pointer field";
       case unsupported_assignment_member_type:
-        return "C member assignment currently requires a nonvolatile integer, ordinary enum, "
-               "integer pointer, void pointer, record pointer, or C function pointer field";
+        return "unsupported C assignment to a member of this type or qualification";
       case expected_member_assignment_operator: return "unsupported C member assignment operator for this field";
       case unsupported_member_chain:
         return "C chained member assignment currently requires distinct integer fields of one structure "

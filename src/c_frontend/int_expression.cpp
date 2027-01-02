@@ -2326,7 +2326,7 @@ private:
   }
 
   enum class FieldUse { store, link, link_value, callback, comparison, scalar, pointer_argument, update,
-                        indexed_member, indexed_read, indirect_store };
+                        indexed_member, indexed_read, indirect_store, copy_source };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
@@ -2344,7 +2344,8 @@ private:
   Expression field_member(IntExpression receiver, u32 begin, u32& depth, FieldUse use) {
     using enum IntExpressionProblem;
     const bool indexed_read = use == FieldUse::indexed_read;
-    if (indexed_read) use = FieldUse::scalar;
+    const bool copy_source = use == FieldUse::copy_source;
+    if (indexed_read || copy_source) use = FieldUse::scalar;
     const bool guard = use == FieldUse::callback || use == FieldUse::comparison;
     const bool nested = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>();
     const auto base = nested ? pos_ : begin;
@@ -2405,19 +2406,34 @@ private:
     // N3096 §§6.3.1.1, 6.5.16.2. Reuse the scalar integer domain.
     // ScalarAssign promotes the old value and narrows on store.
     const bool integer_field = admitted_integer_value(in_, ast::without_cv(type));
-    // Classify the field before diagnosing volatile access in the scalar path.
+    // N3096 §§5.1.2.3, 6.5.2.3, 6.7.3. A direct int subobject
+    // of a volatile linked record uses the ordinary qualified place.
+    // Bit-fields have separate load and store operations.
+    const bool volatile_int = !arrow && member->enclosing.empty() && !member->field.bit_width &&
+                              ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::DeclRef>() &&
+                              sema::Types::is_volatile(record) &&
+                              ast::without_cv(type) == ast::builtin(in_, ast::Builtin::int_);
     const bool integer = member->enum_integer || integer_field;
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
     // designator without loading its value or choosing a union arm.
     // N3096 §6.5.3.2. Taking an embedded object's address likewise
     // preserves its qualified field designator through the unary operator.
-    const bool payload = (kind() == Tk::period || address_name_ == begin) &&
+    // N3096 §6.5.16.1. A whole record member on either side of
+    // an assignment retains its type for structure_copy/structure_value.
+    const bool whole = category == ast::ValueCategory::lvalue &&
+                       (copy_source || (use == FieldUse::store && kind() == Tk::equal));
+    const bool payload = (kind() == Tk::period || address_name_ == begin || whole) &&
                          in_.types.is<ast::TClass>(type) &&
                          (use == FieldUse::scalar || use == FieldUse::link_value || use == FieldUse::store || guard);
     if (category == ast::ValueCategory::xvalue && !payload && !integer)
       return reject(unsupported_scalar_member_type);
+    // N3096 §§6.5.2.3, 6.5.9, 6.5.16.1. The same double lvalue
+    // as a subscripted element can be addressed, stored or compared.
+    // Do not project aggregate temporaries or widen the update domain.
+    const bool real = !arrow && category == ast::ValueCategory::lvalue && !member->field.bit_width &&
+                      double_element(type);
     const bool scalar = (use == FieldUse::scalar && !payload) ||
-                        (guard && integer && kind() != Tk::l_paren);
+                        (guard && (integer || (real && use == FieldUse::comparison)) && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
     // element of a field lvalue. Never treat an array as a callee.
     const bool array = (use == FieldUse::scalar || guard || use == FieldUse::pointer_argument || use == FieldUse::indexed_member) &&
@@ -2465,9 +2481,10 @@ private:
           (!admitted_call_pointer(in_, type) && !record_pointer(in_, type)))
         return reject(unsupported_context_member_type);
     } else if (scalar) {
-      if ((!integer && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type) &&
+      if ((!integer && !real && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type) &&
            !(generic_controller_ && record_pointer(in_, type))) ||
-          (sema::Types::is_volatile(type) && !(generic_controller_ && address_name_ == begin && integer)))
+          (sema::Types::is_volatile(type) && !volatile_int &&
+           !(generic_controller_ && address_name_ == begin && integer)))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
       // N3096 §§6.3.2.1/2, 6.5.3.3. Logical negation reads the
@@ -2497,8 +2514,9 @@ private:
         return reject(unsupported_assignment_member_type);
       // N3096 §6.5.16.1. Keep the qualified pointee for the same
       // assignment conversion as a pointer slot of the declared type.
-      if (sema::Types::is_volatile(type) ||
-          (!integer && !displacement && !integer_pointer_field(type) && !context_pointer(type) &&
+      const bool direct_store = volatile_int && use == FieldUse::store && discarded_root_ == begin && kind() == Tk::equal;
+      if ((sema::Types::is_volatile(type) && !direct_store) ||
+          (!integer && !real && !displacement && !integer_pointer_field(type) && !context_pointer(type) &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
@@ -2528,10 +2546,11 @@ private:
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       return field;
     }
-    if (!scalar || ast::is_pointer(in_, type) ||
+    if (!scalar || payload || real || ast::is_pointer(in_, type) ||
         (member->enum_integer && assignment_site_ == begin && kind() == Tk::equal) ||
         (generic_controller_ && address_name_ == begin) ||
         ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
+    if (volatile_int && !unevaluated_) ++effects_;
     return integer_object_value(field, member->enum_integer);
   }
 
@@ -2577,7 +2596,8 @@ private:
   Expression field_path(u32& depth, FieldUse use, u32 receiver_offset = 0) {
     const auto begin = pos_;
     const auto saved = std::exchange(record_operand_site_, begin + receiver_offset);
-    const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar || use == FieldUse::comparison;
+    const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar ||
+                      use == FieldUse::copy_source || use == FieldUse::comparison;
     // N3096 §§6.5.2.3, 6.5.16.1. Use the record receiver for both
     // store forms. Only arrow reads a pointer value.
     const bool member_store = (use == FieldUse::store || use == FieldUse::indexed_member) && pos_ + 1 < end_ &&
@@ -2629,6 +2649,14 @@ private:
     const auto updating = [&](u32 member_op) {
       return prefix_update || (end_ - member_op > 2 && step(region_.tokens[member_op + 2].kind));
     };
+    // N3096 §§6.5.1.1, 6.5.2.3, 6.5.3.2. In a constant expression
+    // the controller can still take a field's address. Keep the normal
+    // member path and unary checks without reading the record.
+    if (constant_ && generic_controller_ && context == PostfixUse::address &&
+        end_ - begin >= 2 && kind() == Tk::identifier && region_.tokens[begin + 1].kind == Tk::period) {
+      address_name_ = begin;
+      return field_path(depth, FieldUse::scalar);
+    }
     if (!constant_ && end_ - begin >= 2) {
       const auto tokens = std::span{region_.tokens}.subspan(begin, end_ - begin);
       const auto compound = [&](u32 op) {
@@ -2669,7 +2697,8 @@ private:
         } else {
           // A discarded conditional still reads its test.
           const bool test = tokens.size() >= 4 && tokens[3].kind == Tk::question;
-          const auto use = test ? FieldUse::scalar
+          const auto use = context == PostfixUse::copy_source ? FieldUse::copy_source
+                         : test ? FieldUse::scalar
                          : comparison_site_ == begin ? FieldUse::comparison
                          : record_operand_site_ == begin && next == Tk::arrow ? FieldUse::callback
                          : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
@@ -3353,8 +3382,12 @@ private:
         const bool fixed = object.kind == sema::TypeKind::array && object.bound_value != ast::ConstId::none;
         const bool record = (saved_site == at || ast::kind_of(operand->node) == ast::Nodes::index_of<ast::DeclRef>()) &&
                             in_.types.is<ast::TClass>(in_.canonical(operand->type));
+        // N3096 §§6.5.1.1, 6.5.3.2. A pointer to a volatile integer
+        // member can select an association without reading its value.
+        const bool inspect_member = generic_controller_ && operand->member_declaration &&
+                                    admitted_integer_value(in_, ast::without_cv(operand->type));
         const bool allowed = slot_address != SlotAddress::none ? record_pointer(in_, operand->type)
-            : fixed || record || double_element(operand->type) || (in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
+            : inspect_member || fixed || record || double_element(operand->type) || (in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
                                     generic_identity(ast::without_cv(operand->type))) ||
               (admitted_scalar_object(in_, operand->type) &&
                                   pointer_depth(in_, operand->type) < max_pointer_depth);
@@ -3593,12 +3626,6 @@ private:
         if (!object || object->entity == ast::EntityId::none ||
             !in_.types.is<ast::TClass>(in_.canonical(object->info.type)))
           return failure(mismatch);
-        const auto* limits = calls_->lookup_member->complete_record(object->info.type, true);
-        if (!limits) return failure(mismatch);
-        if (limits->volatile_member)
-          return Expression(std::unexpect, pos_, assignment ? unsupported_volatile_structure_copy
-                                                           : unsupported_volatile_structure_initializer,
-                            std::nullopt, std::nullopt, limits->volatile_member);
         ++pos_;
         depth = 1;
         return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};
@@ -3614,6 +3641,17 @@ private:
     if (source->category != ast::ValueCategory::lvalue ||
         (!argument && kind() != Tk::eof && !(assignment && kind() == Tk::comma)))
       return failure_at(rhs, mismatch);
+    // Linked and embedded sources need the same complete layout and
+    // recursive volatile-member check before reading their value.
+    if (ast::kind_of(source->node) == ast::Nodes::index_of<ast::Member>() ||
+        ast::kind_of(source->node) == ast::Nodes::index_of<ast::DeclRef>()) {
+      const auto* limits = calls_->lookup_member->complete_record(from, true);
+      if (!limits) return failure_at(rhs, mismatch);
+      if (limits->volatile_member)
+        return Expression(std::unexpect, rhs, assignment ? unsupported_volatile_structure_copy
+                                                         : unsupported_volatile_structure_initializer,
+                          std::nullopt, std::nullopt, limits->volatile_member);
+    }
     if (!same_unqualified(from, type)) {
       if (argument || result || !calls_ || !calls_->lookup_member) return failure_at(rhs, mismatch);
       const auto match = calls_->lookup_member->compare(from, type);
@@ -3873,7 +3911,11 @@ private:
       const bool simple = (discarded_root_ == start || enum_field || bit_field || buffer_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool double_store = simple && double_element(type);
-      const bool field_store = member && (simple || chained_fields);
+      // field_member already checked the direct volatile int store.
+      // Keep its qualified lvalue until ScalarAssign emits the write.
+      const bool volatile_store = discarded_root_ == start && op == A::assign &&
+                                  sema::Types::is_volatile(type) && modifiable_scalar(in_, *value);
+      const bool field_store = member && (simple || chained_fields || volatile_store);
       // Both lookups checked the compatible integer type. Keep the
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
