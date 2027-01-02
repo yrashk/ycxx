@@ -65,7 +65,7 @@ def record_target():
     return targets[sys.platform, platform.machine()]
 
 
-def measure(world, work, row):
+def build(world, work, row):
     name = row['name']
     darwin = row['target'] == 'arm64-apple-darwin'
     if name in NATIVE or name in STACK:
@@ -122,7 +122,21 @@ def measure(world, work, row):
             link.append('-no-pie')
     command(world, work, row, 'link', [*link, *row['objects'], '-o', 'program'], ycxx=ycxx_link)
     row['sha256'] = digest(work / 'program')
-    command(world, work, row, 'run', ['./program'])
+
+
+def run(world, work, row):
+    try:
+        command(world, work, row, 'run', ['./program'])
+    finally:
+        # A stack mismatch remains a failed run. Preserve every field the
+        # provider could check, without decoding a signal or a timeout.
+        status = row['status'].get('run')
+        if row['name'] in STACK and status is not None and 'run' not in row['diagnostics']:
+            fields = ('first.a[0]', 'between', 'last.a[0]', 'last.a[1]', 'last.a[2]', 'end')
+            if 0 <= status < 1 << len(fields):
+                row['stack_mismatches'] = [field for bit, field in enumerate(fields) if status & (1 << bit)]
+            elif 129 <= status <= (136 if row['name'].startswith('after8-') else 137):
+                row['stack_mismatches'] = [f'p{status - 128}']
 
 
 def cases(peer, peers_only, records=False, callbacks=False, short_enums=False, stack=False):
@@ -182,16 +196,19 @@ def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums
                     if mode == 'resident' and not pid:
                         raise ValueError(reason)
                     with tempfile.TemporaryDirectory(dir=scope) as work:
-                        measure(world, Path(work), row)
-                    result = row['inputs'], row['objects'], row['sha256']
-                    if mode == 'cold':
-                        reference = result
-                    elif mode == 'resident':
-                        row['pid'] = world.pid()
-                        if row['pid'] != pid:
-                            raise ValueError('resident daemon changed or stopped')
-                        if result != reference:
-                            raise ValueError('missing or different cold inputs, objects or executable')
+                        build(world, Path(work), row)
+                        # Even on ABI disagreement, check the resident process and
+                        # compare every input and binary before the runtime verdict.
+                        result = row['inputs'], row['objects'], row['sha256']
+                        if mode == 'cold':
+                            reference = result
+                        elif mode == 'resident':
+                            row['pid'] = world.pid()
+                            if row['pid'] != pid:
+                                raise ValueError('resident daemon changed or stopped')
+                            if result != reference:
+                                raise ValueError('missing or different cold inputs, objects or executable')
+                        run(world, Path(work), row)
                     row['passed'] = True
                     passed[kind] += 1
                 except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:

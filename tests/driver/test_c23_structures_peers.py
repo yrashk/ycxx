@@ -109,6 +109,8 @@ class RecordAbiPeers(unittest.TestCase):
                         return 1, b'', b'link failed'
                     data = b'different' if fault == output and env is world.daemon else output.encode()
                     (Path(work) / output).write_bytes(data)
+                elif fault in (42, 129) and list(args) == ['./program']:
+                    return fault, b'', b''
                 elif fault == 'run':
                     return 0, b'unexpected output', b''
                 return 0, b'', b''
@@ -192,6 +194,7 @@ class RecordAbiPeers(unittest.TestCase):
                     base = gate.CORPUS.parent / 'expressions' / r['name']
                     if suite == 'stack':
                         consumer, *headers = headers
+                        self.assertEqual(r['stack_mismatches'], [])
                         base = Path(gate.__file__).with_name('c23_packed')
                     sources = (provider, consumer, *headers, 'api.h')
                     self.assertEqual(r['inputs'], {s: sha256((base / s).read_bytes()).hexdigest() for s in sources})
@@ -226,6 +229,25 @@ class RecordAbiPeers(unittest.TestCase):
                         self.assertEqual('-fno-addrsig' in cmd, compiler == 'clang' and not darwin and src != 'link')
                         self.assertEqual('-no-pie' in cmd, not ycxx and not darwin and src == 'link')
                         self.assertEqual('-nostdlib' in cmd, ycxx and not darwin and src == 'link')
+
+    def test_stack_runtime_mismatches_keep_receipts(self):
+        for status, mismatches in ((42, ['between', 'last.a[1]', 'end']), (129, ['p1'])):
+            with self.subTest(status=status):
+                ok, rows = self.sweep(suite='stack', fault=status)
+                self.assertFalse(ok)
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected('stack', False))
+                for row in rows:
+                    self.assertFalse(row['passed'])
+                    self.assertEqual(row['status']['run'], status)
+                    self.assertEqual(row['stack_mismatches'], mismatches)
+                    provider, consumer, *_ = STACK[row['name']]
+                    objects = [Path(src).stem + '.o' for src in (provider, consumer)]
+                    self.assertEqual(row['objects'], {obj: sha256(obj.encode()).hexdigest() for obj in objects})
+                    self.assertEqual(row['sha256'], sha256(b'program').hexdigest())
+                    if row['kind'] == 'abi':
+                        self.assertEqual(row['compiler_sha256'], sha256(b'driver').hexdigest())
+                    if row['mode'] == 'resident':
+                        self.assertEqual(row['pid'], 41)
 
     def test_duplicate_replacing_missing_case_fails(self):
         original = gate.cases
