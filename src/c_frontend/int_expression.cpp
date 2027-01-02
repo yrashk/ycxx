@@ -134,9 +134,9 @@ static bool bound_record_object(const ast::Interners& in, const ast::LocalRec& l
 }
 
 // N3096 §§6.2.4, 6.3.2.1/2. A parameter has an incoming value.
-// An automatic pointer's slot exists even during its initializer.
+// An automatic object's slot exists even during its initializer.
 // Require a completed declaration whose initialization cannot be skipped.
-bool readable_record_pointer(const ast::LocalRec& local) {
+bool readable_automatic(const ast::LocalRec& local) {
   if (!sema::Sema::cv_within(ast::cv_of(local.type), ast::Cv::const_)) return false;
   if (local.flags & sema::local_flag::parameter) return true;
   return local.decl != ast::NodeId::none && ast::kind_of(local.decl) == ast::Nodes::index_of<ast::LocalVar>() &&
@@ -326,6 +326,7 @@ struct CallSite {
   const IntExpression* indirect = nullptr;
   bool designator_effect = false;
   bool record_value = false;
+  std::optional<ast::QualType> enum_formal = std::nullopt;
 };
 
 class Parser {
@@ -342,8 +343,9 @@ public:
     // N3096 §§6.8.3, 6.8.5.3. Discarding a result does not restrict
     // its operators. Only a root void call or cast needs context here.
     if (use == ExpressionUse::discarded_operation) discarded_root_ = pos_;
-    returning_int_ = use == ExpressionUse::returned_value && calls_ &&
-                     calls_->destination == ast::builtin(in_, ast::Builtin::int_);
+    int_destination_ = (use == ExpressionUse::returned_value || use == ExpressionUse::integer_value) &&
+                       calls_ && calls_->destination &&
+                       ast::without_cv(*calls_->destination) == ast::builtin(in_, ast::Builtin::int_);
     constant_ = use == ExpressionUse::integer_constant || use == ExpressionUse::constant_prefix;
     // N3096 §§6.8.4.1, 6.8.5. An entire controlling expression can
     // be a pointer. A subexpression still needs its own operator.
@@ -937,7 +939,7 @@ private:
   enum class SlotAddress { none, local, field };
 
   Expression call(u32& depth, DirectName designator, CallSite site = {}) {
-    auto [indirect, designator_effect, record_value] = site;
+    auto [indirect, designator_effect, record_value, enum_formal] = site;
     using enum DirectIntCallProblem;
     std::optional<u32> callee_token;
     const auto fail = [&](u32 at, DirectIntCallProblem problem) {
@@ -991,22 +993,27 @@ private:
     // The composite alone cannot reveal an intervening compatible
     // integer declaration. Ask for the visible group's witness.
     const bool enum_guard = enum_guard_start_ == begin;
+    // N3096 §§6.5.2.2, 6.5.16.1. A direct argument can consume
+    // the nominal prvalue without an intervening integer promotion.
+    if (enum_formal && (indirect || !in_.same_type(*enum_formal, fn.ret)))
+      return fail(begin, unsupported_argument);
     const bool enum_result = enum_result_site_ && enum_result_site_->first == begin &&
                              in_.same_type(enum_result_site_->second, fn.ret);
-    // N3096 §§6.3.1.1, 6.8.6.4. A signed enum contributes its
-    // promoted value to an integer return expression. Preserve the
+    // N3096 §§6.3.1.1, 6.7.10, 6.8.6.4. A signed enum contributes
+    // its promoted value to an int initializer or return. Preserve the
     // nominal call itself and any more local assignment destination.
     const auto short_type = ast::builtin(in_, ast::Builtin::short_);
     const auto signed_formal = [&](std::optional<ast::QualType> rep) {
       return rep == int_type || rep == short_type;
     };
-    const bool integer_operand = returning_int_ && !enum_result && !enum_guard &&
+    const bool integer_operand = int_destination_ && !enum_formal && !enum_result && !enum_guard &&
         in_.types.is<ast::TEnum>(fn.ret) && calls_->lookup_enum_integer &&
         (signed_integer_signature(in_, type, *calls_->lookup_enum_integer) ||
          (calls_->object_integer && (*calls_->object_integer)(fn.ret) == short_type));
     const bool enum_call = !indirect && begin == designator.token && calls_->enum_call &&
-                           (enum_guard || enum_result || integer_operand || discarded_root_ == begin) &&
+                           (enum_guard || enum_result || enum_formal || integer_operand || discarded_root_ == begin) &&
                            in_.types.is<ast::TEnum>(in_.canonical(fn.ret));
+    std::optional<ast::QualType> call_integer;
     if (enum_call) {
       const auto result = (*calls_->enum_call)(name, in_.canonical(fn.ret));
       if (result.distinct)
@@ -1014,9 +1021,9 @@ private:
                           std::nullopt, std::nullopt, result.distinct);
       // N3096 §§6.7.2.2, 6.8.6.4. A matching destination supplies
       // its nominal type. Other uses check the group at the call site.
-      const auto integer = enum_result && ast::cv_of(fn.ret) == ast::Cv::none
+      call_integer = enum_result && ast::cv_of(fn.ret) == ast::Cv::none
           ? enum_representation(fn.ret) : result.argument_integer;
-      if (!signed_formal(integer)) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
+      if (!signed_formal(call_integer)) return failure_at(begin, IntExpressionProblem::unsupported_enum_call_result);
     }
     // N3096 §§6.5.2.2–3, 6.5.16.1. A direct record pointer
     // result must supply either an arrow or the designated store.
@@ -1165,6 +1172,10 @@ private:
         // N3096 §§6.3.2.1, 6.5.2.2. Forward a matching enum object
         // directly. Its parameter conversion needs no arithmetic promotion.
         const auto enum_argument = [&]() -> Expression {
+          if (kind() == Tk::identifier && at + 1 < end_ && region_.tokens[at + 1].kind == Tk::l_paren)
+            return bounded_expression([&] {
+              return call(arg_depth, {at, at + 1}, {.enum_formal = parameter_type});
+            });
           if (kind() == Tk::l_paren) return unary(arg_depth, SlotAddress::none, parameter_type);
           // Literal, enumerator and file object reads share the ordinary
           // unary expression path. Preserve the nominal type for the
@@ -1182,11 +1193,15 @@ private:
           }
           if (*slot >= calls_->locals.size()) return fail(at, unsupported_argument);
           const auto& local = calls_->locals[*slot];
-          if (!(local.flags & sema::local_flag::parameter) || sema::Types::is_volatile(local.type))
+          // N3096 §§6.2.1, 6.3.2.1, 6.5.2.2. Use ordinary scalar
+          // lookup even for a local assigned after its declaration.
+          if (!resolve_ || (*resolve_)(in_.names.intern(region_.name(region_.tokens[at]))) != *slot ||
+              !sema::Sema::cv_within(ast::cv_of(local.type), ast::Cv::const_))
             return fail(at, unsupported_argument);
           const auto type = ast::without_cv(local.type);
           if (!in_.same_type(type, parameter_type) &&
-              !(in_.same_type(type, int_type) && signed_enum_argument)) return fail(at, unsupported_argument);
+              !((local.flags & sema::local_flag::parameter) && in_.same_type(type, int_type) &&
+                signed_enum_argument)) return fail(at, unsupported_argument);
           ++pos_;
           arg_depth = 1;
           const auto value = integer_object_value(int_local_designator(builder_, local.type, *slot), type);
@@ -1216,6 +1231,8 @@ private:
           using E = IntExpressionProblem;
           switch (error.problem) {
             case E::nested_too_deeply:
+            case E::mixed_enum_call_prototypes:
+            case E::unsupported_enum_call_result:
             case E::invalid_assignment_target:
             case E::invalid_pointer_compound:
             case E::invalid_void_conditional:
@@ -1355,7 +1372,7 @@ private:
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
     }
-    if (enum_call && !enum_guard && !integer_operand && pos_ != end_) {
+    if (enum_call && !enum_guard && !enum_formal && !integer_operand && pos_ != end_) {
       // N3096 §§6.5.1, 6.5.16. A returned assignment may be grouped.
       // Leave its delimiters to the enclosing parser. The call must
       // still supply the whole value, without a trailing operation.
@@ -1405,7 +1422,9 @@ private:
       return field_suffix(receiver, begin, depth, FieldUse::scalar);
     }
     if (factory) return this->call(depth, {designator.token, pos_}, {.indirect = &call});
-    return enum_call && (enum_guard || integer_operand) ? integer_object_value(call, int_type) : call;
+    // N3096 §§6.5.1.1, 6.5.3.4. sizeof and _Generic can observe
+    // this type before any promotion by the surrounding expression.
+    return call_integer && (enum_guard || integer_operand) ? integer_object_value(call, call_integer) : call;
   }
 
   struct GenericType {
@@ -1880,7 +1899,7 @@ private:
                                     pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
             if ((load_slot || store_slot) && region_.tokens[pos_ - 1].kind == Tk::star &&
                 (local.flags & sema::local_flag::parameter) && record_double_pointer(in_, type) &&
-                readable_record_pointer(local)) {
+                readable_automatic(local)) {
               ++pos_;
               return int_local_designator(builder_, type, *slot);
             }
@@ -1935,7 +1954,7 @@ private:
                                          calls_->assigned_slot &&
                                          (*calls_->assigned_slot)(*slot);
               if (!generic_controller_ && use != PrimaryUse::designate_slot && ((!target && !indexed && record_operand_site_ != pos_) ||
-                  (!readable_record_pointer(local) && !assigned_read)))
+                  (!readable_automatic(local) && !assigned_read)))
                 return failure(unsupported_identifier_operand);
               ++pos_;
               return int_local_designator(builder_, type, *slot);
@@ -4390,7 +4409,7 @@ private:
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;
   std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_, row_argument_;
-  bool returning_int_ = false;
+  bool int_destination_ = false;
   std::optional<u32> enum_guard_start_, guard_enumerator_;
   bool assigned_guard_ = false;
   std::optional<std::pair<u32, ast::QualType>> enum_result_site_;
