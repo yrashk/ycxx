@@ -2290,7 +2290,10 @@ spec	own/c23/expressions/generic_bitfield_cv/spec.run.c
 *	own/c23/function-fields/restrict-function-pointer.reject.c
 *	own/c23/function-typedef-parameters/adjust.run.c
 *	own/c23/function-typedef-parameters/conflict.reject.c
+*	own/c23/function-typedef-parameters/const-assign.reject.c
+*	own/c23/function-typedef-parameters/const-pointer.run.c
 *	own/c23/function-typedef-parameters/hidden.reject.c
+*	own/c23/function-typedef-parameters/restrict.reject.c
 *	own/c23/function-typedefs/adjusted.accept.c
 *	own/c23/function-typedefs/arity.reject.c
 *	own/c23/function-typedefs/empty.accept.c
