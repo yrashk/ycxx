@@ -3254,6 +3254,11 @@ spec	own/c23/nested-tagless-repeats/nested-spec.reject.c
 *	own/c23/prototype-trace/qualifier.reject.c
 *	own/c23/prototype-trace/relocated.accept.c
 *	own/c23/prototype-trace/scope.reject.c
+*	own/c23/qualified-records/generic/bit.reject.c
+*	own/c23/qualified-records/generic/dropped.reject.c
+*	own/c23/qualified-records/generic/external.run.c
+*	own/c23/qualified-records/generic/members.run.c
+*	own/c23/qualified-records/generic/missing.reject.c
 *	own/c23/qualified-records/tentative/conflict.reject.c
 *	own/c23/qualified-records/tentative/positive.run.c
 *	own/c23/qualified-records/tentative/store.reject.c

@@ -41,6 +41,8 @@ ast::u32 body_end(std::span<const lex::Tok> tokens, ast::u32 open) {
   return pos;
 }
 
+constexpr std::string_view invalid_bit_field_message = "a C bit-field cannot be the operand of unary & or sizeof";
+
 std::string_view generic_diagnostic(IntExpressionProblem problem) {
   using enum IntExpressionProblem;
   switch (problem) {
@@ -263,6 +265,8 @@ std::expected<std::pair<ast::NodeId, ast::u32>, TranslationUnitError> analyze_st
       detail = std::format(": {}", reason);
     else if (error.problem == IntExpressionProblem::unsupported_record_compatibility)
       detail = ": unsupported structure compatibility comparison";
+    else if (error.problem == IntExpressionProblem::invalid_bit_field_operand)
+      detail = std::format(": {}", invalid_bit_field_message);
     else if (error.problem == IntExpressionProblem::unknown_callback_member)
       detail = ": no such member in C record";
     else if (error.problem == IntExpressionProblem::unsupported_scalar_member_base)
@@ -4520,7 +4524,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_indirect_store_member:
         return "C indirect member store supports only simple assignment through a nonvolatile pointer "
                "to a nonvolatile integer";
-      case invalid_bit_field_operand: return "a C bit-field cannot be the operand of unary & or sizeof";
+      case invalid_bit_field_operand: return std::string(invalid_bit_field_message);
       case unsupported_scalar_member_type:
         return "C scalar member read requires a nonvolatile integer, "
                "complete nonfixed enum, integer pointer, void pointer or function pointer field";

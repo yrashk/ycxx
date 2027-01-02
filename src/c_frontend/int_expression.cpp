@@ -2629,6 +2629,14 @@ private:
     const auto updating = [&](u32 member_op) {
       return prefix_update || (end_ - member_op > 2 && step(region_.tokens[member_op + 2].kind));
     };
+    // N3096 §§6.5.1.1, 6.5.2.3, 6.5.3.2. In a constant expression
+    // the controller can still take a field's address. Keep the normal
+    // member path and unary checks without reading the record.
+    if (constant_ && generic_controller_ && context == PostfixUse::address &&
+        end_ - begin >= 2 && kind() == Tk::identifier && region_.tokens[begin + 1].kind == Tk::period) {
+      address_name_ = begin;
+      return field_path(depth, FieldUse::scalar);
+    }
     if (!constant_ && end_ - begin >= 2) {
       const auto tokens = std::span{region_.tokens}.subspan(begin, end_ - begin);
       const auto compound = [&](u32 op) {
@@ -3353,8 +3361,12 @@ private:
         const bool fixed = object.kind == sema::TypeKind::array && object.bound_value != ast::ConstId::none;
         const bool record = (saved_site == at || ast::kind_of(operand->node) == ast::Nodes::index_of<ast::DeclRef>()) &&
                             in_.types.is<ast::TClass>(in_.canonical(operand->type));
+        // N3096 §§6.5.1.1, 6.5.3.2. A pointer to a volatile integer
+        // member can select an association without reading its value.
+        const bool inspect_member = generic_controller_ && operand->member_declaration &&
+                                    admitted_integer_value(in_, ast::without_cv(operand->type));
         const bool allowed = slot_address != SlotAddress::none ? record_pointer(in_, operand->type)
-            : fixed || record || double_element(operand->type) || (in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
+            : inspect_member || fixed || record || double_element(operand->type) || (in_.types.is<ast::TEnum>(ast::without_cv(operand->type)) &&
                                     generic_identity(ast::without_cv(operand->type))) ||
               (admitted_scalar_object(in_, operand->type) &&
                                   pointer_depth(in_, operand->type) < max_pointer_depth);

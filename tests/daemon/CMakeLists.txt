@@ -207,6 +207,9 @@ set_tests_properties(daemon.c23_nested_record_members PROPERTIES LABELS "daemon;
 add_test(NAME daemon.c23_scalar_array_members
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_scalar_array_members.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_scalar_array_members PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_qualified_records
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_qualified_records.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_qualified_records PROPERTIES LABELS "daemon;compat")
 add_test(NAME daemon.c23_record_object_aliases
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_record_object_aliases.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_record_object_aliases PROPERTIES LABELS "daemon;compat")
