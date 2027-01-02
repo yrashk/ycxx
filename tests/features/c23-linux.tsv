@@ -2325,6 +2325,12 @@ spec	own/c23/expressions/generic_bitfield_cv/spec.run.c
 *	own/c23/function-shapes/mixed/prior.run.c
 *	own/c23/function-shapes/mixed/restore.run.c
 *	own/c23/function-shapes/mixed/same-block.reject.c
+*	own/c23/function-shapes/persistent/block.reject.c
+*	own/c23/function-shapes/persistent/null.run.c
+*	own/c23/function-shapes/persistent/replace.run.c
+*	own/c23/function-shapes/persistent/shadow.reject.c
+*	own/c23/function-shapes/persistent/signature.reject.c
+*	own/c23/function-shapes/persistent/zero.run.c
 *	own/c23/function-shapes/returns/absent.run.c
 *	own/c23/function-shapes/returns/arity.reject.c
 *	own/c23/function-shapes/returns/file.reject.c

@@ -489,6 +489,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!tag) return std::nullopt;
     return tag->type;
   };
+  const auto callback_object = [&](ast::QualType type) {
+    return ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
+  };
   const auto evaluate_static = [&](std::optional<ast::QualType> destination, u32 first, u32 end) {
     // N3096 §§6.2.1/7, 6.2.4, 6.6. Only a completed block static
     // has a storage entity here. Other local bindings still hide outer
@@ -513,6 +516,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (local_types) scope.object_integer = local_types->object_integer;
     if (local_types) scope.enum_tag = local_types->enum_tag;
     scope.lookup.emplace(lookup);
+    // N3096 §§6.6, 6.9. Taking a function address for a local
+    // static refers to the same entity as a file-scope initializer.
+    if (destination && callback_object(*destination)) scope.note_use = note_function_use;
     scope.hidden.emplace(hidden);
     if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);
     scope.block_enumerator.emplace(block_enumerator);
@@ -579,9 +585,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     active_elements -= scope.automatic_elements;
     restore_bindings(scope.previous);
     if (local_types) local_types->restore_tags(begin + scope.first);
-  };
-  const auto callback_object = [&](ast::QualType type) {
-    return ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
   };
   const auto object_alias = [&](u32 offset) -> std::optional<ast::QualType> {
     const auto alias = visible_typedef(begin + offset);
@@ -1123,6 +1126,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           if (*problem == IntExpressionProblem::unresolved_identifier ||
               *problem == IntExpressionProblem::unsupported_nested_call)
             return failure(nonconstant_static_initializer, error.token - begin);
+          if (*problem == IntExpressionProblem::incompatible_callback_assignment_value ||
+              *problem == IntExpressionProblem::unsupported_callback_assignment_value)
+            return std::unexpected(error);
           return failure(unsupported_local_initializer, error.token - begin);
         }
         return std::unexpected(error);
@@ -1970,7 +1976,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.2.4, 6.7.8, 6.7.10. Keep the signature and the slot's
       // qualification through automatic initialization.
       const bool callback = callback_object(base);
-      if (callback && (storage != eof || scope.switch_entry || sema::Types::is_volatile(base) ||
+      if (callback && ((storage != eof && !is_static) || scope.switch_entry || sema::Types::is_volatile(base) ||
+                       (is_static && kind(pos + 1) == l_square) ||
                        (!group && (kind(pos) != identifier ||
                                    (kind(pos + 1) != equal && kind(pos + 1) != l_square &&
                                     kind(pos + 1) != semi && kind(pos + 1) != comma)))))

@@ -403,7 +403,11 @@ public:
     // in initializers and returns. Nulls use ordinary pointer conversion.
     if ((use == ExpressionUse::integer_value || use == ExpressionUse::returned_value) && calls_ && calls_->destination &&
         callback_pointer(*calls_->destination)) {
-      if (kind() == Tk::identifier && pos_ + 1 == end_) return callback_designator(*calls_->destination);
+      // Keep the explicit address operator for &f. As in a store,
+      // it suppresses decay and may never name a null enumerator.
+      if ((kind() == Tk::identifier && pos_ + 1 == end_) ||
+          (kind() == Tk::amp && end_ - pos_ == 2 && region_.tokens[pos_ + 1].kind == Tk::identifier))
+        return callback_designator(*calls_->destination);
       // N3096 §§6.5.2.2, 6.7.10/12. Only the outer call in an
       // automatic initializer may supply a stored function pointer.
       // File and static evaluation have no local resolver.
