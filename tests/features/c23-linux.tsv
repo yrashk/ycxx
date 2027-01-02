@@ -2774,6 +2774,17 @@ spec	own/c23/inline-record-pointer/repeated-spec.run.c
 *	own/c23/link-truth/guards.run.c
 *	own/c23/link-truth/missing.reject.c
 *	own/c23/link-truth/sentinel.run.c
+*	own/c23/linked-record-values/extern/conflict.reject.c
+*	own/c23/linked-record-values/extern/repeated.run.c
+*	own/c23/linked-record-values/sources/argument.reject.c
+*	own/c23/linked-record-values/sources/assign.reject.c
+*	own/c23/linked-record-values/sources/block-extern.run.c
+*	own/c23/linked-record-values/sources/initialize.reject.c
+*	own/c23/linked-record-values/sources/pair.run.c
+*	own/c23/linked-record-values/sources/return.reject.c
+*	own/c23/linked-record-values/sources/shadow.run.c
+*	own/c23/linked-record-values/sources/slot.run.c
+*	own/c23/linked-record-values/union/active.run.c
 *	own/c23/live-end/bare.reject.c
 *	own/c23/live-end/boolean.run.c
 *	own/c23/live-end/integer.run.c

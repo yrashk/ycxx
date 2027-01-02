@@ -1808,11 +1808,12 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.2.1, 6.2.4, 6.8.2. Ordinary blocks and loops use
       // the same saved bindings and slot lifetimes as scalar locals.
       // Keep switch entry out until bypassed pointer initialization is modeled.
-      if (*resolved || (storage != eof && !is_static && storage != kw_typedef) || scope.switch_entry || (returns_record && is_static))
+      if (*resolved || scope.switch_entry || (returns_record && is_static))
         return failure(unsupported_local_declarator, pos);
       // N3096 §§6.2.1, 6.7.2.3. Bind before checking the members,
       // so a pointer can name its own still-incomplete record.
       const bool definition = !alias && local_types && kind(pos + 1) == identifier && kind(pos + 2) == l_brace;
+      if (storage == kw_extern && (tagless || definition)) return failure(unsupported_local_declarator, pos);
       if (tagless || definition) {
         auto cursor = begin + pos;
         if (definition && !local_types->declare_tag(cursor, begin + scope.first))
@@ -1949,12 +1950,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const bool record_list = record_init && kind(pos + 2) == l_brace;
       // N3096 §§6.2.5, 6.7.10. The positional view exposes exactly
       // the first member. Storage still uses the complete union layout.
-      // N3096 §§6.2.3, 6.7.8. A record typedef is an ordinary
-      // binding, even when incomplete. No storage or initializer.
-      const bool record_typedef = tagged && storage == kw_typedef;
-      if (record_typedef && (type != base || kind(pos + 1) == l_square))
+      // N3096 §§6.2.1, 6.2.2, 6.7.8. A typedef or block extern
+      // publishes an ordinary binding without allocating a local.
+      // Start with complete linked objects of a visible named type.
+      const bool record_declaration = tagged && (storage == kw_typedef || storage == kw_extern);
+      if (tagged && storage == kw_extern && (!tagged->align || kind(pos + 1) == equal))
         return failure(unsupported_local_declarator, pos);
-      if (tagged && tagged->union_ && type == base && !record_typedef) {
+      if (record_declaration && (type != base || kind(pos + 1) == l_square))
+        return failure(unsupported_local_declarator, pos);
+      if (tagged && tagged->union_ && type == base && !record_declaration) {
         if (!tagged->align) return failure(incomplete_local_union, pos);
         // N3096 §6.7.10. A compatible union expression initializes
         // the whole object. Only a list selects a member here.
@@ -1965,7 +1969,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
       if (tagged && is_static && !record_array && (!record_list || tagless))
         return failure(unsupported_local_declarator, pos);
-      if (tagged && type == base && !record_typedef) {
+      if (tagged && type == base && !record_declaration) {
         const bool initialized = record_copy || record_list || record_array;
         // N3096 §§6.2.4, 6.7.10. Both spellings use the same
         // indeterminate automatic slot when the initializer is absent.
@@ -2019,7 +2023,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (types.is_array(type)) {
           if (is_extern && !admitted_array_element(in, types.innermost_array_element(type)))
             return failure(unsupported_local_declarator, name_token);
-        } else if (!pointer && !record_typedef && !admitted_integer_object(in, type)) {
+        } else if (!pointer && !record_declaration && !admitted_integer_object(in, type)) {
           return failure(unsupported_local_declarator, name_token);
         }
         // Scope begins after the entire declarator. Evaluate a bound

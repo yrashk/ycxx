@@ -3544,7 +3544,7 @@ private:
   enum class CopyUse { initialization, assignment, argument, result };
 
   // N3096 §§6.2.1/7, 6.3.2.1, 6.5.16.1, 6.7.10/14. Only a
-  // compatible copy can consume a local, parameter or indexed record.
+  // compatible copy can consume a local, linked or indexed record.
   // A slot without a declaration already hides any outer binding.
   Expression structure_value(ast::QualType type, u32& depth, CopyUse use) {
     using enum IntExpressionProblem;
@@ -3576,12 +3576,31 @@ private:
            (argument && region_.tokens[pos_ + 1].kind == Tk::r_paren))) {
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
         const auto slot = (*calls_->find_slot)(name);
-        if (!slot || *slot >= calls_->locals.size()) return failure(mismatch);
-        const auto& local = calls_->locals[*slot];
-        if (!bound_record_object(in_, local)) return failure(mismatch);
+        if (slot) {
+          if (*slot >= calls_->locals.size()) return failure(mismatch);
+          const auto& local = calls_->locals[*slot];
+          if (!bound_record_object(in_, local)) return failure(mismatch);
+          ++pos_;
+          depth = 1;
+          return int_local_designator(builder_, local.type, *slot);
+        }
+        // N3096 §§6.2.1, 6.3.2.1. A visible linked object denotes
+        // its current storage, including after a block extern. Keep
+        // the qualified lvalue for the common read below.
+        if (!calls_->lookup_object || !calls_->lookup_member) return failure(mismatch);
+        const auto object = (*calls_->lookup_object)(name);
+        if (!object || object->entity == ast::EntityId::none ||
+            !in_.types.is<ast::TClass>(in_.canonical(object->info.type)))
+          return failure(mismatch);
+        const auto* limits = calls_->lookup_member->complete_record(object->info.type, true);
+        if (!limits) return failure(mismatch);
+        if (limits->volatile_member)
+          return Expression(std::unexpect, pos_, assignment ? unsupported_volatile_structure_copy
+                                                           : unsupported_volatile_structure_initializer,
+                            std::nullopt, std::nullopt, limits->volatile_member);
         ++pos_;
         depth = 1;
-        return int_local_designator(builder_, local.type, *slot);
+        return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};
       }
       if (argument || result) return failure(mismatch);
       if (kind() == Tk::star)
@@ -3615,7 +3634,8 @@ private:
   Expression structure_copy(IntExpression destination, u32 begin, u32& depth) {
     using enum IntExpressionProblem;
     const auto type = in_.canonical(destination.type);
-    const auto* limits = calls_->lookup_member->complete(type);
+    // A compatible union assignment copies the whole representation.
+    const auto* limits = calls_->lookup_member->complete_record(type, true);
     if (!limits) return failure_at(begin, incomplete_structure_destination);
     // N3096 §§6.5.16.1, 6.7.2.1/20. A flexible member contributes
     // alignment but no elements to sizeof. The ordinary record store
