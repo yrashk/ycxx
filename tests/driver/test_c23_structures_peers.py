@@ -89,6 +89,11 @@ class RecordAbiPeers(unittest.TestCase):
             world = SimpleNamespace(scope=root, ycxx=str(driver), driver=str(driver), cold={}, daemon={'resident': 'yes'},
                                     pid=Mock(return_value=41), same_daemon=Mock())
             seen = []
+            # #4999. Simulate runtime results from the compiler commands,
+            # independently of the names and expectations in the report.
+            makers = {}
+            programs = {}
+            darwin_stack = suite == 'stack' and system == 'darwin'
 
             def fake(args, work, env=None):
                 if '-fsyntax-only' in args:
@@ -103,6 +108,15 @@ class RecordAbiPeers(unittest.TestCase):
                     driver.write_bytes(b'changed')
                 if '-o' in args:
                     output = args[args.index('-o') + 1]
+                    if suite == 'stack':
+                        if output == 'program':
+                            pair = tuple(makers[Path(work) / obj] for obj in args[-4:-2])
+                            programs[Path(work)] = pair
+                            if fault == (*pair, 'link'):
+                                return 1, b'', b'link failed'
+                        elif output.endswith('.o'):
+                            maker = 'clang' if 'clang' in Path(args[0]).name else 'gcc'
+                            makers[Path(work) / output] = 'ycxx' if env is not None else maker
                     if fault == 'timeout' and output == 'observer.o':
                         raise subprocess.TimeoutExpired(args, 60, stderr=b'compile timeout')
                     if fault == 'link' and output == 'program':
@@ -111,6 +125,13 @@ class RecordAbiPeers(unittest.TestCase):
                     (Path(work) / output).write_bytes(data)
                 elif fault in (42, 129) and list(args) == ['./program']:
                     return fault, b'', b''
+                elif suite == 'stack' and list(args) == ['./program']:
+                    pair = programs[Path(work)]
+                    if isinstance(fault, tuple) and fault[:2] == pair:
+                        return fault[2], b'', b''
+                    if darwin_stack and pair.count('gcc') == 1:
+                        if 'ycxx' in pair or (clang or pin) == '23.1.5':
+                            return 62, b'', b''
                 elif fault == 'run':
                     return 0, b'unexpected output', b''
                 return 0, b'', b''
@@ -123,6 +144,8 @@ class RecordAbiPeers(unittest.TestCase):
             def banner(exe):
                 if exe == str(driver):
                     return 'YCXX'
+                if darwin_stack and 'clang' not in exe:
+                    return f'{Path(exe).name}-16 (Homebrew GCC 16.2.0) 16.2.0'
                 return 'clang version ' + (clang or pin) if 'clang' in exe else 'gcc 16.2.0'
 
             with (patch.object(sys, 'platform', system), patch.object(gate.platform, 'machine', return_value=machine),
@@ -192,9 +215,19 @@ class RecordAbiPeers(unittest.TestCase):
                     provider, *headers = SUITES[suite][0][r['name']]
                     consumer = 'observer.cpp'
                     base = gate.CORPUS.parent / 'expressions' / r['name']
+                    status = dict.fromkeys(r['commands'], 0)
                     if suite == 'stack':
                         consumer, *headers = headers
-                        self.assertEqual(r['stack_mismatches'], [])
+                        measured = darwin and (r['provider'] == 'gcc') != (r['consumer'] == 'gcc')
+                        self.assertEqual(r['passed'], not measured)
+                        if measured:
+                            self.assertEqual(r['expected_stack_status'], 62)
+                            self.assertEqual(r['stack_mismatches'],
+                                             ['between', 'last.a[0]', 'last.a[1]', 'last.a[2]', 'end'])
+                            status['run'] = 62
+                        else:
+                            self.assertNotIn('expected_stack_status', r)
+                            self.assertEqual(r['stack_mismatches'], [])
                         base = Path(gate.__file__).with_name('c23_packed')
                     sources = (provider, consumer, *headers, 'api.h')
                     self.assertEqual(r['inputs'], {s: sha256((base / s).read_bytes()).hexdigest() for s in sources})
@@ -205,7 +238,7 @@ class RecordAbiPeers(unittest.TestCase):
                     self.assertEqual(r['objects'], {obj: sha256(obj.encode()).hexdigest() for obj in objects})
                     self.assertEqual(r['sha256'], sha256(b'program').hexdigest())
                     self.assertEqual(commands['link'][-4:], [*objects, '-o', 'program'])
-                    self.assertEqual(r['status'], dict.fromkeys(commands, 0))
+                    self.assertEqual(r['status'], status)
                     if r['kind'] == 'abi':
                         self.assertEqual(r['compiler_sha256'], sha256(b'driver').hexdigest())
                     if r['mode'] == 'resident':
@@ -229,6 +262,42 @@ class RecordAbiPeers(unittest.TestCase):
                         self.assertEqual('-fno-addrsig' in cmd, compiler == 'clang' and not darwin and src != 'link')
                         self.assertEqual('-no-pie' in cmd, not ycxx and not darwin and src == 'link')
                         self.assertEqual('-nostdlib' in cmd, ycxx and not darwin and src == 'link')
+
+    def test_darwin_stack_evidence_is_version_specific(self):
+        for version, count in (('23.1.5', 112), ('23.1.8', 96)):
+            with self.subTest(version=version):
+                ok, rows = self.sweep(HOSTS[2], suite='stack', clang=version)
+                self.assertTrue(ok)
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected('stack', False))
+                self.assertEqual(sum(not r['passed'] for r in rows), count)
+                for row in rows:
+                    pair = {row['provider'], row['consumer']}
+                    measured = pair == {'gcc', 'ycxx'} or (version == '23.1.5' and pair == {'gcc', 'clang'})
+                    self.assertEqual(row['status']['run'], 62 if measured else 0)
+                    self.assertEqual(row['passed'], not measured)
+                    self.assertEqual(row.get('expected_stack_status'), 62 if measured else None)
+
+    def test_stack_gate_rejects_unmeasured_outcomes(self):
+        for host, clang, fault in (
+                (HOSTS[2], None, ('gcc', 'clang', 0)),
+                (HOSTS[2], None, ('clang', 'gcc', 42)),
+                (HOSTS[2], None, ('gcc', 'ycxx', 0)),
+                (HOSTS[2], None, ('ycxx', 'gcc', 61)),
+                (HOSTS[2], None, ('gcc', 'ycxx', 'link')),
+                (HOSTS[2], None, ('gcc', 'gcc', 62)),
+                (HOSTS[2], None, ('ycxx', 'clang', 62)),
+                (HOSTS[2], '23.1.8', ('gcc', 'clang', 62)),
+                (HOSTS[0], None, ('gcc', 'ycxx', 62)),
+                (HOSTS[1], None, ('clang', 'gcc', 62))):
+            with self.subTest(host=host, clang=clang, fault=fault):
+                peers_only = 'ycxx' not in fault
+                ok, rows = self.sweep(host, suite='stack', peers_only=peers_only, clang=clang, fault=fault)
+                self.assertFalse(ok)
+                self.assertCountEqual([tuple(r[k] for k in KEY) for r in rows], expected('stack', peers_only))
+                affected = [r for r in rows if (r['provider'], r['consumer']) == fault[:2]]
+                step, code = ('link', 1) if fault[2] == 'link' else ('run', fault[2])
+                for row in affected:
+                    self.assertEqual(row['status'][step], code)
 
     def test_stack_runtime_mismatches_keep_receipts(self):
         for status, mismatches in ((42, ['between', 'last.a[1]', 'end']), (129, ['p1'])):

@@ -124,6 +124,24 @@ def build(world, work, row):
     row['sha256'] = digest(work / 'program')
 
 
+def expected_stack_status(row):
+    # #4999, Actions run 53254788344, Darwin artifact 18449605900.
+    # Both directions agree on the prefix and first aggregate. The next
+    # five fields differ only when exactly one endpoint is Homebrew GCC.
+    if row['name'] not in STACK or row['target'] != 'arm64-apple-darwin':
+        return None
+    endpoints = {row['provider'], row['consumer']}
+    if endpoints not in ({'gcc', 'clang'}, {'gcc', 'ycxx'}):
+        return None
+    banners = row['versions'].values()
+    if not any(v in ('gcc-16 (Homebrew GCC 16.2.0) 16.2.0',
+                     'g++-16 (Homebrew GCC 16.2.0) 16.2.0') for v in banners):
+        return None
+    if 'clang' in endpoints and not any(v.split()[:3] == ['clang', 'version', '23.1.5'] for v in banners):
+        return None
+    return 62
+
+
 def run(world, work, row):
     try:
         command(world, work, row, 'run', ['./program'])
@@ -162,7 +180,7 @@ def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums
     native = records or callbacks or short_enums or stack
     target = record_target() if native else TARGET
     compiler = digest(Path(world.ycxx)) if native and world else None
-    passed = dict(peer=0, wide=0, abi=0)
+    verified = dict(peer=0, wide=0, abi=0)
     seen = set()
     unique = True
     pid = None
@@ -208,9 +226,22 @@ def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums
                                 raise ValueError('resident daemon changed or stopped')
                             if result != reference:
                                 raise ValueError('missing or different cold inputs, objects or executable')
-                        run(world, Path(work), row)
-                    row['passed'] = True
-                    passed[kind] += 1
+                        expected = expected_stack_status(row)
+                        if expected is not None:
+                            row['expected_stack_status'] = expected
+                        try:
+                            run(world, Path(work), row)
+                        except ValueError:
+                            if (expected is None or row['status'].get('run') != expected
+                                    or row.get('stack_mismatches') != ['between', 'last.a[0]', 'last.a[1]',
+                                                                       'last.a[2]', 'end']):
+                                raise
+                            row['error'] = 'known Darwin GCC stack disagreement (#5033)'
+                        else:
+                            row['passed'] = True
+                            if expected is not None:
+                                raise ValueError('unexpected Darwin GCC stack agreement, review #5033')
+                    verified[kind] += 1
                 except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
                     row['error'] = str(error)
                     row['diagnostics'][row['stage']] = dict(
@@ -227,9 +258,9 @@ def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums
         controls, mixed = (32, 192) if stack else (4, 48) if short_enums else (16, 192) if callbacks else (48, 576)
         abi = 0 if peers_only else mixed
         return (len(seen) == controls + abi
-                and passed == dict(peer=controls, wide=0, abi=abi)
+                and verified == dict(peer=controls, wide=0, abi=abi)
                 and (not world or compiler == digest(Path(world.ycxx))) and not failures)
-    return passed == dict(peer=32, wide=4, abi=0 if peers_only else 96) and not failures
+    return verified == dict(peer=32, wide=4, abi=0 if peers_only else 96) and not failures
 
 
 if __name__ == '__main__':
