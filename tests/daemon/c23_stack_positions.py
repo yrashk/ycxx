@@ -1,5 +1,6 @@
 """Observe native Darwin arm64 caller and callee placement with independent peers (#5033)."""
 
+from collections import Counter
 from itertools import product
 import json
 import os
@@ -28,6 +29,31 @@ def invoke(cwd, row, *args):
     result.check_returncode()
 
 
+def positions(lines):
+    """Require reciprocal evidence for every field within the measured windows."""
+    expected = []
+    result = {}
+    for n, limit in (('8', 24), ('9', 28)):
+        fields = ['first.a[0]', 'between', 'last.a[0]', 'last.a[1]', 'last.a[2]', 'end']
+        if n == '9':
+            fields.append('p9')
+        offsets = {}
+        for field in fields:
+            key = f'{n} callee {field} SP+'
+            values = [int(line[len(key):]) for line in lines if line.startswith(key)]
+            if len(values) != 1 or values[0] not in range(0, 56, 4) or values[0] in offsets.values():
+                raise ValueError(f'missing or invalid placement for {n} {field}')
+            offset = offsets[field] = values[0]
+            expected.append(key + str(offset))
+            expected.append(f'{n} caller extended {field} SP+{offset}')
+            expected.append(f'{n} caller exact {field} SP+{offset}' if offset < limit
+                            else f'{n} {field} no exact caller observation')
+        result[n] = offsets
+    if Counter(lines) != Counter(expected):
+        raise ValueError('incomplete or inconsistent caller observations')
+    return result
+
+
 def matrix():
     if (sys.platform, platform.machine()) != ('darwin', 'arm64'):
         raise RuntimeError('requires native Darwin arm64')
@@ -41,21 +67,27 @@ def matrix():
         invoke(work, host, clang, '-std=c23', '-fno-lto', '-c', str(ROOT / 'report.c'), '-o', 'report.o')
         host['objects'] = {name: digest(work / name) for name in ('observer.o', 'report.o')}
         passed = 0
+        reference = {}
         for peer, cpp, opt in product(('gcc', 'clang'), (False, True), ('-O0', '-O2')):
             standard = 'c++26' if cpp else 'c23'
             row = dict(target='arm64-apple-darwin', revision=os.environ.get('GITHUB_SHA'),
                        inputs=inputs, host=host, peer=peer, standard=standard, opt=opt,
                        commands=[], status=[], versions={}, objects={}, passed=False)
             try:
+                lane = work / (peer + '-' + standard + opt)
+                lane.mkdir()
                 driver = peer_driver(peer, cpp, row, clang_versions=CLANG)
                 for stem in ('sender', 'receiver'):
                     obj = stem + '.o'
-                    invoke(work, row, driver, opt, '-x', 'c++' if cpp else 'c', '-std=' + standard,
+                    invoke(lane, row, driver, opt, '-x', 'c++' if cpp else 'c', '-std=' + standard,
                            '-pedantic-errors', '-nostdinc', '-fno-lto', '-c', str(ROOT / (stem + '.c')), '-o', obj)
-                    row['objects'][obj] = digest(work / obj)
-                invoke(work, row, driver, 'sender.o', 'receiver.o', 'observer.o', 'report.o', '-o', 'probe')
-                row['sha256'] = digest(work / 'probe')
-                invoke(work, row, './probe')
+                    row['objects'][obj] = digest(lane / obj)
+                invoke(lane, row, driver, 'sender.o', 'receiver.o', str(work / 'observer.o'), str(work / 'report.o'), '-o', 'probe')
+                row['sha256'] = digest(lane / 'probe')
+                invoke(lane, row, './probe')
+                offsets = row['positions'] = positions(row['observations'])
+                if offsets != reference.setdefault(peer, offsets):
+                    raise ValueError('placement changed across languages or optimization levels')
                 row['passed'] = True
                 passed += 1
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -65,4 +97,7 @@ def matrix():
 
 
 if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from tests.driver.toolchain import load_toolchains_env
+    load_toolchains_env()
     sys.exit(int(not matrix()))
