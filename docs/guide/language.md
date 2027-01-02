@@ -1008,6 +1008,12 @@ Translation phase 4 supports:
 
 `ycxx cxx -E` preprocesses explicit header-unit imports using the configured include search
 paths and command-line options. Imported macro definitions are available after the import.
+With a macro-reconstructed angle header name, spec mode ignores boundary whitespace.
+GCC mode keeps a leading space, and Clang mode keeps a leading and trailing space.
+With a whitespace-only operand, GCC mode searches for a one-space filename in `__has_include`,
+rejects the include, and emits an empty quoted import during preprocessing. Clang mode uses a
+one-space filename for all three operations. [#3949](https://github.com/yrashk/ycxx/issues/3949)
+
 Spec and Clang modes reconstruct an angle header name such as `import HEADER(unit);` where
 `HEADER(name)` expands to `<name.h>`. For this form GCC mode retains ordinary angle tokens
 and leaves the header macro state inactive. A complete operand such as
