@@ -2040,8 +2040,7 @@ private:
             // qualified destination and the source before any copy.
             const bool member_or_address = record_operand_site_ == pos_ &&
                                            (address_name_ == pos_ || next == Tk::period);
-            const bool destination = discarded_root_ == pos_ && next == Tk::equal;
-            const bool record = (member_or_address || destination || measured_name_ == pos_) &&
+            const bool record = (member_or_address || store || measured_name_ == pos_) &&
                                 bound_record_object(in_, local);
             // N3096 §6.5.1.1/3. Like sizeof, the controller needs
             // only the local designator, even for an uninitialized int.
@@ -2077,9 +2076,11 @@ private:
           // as lvalues. Arrow and pointer initialization both read
           // the pointer once, without loading the whole structure.
           const auto next = pos_ + 1 < end_ ? region_.tokens[pos_ + 1].kind : Tk::eof;
-          // N3096 §§6.5.3.2, 6.5.3.4. A named global can supply
-          // its address or size without loading its representation.
+          // N3096 §§6.5.3.2, 6.5.3.4, 6.5.16.1. As for locals,
+          // retain the lvalue for a whole-object store. structure_copy
+          // checks completeness and modifiability before the store.
           const bool receiver = ((use == PrimaryUse::field_receiver && next == Tk::period) ||
+                                 store ||
                                  measured_name_ == pos_ || address_name_ == pos_) &&
                                 in_.types.is<ast::TClass>(in_.canonical(object->info.type));
           // N3096 §§6.3.2.1, 6.5.9. The same comparison path as

@@ -2792,6 +2792,11 @@ spec	own/c23/linked-record-values/overlays/partial-spec.run.c
 *	own/c23/linked-record-values/sources/return.reject.c
 *	own/c23/linked-record-values/sources/shadow.run.c
 *	own/c23/linked-record-values/sources/slot.run.c
+*	own/c23/linked-record-values/stores/const.reject.c
+*	own/c23/linked-record-values/stores/distinct.reject.c
+*	own/c23/linked-record-values/stores/member.reject.c
+*	own/c23/linked-record-values/stores/publish.run.c
+*	own/c23/linked-record-values/stores/replace.run.c
 *	own/c23/linked-record-values/union/active.run.c
 *	own/c23/live-end/bare.reject.c
 *	own/c23/live-end/boolean.run.c
