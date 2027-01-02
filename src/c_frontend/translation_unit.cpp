@@ -1875,8 +1875,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     }
     // N3096 §§6.2.1, 6.7.8. The prototype reader has excluded names
     // hidden by earlier parameters. Keep the written alias before adjustment.
-    const auto type = lookup_typedef(token);
-    if (type && ast::is_pointer(in, *type) && ast::is_function(in, ast::pointee_of(in, *type)))
+    const auto type = declared_typedef(token);
+    if (type && (ast::is_function(in, *type) ||
+                 (ast::is_pointer(in, *type) && ast::is_function(in, ast::pointee_of(in, *type)))))
       result.callback_parameter_typedefs.push_back({token, typedefs.at(name_at(token)).at.offset});
     return type;
   };

@@ -280,6 +280,27 @@ private:
     }
 
     auto type = **base;
+    // N3096 §§6.7.6.3/7, 6.7.8. A function typedef already
+    // supplies the prototype. Preserve a written pointer's qualifiers
+    // and reject array/function derivations before adjustment.
+    if (ast::is_function(in_, type)) {
+      if (context_ != PrototypeContext::direct_declaration || specifiers.qualifiers() != ast::Cv::none ||
+          !supported_scalar_prototype(in_, type))
+        return failure(PrototypeProblem::unsupported_parameter_type, begin);
+      if (kind() == Tk::star) {
+        if (!pointer_declarator(in_, type, tokens_, pos_, RowPointers::bind, 1))
+          return failure(PrototypeProblem::unsupported_parameter_declarator, token());
+        if (restrict_qualifier(kind()))
+          return failure(PrototypeProblem::restricted_callback_pointer, token());
+      } else {
+        type = ast::adjust_parameter(in_, type);
+      }
+      std::optional<u32> name;
+      if (take(Tk::identifier)) name = token() - 1;
+      if (kind() != Tk::comma && kind() != Tk::r_paren)
+        return failure(PrototypeProblem::unsupported_parameter_declarator, token());
+      return Result(std::in_place, type, begin, token(), name);
+    }
     // Check the original alias before an array qualifier can migrate to its element.
     if (alias_site && builtin_va_list_ && in_.canonical(*specifiers.written_alias()) == *builtin_va_list_) {
       if (context_ != PrototypeContext::direct_declaration || begin != *alias_site)
