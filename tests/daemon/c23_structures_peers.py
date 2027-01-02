@@ -12,6 +12,7 @@ Use --stack-abi for 32 peer controls and 192 ABI runs after eight or nine ints.
 """
 
 import argparse
+from hashlib import sha256
 import json
 import os
 import platform
@@ -124,6 +125,16 @@ def build(world, work, row):
     row['sha256'] = digest(work / 'program')
 
 
+# SHA-256 of the sorted JSON input digest map for each observed fixture.
+# Changes to any translation unit or header require fresh native evidence.
+DARWIN_STACK_INPUTS = {
+    'after8-c': '5ecf1e0e060b1a0d7e6c776073fb2d2ba86c77d7e7645fdde7613bf10a4bfbcb',
+    'after8-cpp': 'f24aa4f3164157743473972fbbbd8c4fbb237ecb43921f22466173dd963e70e1',
+    'after9-c': 'ed2da812c39e8cf34757dd9e965a1ee999013473721456b962e1ca190817caba',
+    'after9-cpp': 'd0eb3c9f4816950911b87044dd7ba05aae952f548feb7a86854f8d78e7255c16',
+}
+
+
 def expected_stack_status(row):
     # #4999, Actions run 53254788344, Darwin artifact 18449605900.
     # Both directions agree on the prefix and first aggregate. The next
@@ -139,6 +150,8 @@ def expected_stack_status(row):
         return None
     if 'clang' in endpoints and not any(v.split()[:3] == ['clang', 'version', '23.1.5'] for v in banners):
         return None
+    if sha256(json.dumps(row['inputs'], sort_keys=True).encode()).hexdigest() != DARWIN_STACK_INPUTS[row['name']]:
+        raise ValueError('changed stack fixture requires new Darwin measurements (#5033)')
     return 62
 
 
