@@ -14,6 +14,9 @@ from unittest import mock
 from . import discover, incremental, kinds, main as driver, openmp_oracles, pp_tokens, state, toolchain
 from .transcript import Run, Transcript
 # Include the compiler-independent cross-target runner controls in the policy stage.
+from .test_c23_gate import C23Gate
+from .test_c23_gate_rows import C23GateRows
+from .test_gate_policy import GatePolicy, WorkflowContract
 from .test_c23_freestanding import FreestandingInputs
 from .test_c23_freestanding_result import FreestandingResult
 from .test_c23_native_peer_cases import NativePeerCases

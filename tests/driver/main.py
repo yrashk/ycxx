@@ -102,6 +102,7 @@ def parse_args(argv):
                    help='fail an external OpenMP run if a previously passing ycxx case regresses')
     p.add_argument('--openmp-case', action='append', default=[], metavar='PATH',
                    help='select an exact suite-relative OpenMP case path (repeatable)')
+    p.add_argument('--c23-gate', action='store_true', help='select standalone C23 expectations and verify compiler lifecycle')
     p.add_argument('--c23-compat', action='append', choices=('spec', 'gcc', 'clang'),
                    help='select a YCXX compatibility profile for standalone C23 cases')
     p.add_argument('--openmp-compat', choices=('spec', 'gcc', 'clang'),
@@ -115,6 +116,8 @@ def parse_args(argv):
     p.add_argument('-v', '--verbose', action='store_true', help='print every test\'s transcript')
     p.add_argument('-q', '--quiet', action='store_true', help='list only tests that did not pass')
     args = p.parse_args(argv)
+    if args.c23_gate and not args.c23_compat:
+        p.error('--c23-gate requires --c23-compat')
     if args.c23_compat:
         if len(args.c23_compat) != 1:
             p.error('--c23-compat may be specified only once')
@@ -281,9 +284,11 @@ def run_tests(ui, args, stage, tests, contexts, results, shown_failures, interru
                     code, output, steps = 'UNRESOLVED', 'UNRESOLVED: driver error\n' + traceback.format_exc(), []
                 done += 1
                 counts[code] = counts.get(code, 0) + 1
-                if len(steps) > 4:  # the transcript has them all
+                if len(steps) > 4 and not args.c23_gate:  # the transcript has them all
                     steps = steps[:3] + [f'+{len(steps) - 3} more steps']
                 err = summary_error(code, output)
+                if args.c23_gate and t.id in results:
+                    raise ValueError(f'duplicate C23 result: {t.id}')
                 results[t.id] = {'name': t.id, 'code': code, 'secs': round(secs, 3), 'steps': steps,
                                  'error': err, 'output': output, 'stage': stage, 'kind': t.kind, 'link': '',
                                  'standard': t.standard,
@@ -549,6 +554,8 @@ def _main(argv):
             return EXIT_USAGE
     filters = [f for f in filters if f != '.']
     sel = [t for t in alltests if not filters or any(t.id == f or t.id.startswith(f) for f in filters)]
+    if args.c23_gate:
+        sel = [t for t in sel if t.standard == 'c23']
     if tier != 'nightly':
         sel = [t for t in sel if t.one('TIER') != 'nightly']
     changed = state.changed_files(REPO, args.base) if ('affected' in stages or 'affected-unit' in stages or tier in ('quick', 'fast')) else None
@@ -648,6 +655,12 @@ def _main(argv):
     if private_daemon:
         ui.info('daemon', f'private ephemeral daemon ({private_daemon.runtime})')
     try:
+        if args.c23_gate:
+            from .c23_gate import probe
+            if private_daemon:
+                os.environ['YCXX_DAEMON'] = 'require'  # No local fallback for an individual fixture.
+            witness = contexts['c23'].cut.exe
+            meta['c23 start'] = probe(witness, args.c23_compat, bool(private_daemon))
         for s in stages:
             t0 = time.monotonic()
             if interrupted[0] or (failed_stage and stop_on_fail):
@@ -700,6 +713,8 @@ def _main(argv):
                 ok = False
             if not ok and not interrupted[0]:
                 failed_stage = failed_stage or s
+        if args.c23_gate:
+            meta['c23 end'] = probe(witness, args.c23_compat, bool(private_daemon))
     finally:
         if private_daemon:
             private_daemon.close(next(iter(contexts.values())).cut.exe)

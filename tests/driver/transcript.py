@@ -157,6 +157,7 @@ class Transcript:
         self.text = []
         self.steps = []  # "syntax exit 1 0.04s", for the one-line summaries
         self.diagnostic_compiler = diagnostic_compiler
+        self.c23_invocations = []
         self.first_error = None
 
     def note(self, line):
@@ -248,6 +249,8 @@ class Transcript:
                     _live.discard(proc.pid)
         p = subprocess.CompletedProcess(proc.args, proc.returncode, stdout or '', stderr or '')
         secs = time.monotonic() - t0
+        if p.args[0] == self.diagnostic_compiler and '-std=c23' in p.args:
+            self.c23_invocations.append([str(arg) for arg in p.args if str(arg).startswith('-fcompat=')])
         if self.first_error is None and p.returncode == 1 and p.args[0] == self.diagnostic_compiler:
             self.first_error = first_error(p.stderr) or first_error(p.stdout)
         self.note(f'[{step}: exit {p.returncode}, {secs:.2f}s]')
