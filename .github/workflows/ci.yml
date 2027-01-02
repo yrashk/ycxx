@@ -46,7 +46,9 @@ jobs:
     name: linux-x86_64
     runs-on: ubuntu-24.04
     container: 'gcc:16'
-    timeout-minutes: 30
+    # #4939. Cold builds left as little as 57 seconds for the PR tier.
+    # Keep the fixture deadlines unchanged and budget for the whole job.
+    timeout-minutes: 45
     env:
       TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
     steps:
