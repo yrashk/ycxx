@@ -20751,6 +20751,45 @@ void assignment_arguments() {
   }
 }
 
+// #5042. N3096 §§6.9.2p2, 6.5.2.3p3 and p8, 6.7.3, 6.5.16.1,
+// 6.5.3.2p3 and 6.5.1.1p3. Only evaluated field accesses touch storage.
+void tentative_member_accesses() {
+  namespace ir = ycxx::ir;
+  pl::Session session;
+  for (bool is_union : {false, true}) {
+    const auto* tag = is_union ? "union" : "struct";
+    const auto* definition = is_union ? "union Cell { int field; }; "
+                                      : "struct Cell { int padding; int field; }; ";
+    for (bool qualified : {false, true}) {
+      const auto cv = qualified ? "volatile " : "";
+      const auto prefix = std::string(definition) + cv + tag + " Cell obj;\n";
+      const auto verify = [&](const std::string& text, int reads, int writes) {
+        source(session, "/c23-address/qualified.c", text);
+        const auto& unit = session.get<pl::TuUnit>(tu);
+        check(!unit.front_failed && unit.functions.size() == 1, text);
+        if (unit.front_failed || unit.functions.size() != 1) return;
+        const auto& generated = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+        check(generated.body && ir::verify(*generated.body), text);
+        if (!generated.body) return;
+        const auto& nodes = generated.body->nodes;
+        const auto count = [&](ir::Op op) { return std::ranges::count(nodes, op, &ir::Node::op); };
+        check(count(ir::Op::load) == reads && count(ir::Op::store) == writes && !count(ir::Op::copy), text);
+        for (const auto& node : nodes)
+          if (node.op == ir::Op::load || node.op == ir::Op::store)
+            check(((node.flags & ir::bit(ir::Flag::volatile_)) != 0) == qualified, text);
+        if (!reads && !writes) check(!count(ir::Op::global) && !count(ir::Op::ptr_member), text);
+      };
+      verify(prefix + "int f(void) { return obj.field; }", 1, 0);
+      verify(prefix + "int f(void) { obj.field = 37; return 0; }", 0, 1);
+      verify(prefix + "static_assert(_Generic(&obj.field, " + cv + "int *: 1, default: 0));\n"
+                      "int f(void) { return 0; }", 0, 0);
+      verify(prefix + "int f(void) { return _Generic(&obj.field, " + cv + "int *: 1, default: 0); }", 0, 0);
+      if (qualified)
+        verify(prefix + "int f(void) { if (obj.field) return obj.field; return 0; }", 2, 0);
+    }
+  }
+}
+
 // N3096 §§6.5.2.4, 6.5.3.1 and 6.5.3.4. Count the evaluations
 // of a nested designator independently of its new or old result.
 void value_updates() {
@@ -23415,6 +23454,7 @@ int main(int argc, char** argv) {
     discarded_call_results();
     calls_in_returning_guards();
     assignment_arguments();
+    tentative_member_accesses();
     value_updates();
     record_link_edits();
     void_record_forwarding();

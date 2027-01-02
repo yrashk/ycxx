@@ -2405,7 +2405,13 @@ private:
     // N3096 §§6.3.1.1, 6.5.16.2. Reuse the scalar integer domain.
     // ScalarAssign promotes the old value and narrows on store.
     const bool integer_field = admitted_integer_value(in_, ast::without_cv(type));
-    // Classify the field before diagnosing volatile access in the scalar path.
+    // N3096 §§5.1.2.3, 6.5.2.3, 6.7.3. A direct int subobject
+    // of a volatile linked record uses the ordinary qualified place.
+    // Bit-fields have separate load and store operations.
+    const bool volatile_int = !arrow && member->enclosing.empty() && !member->field.bit_width &&
+                              ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::DeclRef>() &&
+                              sema::Types::is_volatile(record) &&
+                              ast::without_cv(type) == ast::builtin(in_, ast::Builtin::int_);
     const bool integer = member->enum_integer || integer_field;
     // N3096 §§6.3.2.1/2, 6.5.2.3. A dot traverses a record
     // designator without loading its value or choosing a union arm.
@@ -2467,7 +2473,8 @@ private:
     } else if (scalar) {
       if ((!integer && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type) &&
            !(generic_controller_ && record_pointer(in_, type))) ||
-          (sema::Types::is_volatile(type) && !(generic_controller_ && address_name_ == begin && integer)))
+          (sema::Types::is_volatile(type) && !volatile_int &&
+           !(generic_controller_ && address_name_ == begin && integer)))
         return reject(use == FieldUse::comparison ? unsupported_comparison_member_type : unsupported_scalar_member_type);
     } else if (guard) {
       // N3096 §§6.3.2.1/2, 6.5.3.3. Logical negation reads the
@@ -2497,7 +2504,8 @@ private:
         return reject(unsupported_assignment_member_type);
       // N3096 §6.5.16.1. Keep the qualified pointee for the same
       // assignment conversion as a pointer slot of the declared type.
-      if (sema::Types::is_volatile(type) ||
+      const bool direct_store = volatile_int && use == FieldUse::store && discarded_root_ == begin && kind() == Tk::equal;
+      if ((sema::Types::is_volatile(type) && !direct_store) ||
           (!integer && !displacement && !integer_pointer_field(type) && !context_pointer(type) &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
@@ -2532,6 +2540,7 @@ private:
         (member->enum_integer && assignment_site_ == begin && kind() == Tk::equal) ||
         (generic_controller_ && address_name_ == begin) ||
         ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
+    if (volatile_int && !unevaluated_) ++effects_;
     return integer_object_value(field, member->enum_integer);
   }
 
@@ -3885,7 +3894,11 @@ private:
       const bool simple = (discarded_root_ == start || enum_field || bit_field || buffer_field) && op == A::assign &&
                           value->category == ast::ValueCategory::lvalue && ast::cv_of(type) == ast::Cv::none;
       const bool double_store = simple && double_element(type);
-      const bool field_store = member && (simple || chained_fields);
+      // field_member already checked the direct volatile int store.
+      // Keep its qualified lvalue until ScalarAssign emits the write.
+      const bool volatile_store = discarded_root_ == start && op == A::assign &&
+                                  sema::Types::is_volatile(type) && modifiable_scalar(in_, *value);
+      const bool field_store = member && (simple || chained_fields || volatile_store);
       // Both lookups checked the compatible integer type. Keep the
       // nominal enum on the lvalue and the result (N3096 §6.5.16).
       const bool local = ast::kind_of(value->node) == ast::Nodes::index_of<ast::LocalRef>();
