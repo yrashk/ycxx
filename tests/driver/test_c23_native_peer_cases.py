@@ -29,6 +29,9 @@ class NativePeerCases(unittest.TestCase):
         for peer in PEERS:
             with self.subTest(peer=peer):
                 expected = [('peer', name, False, peer, peer, '', 'peer') for name in names]
+                if options.get('stack'):
+                    expected.extend(('peer', name, False, peer, other, '', 'peer')
+                                    for name in names for other in PEERS if other != peer)
                 if ('mixed', True) in variants:
                     expected.append(('wide', 'mixed', True, peer, peer, '', 'peer'))
                 standalone = list(runner.cases(peer, True, **options))
@@ -56,6 +59,14 @@ class NativePeerCases(unittest.TestCase):
 
     def test_records(self):
         self.check_suite(RECORDS, [(name, False) for name in RECORDS], 48, 624, 48, records=True)
+
+    def test_short_enums(self):
+        name = 'short_enum_exchange'
+        self.check_suite([name], [(name, False)], 4, 52, 4, short_enums=True)
+
+    def test_stack(self):
+        names = ('after8-c', 'after8-cpp', 'after9-c', 'after9-cpp')
+        self.check_suite(names, [(name, False) for name in names], 32, 224, 16, stack=True)
 
     def test_legacy(self):
         self.check_suite(LEGACY, [('mixed', False), ('mixed', True)], 36, 132, 8)

@@ -5751,18 +5751,18 @@ evidence = ["tests/unit/c_frontend/translation_unit.cpp", "tests/unit/pipeline/c
 
 [[divergence]]
 id = "c23-darwin-packed-record-arguments"
-status = "recorded"
-mode_status = { spec = "unverified", gcc = "unverified", clang = "unverified" }
-reference = "Apple arm64 calling convention, stack arguments, AAPCS64 §6.8 stages B and C, N3096 §6.5.2.2 (#4628, #4656)"
-probe = "After nine int arguments, pass a structure containing int[1], an int, a structure containing int[3] and a final int. Check every field in a separately compiled function."
+status = "partial"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "Apple arm64 calling convention, stack arguments, AAPCS64 §6.8 stages B and C, N3096 §6.5.2.2 (#4628, #4656, #4999, #5033)"
+probe = "After eight or nine int arguments, pass a structure containing int[1], an int, a structure containing int[3] and a final int. Check each field in a separately compiled C or C++ callee."
 prior = "The C frontend did not accept these by-value structure parameters."
 spec = "Use shared target lowering. On Apple arm64 the ninth int starts at SP and the structures occupy one and two eight-byte pieces at SP+8 and SP+24."
-gcc = "Use the same lowering. Interoperation with the Darwin GCC stack convention is unverified."
-clang = "Use the same lowering. Verify the packed positions in both directions against Clang."
-gcc_observed = "On Apple arm64, Homebrew GCC 16.2.0 linked with Clang 23.1.5 failed all four mixed C and C++ probes in hosted oracle job 162875937457. Exit 7 identifies a mismatch in the first structure or the following integer. Both directions passed on Linux x86-64."
-clang_observed = "The corresponding Clang 23.1.5 caller and callee passed on Apple arm64. Clang 23.1.6 targeting Apple arm64 used offsets 8, 16, 24 and 40 after the ninth int in the independent layout probe."
-limits = "The mixed result alone does not establish which offset GCC uses. Track independent measurements and any required ABI selection under #4656. Only the four GCC and Clang mixed stack cases have an expected failure on Darwin arm64."
-evidence = ["tests/own/c23/declarations/array-record-parameters/packed-caller.run.c", "tests/own/c23/declarations/array-record-parameters/packed-check.run.c", "tests/own/c23/declarations/array-record-parameters/packed-caller-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-check-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-local.run.c", "tests/own/c23/declarations/array-record-parameters/packed-local-control.run.cpp"]
+gcc = "YCXX uses the same lowering in gcc mode. Darwin GCC interoperability for these arguments remains pending under #5033."
+clang = "Use the shared Apple arm64 lowering in both directions."
+gcc_observed = "In run 53254788344, artifact 18449605900, Homebrew GCC 16.2.0 agreed with itself in 8/8 Darwin runs. All 96 YCXX/GCC and 16 Clang/GCC mixed runs returned 62. The prefix and first aggregate agreed. The intervening int, all three remaining array fields and final int differed in both directions, including all 32 YCXX gcc-profile runs."
+clang_observed = "On Darwin arm64, Clang 23.1.5 agreed with itself in 8/8 and with YCXX in 96/96 runs across profiles, optimization levels and cold and resident starts. Linux x86-64 and AArch64 passed 224/224 each with GCC 16.2.0 and Clang 23.1.9."
+limits = "Field differences do not identify GCC stack offsets. Keep the four existing Darwin GCC oracle expectations. The separate stack matrix checks the exact measured exit mask and keeps each mismatch visible as a failed execution. See #4999 and #5033."
+evidence = ["tests/daemon/c23_structures_peers.py", "tests/daemon/c23_packed/provider.h", "tests/own/c23/declarations/array-record-parameters/packed-caller.run.c", "tests/own/c23/declarations/array-record-parameters/packed-check.run.c", "tests/own/c23/declarations/array-record-parameters/packed-caller-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-check-control.run.cpp", "tests/own/c23/declarations/array-record-parameters/packed-local.run.c", "tests/own/c23/declarations/array-record-parameters/packed-local-control.run.cpp"]
 
 [[divergence]]
 id = "c23-copy-field-overrides"
