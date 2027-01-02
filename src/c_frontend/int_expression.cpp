@@ -2427,8 +2427,13 @@ private:
                          (use == FieldUse::scalar || use == FieldUse::link_value || use == FieldUse::store || guard);
     if (category == ast::ValueCategory::xvalue && !payload && !integer)
       return reject(unsupported_scalar_member_type);
+    // N3096 §§6.5.2.3, 6.5.9, 6.5.16.1. The same double lvalue
+    // as a subscripted element can be addressed, stored or compared.
+    // Do not project aggregate temporaries or widen the update domain.
+    const bool real = !arrow && category == ast::ValueCategory::lvalue && !member->field.bit_width &&
+                      double_element(type);
     const bool scalar = (use == FieldUse::scalar && !payload) ||
-                        (guard && integer && kind() != Tk::l_paren);
+                        (guard && (integer || (real && use == FieldUse::comparison)) && kind() != Tk::l_paren);
     // N3096 §§6.3.2.1/3, 6.5.2.3/4. Decay selects the first
     // element of a field lvalue. Never treat an array as a callee.
     const bool array = (use == FieldUse::scalar || guard || use == FieldUse::pointer_argument || use == FieldUse::indexed_member) &&
@@ -2476,7 +2481,7 @@ private:
           (!admitted_call_pointer(in_, type) && !record_pointer(in_, type)))
         return reject(unsupported_context_member_type);
     } else if (scalar) {
-      if ((!integer && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type) &&
+      if ((!integer && !real && !integer_pointer_field(type) && !context_pointer(type) && !callback_pointer(type) &&
            !(generic_controller_ && record_pointer(in_, type))) ||
           (sema::Types::is_volatile(type) && !volatile_int &&
            !(generic_controller_ && address_name_ == begin && integer)))
@@ -2511,7 +2516,7 @@ private:
       // assignment conversion as a pointer slot of the declared type.
       const bool direct_store = volatile_int && use == FieldUse::store && discarded_root_ == begin && kind() == Tk::equal;
       if ((sema::Types::is_volatile(type) && !direct_store) ||
-          (!integer && !displacement && !integer_pointer_field(type) && !context_pointer(type) &&
+          (!integer && !real && !displacement && !integer_pointer_field(type) && !context_pointer(type) &&
            !record_pointer(in_, type) && !callback_pointer(type)))
         return reject(unsupported_assignment_member_type);
     }
@@ -2541,7 +2546,7 @@ private:
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       return field;
     }
-    if (!scalar || payload || ast::is_pointer(in_, type) ||
+    if (!scalar || payload || real || ast::is_pointer(in_, type) ||
         (member->enum_integer && assignment_site_ == begin && kind() == Tk::equal) ||
         (generic_controller_ && address_name_ == begin) ||
         ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;

@@ -3022,8 +3022,7 @@ void integer_member_reads() {
     const auto& front = session.get<pl::TuFront>(tu);
     check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == call.rfind("key") &&
           front.messages.front().text ==
-              "C scalar member read requires a nonvolatile integer, "
-              "complete nonfixed enum, integer pointer, void pointer or function pointer field" &&
+              "unsupported C scalar read from a member of this type or qualification" &&
           front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
           front.messages.front().notes.front().source->first.line == 1 &&
           front.messages.front().notes.front().source->first.column == unstable.find("key") + 1 &&
@@ -3050,8 +3049,7 @@ void integer_member_reads() {
             check(front.has_errors() && !native.object && !front.messages.empty() &&
                   front.messages.front().offset == root.find("key") &&
                   (layout == &missing || front.messages.front().text ==
-                      "C scalar member read requires a nonvolatile integer, "
-                      "complete nonfixed enum, integer pointer, void pointer or function pointer field"),
+                      "unsupported C scalar read from a member of this type or qualification"),
                   "the first missing or volatile member is diagnosed at its use");
           } else {
             const auto use = static_cast<ast::u32>(root.rfind("key"));
@@ -15205,8 +15203,7 @@ void null_pointer_member_stores() {
             rejected("EntryRef", "box->memo = nullptr;", "memo", immutable, locked, "memo;"),
             "pointee const and field-pointer const diagnose the selected member with its declaration note");
       constexpr auto wrong_kind =
-          "C member assignment currently requires a nonvolatile integer, ordinary enum, "
-          "integer pointer, void pointer, record pointer, or C function pointer field";
+          "unsupported C assignment to a member of this type or qualification";
       constexpr auto callback_rhs = "C callback conversion requires a compatible function, callback pointer or null pointer constant";
       for (const auto* rhs : {"nullptr", "0", "(0)", "(9 - 9)"}) {
         const auto text = std::string(include) + "int wipe(EntryRef box) { box->hook = " + rhs + "; return 29; }\n";
@@ -15470,8 +15467,7 @@ void integer_member_store_sequences() {
       };
       constexpr auto immutable = "C assignment requires a modifiable record member";
       constexpr auto wrong_field =
-          "C member assignment currently requires a nonvolatile integer, ordinary enum, "
-          "integer pointer, void pointer, record pointer, or C function pointer field";
+          "unsupported C assignment to a member of this type or qualification";
       check(reject("ReadPacketRef", "box->flags = (3U);", "flags", immutable, "flags;") &&
             reject("PacketRef", "box->seal = 3;", "seal", immutable, "seal;"),
             "const qualification of the receiver or integer field rejects the write with the field declaration note");
@@ -16141,8 +16137,7 @@ void callback_member_stores() {
       set(warm, direct, layout);
       check(object(warm).has_value(), "the same callback conversion works outside an if");
       check(reject(direct, replace(layout, "StoreCallback alloc", "StoreCallback volatile alloc"), "alloc =",
-                   "C member assignment currently requires a nonvolatile integer, ordinary enum, "
-                   "integer pointer, void pointer, record pointer, or C function pointer field"),
+                   "unsupported C assignment to a member of this type or qualification"),
             "the volatile field is diagnosed at the store independently of a guarded read");
       // #4830. N3096 §§6.3.2.1, 6.5.16.1. Moving the source
       // and destination in opposite directions must rebind both.
@@ -20060,7 +20055,7 @@ void callback_member_null_comparisons() {
       // #4493 and #4498. Integer fields also support equality and negation.
       // Preserve the independent restrictions for callback fields.
       constexpr auto comparison_field =
-          "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";
+          "unsupported C comparison for this member type or qualification";
       const auto attempts = comparison_source("state->attempts == 0");
       install(resident, attempts);
       check(resident.get<pl::Tu>({tu}).object.has_value(), "compare an ordinary int next to callback fields");

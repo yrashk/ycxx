@@ -290,6 +290,9 @@
 *	own/c23/common-initial/nested/path.run.c
 *	own/c23/common-initial/nested/scope.reject.c
 *	own/c23/common-initial/nested/tag-shadow.run.c
+*	own/c23/common-initial/real/address.run.c
+*	own/c23/common-initial/real/const.reject.c
+*	own/c23/common-initial/real/payload.run.c
 *	own/c23/compound-values/chain.run.c
 *	own/c23/compound-values/const.reject.c
 *	own/c23/compound-values/converted.run.c

@@ -4502,7 +4502,7 @@ std::string describe(const TranslationUnitFailure& failure) {
         return "expected '}' after C compound literal initializer";
       case unsupported_comparison_member_base: return "C member comparison requires a visible complete struct";
       case unsupported_comparison_member_type:
-        return "unsupported C member comparison (expected a nonvolatile integer, record link or callback)";
+        return "unsupported C comparison for this member type or qualification";
       case unsupported_callback_member_base:
         return "C callback access requires a visible complete structure object or a pointer to one";
       case unknown_callback_member: return "no such C record member";
@@ -4534,8 +4534,7 @@ std::string describe(const TranslationUnitFailure& failure) {
                "to a nonvolatile integer";
       case invalid_bit_field_operand: return std::string(invalid_bit_field_message);
       case unsupported_scalar_member_type:
-        return "C scalar member read requires a nonvolatile integer, "
-               "complete nonfixed enum, integer pointer, void pointer or function pointer field";
+        return "unsupported C scalar read from a member of this type or qualification";
       case unsupported_link_value_base: return "C link value requires a visible complete struct";
       case unsupported_link_value_type: return "C link value requires a nonvolatile record pointer member";
       case unsupported_member_assignment_base:
@@ -4546,8 +4545,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case unsupported_indexed_member:
         return "C indexed member access requires a supported array or integer pointer field";
       case unsupported_assignment_member_type:
-        return "C member assignment currently requires a nonvolatile integer, ordinary enum, "
-               "integer pointer, void pointer, record pointer, or C function pointer field";
+        return "unsupported C assignment to a member of this type or qualification";
       case expected_member_assignment_operator: return "unsupported C member assignment operator for this field";
       case unsupported_member_chain:
         return "C chained member assignment currently requires distinct integer fields of one structure "
