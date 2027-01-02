@@ -197,8 +197,14 @@ private:
     if (group.restricted)
       return failure(PrototypeProblem::restricted_callback_pointer, first_token_ + *group.restricted);
     const auto open = token();
-    const auto prototype_open = first_token_ + group.prototype_open;
+    const auto name = group.name.transform([&](u32 n) { return first_token_ + n; });
+    return read_callback(begin, ret, mode, name, group.prototype_open, group.qualifiers,
+                         GroupedCallbackDeclarator{open, open + 1, first_token_ + group.prototype_open});
+  }
 
+  std::expected<ParameterDeclaration, DirectPrototypeError> read_callback(
+      u32 begin, ast::QualType ret, ast::Compatibility mode, std::optional<u32> name,
+      u32 offset, ast::Cv qualifiers = ast::Cv::none, std::optional<GroupedCallbackDeclarator> group = std::nullopt) {
     // N3096 §6.2.1/4,7. A fresh duplicate-name table belongs to the
     // child. Earlier outer formals hide typedefs, but the callback name
     // itself enters scope only after the whole declarator.
@@ -206,15 +212,15 @@ private:
       if (!lookup_typedef_ || names_.contains(tokens_[use - first_token_].payload)) return std::nullopt;
       return (*lookup_typedef_)(use);
     };
-    auto prototype = callback_prototype(group.prototype_open, ret, mode, LookupPrototypeTypedef{visible_typedef});
+    auto prototype = callback_prototype(offset, ret, mode, LookupPrototypeTypedef{visible_typedef});
     if (!prototype) return std::unexpected(prototype.error());
 
-    // N3096 §§6.7.6.1, 6.7.6.3/14. Qualify the parameter object
-    // independently of the nested function's return type.
-    const auto name = group.name.transform([&](u32 n) { return first_token_ + n; });
+    // N3096 §6.7.6.3/7,14. A function parameter adjusts to a pointer.
+    // Only an explicit grouped star can qualify the pointer object.
+    const auto object = group ? ast::pointer_to(in_, prototype->function_type, qualifiers)
+                              : ast::adjust_parameter(in_, prototype->function_type);
     return std::expected<ParameterDeclaration, DirectPrototypeError>(
-        std::in_place, ast::pointer_to(in_, prototype->function_type, group.qualifiers), begin, token(), name,
-        std::nullopt, std::nullopt, std::vector<u32>{}, std::nullopt, GroupedCallbackDeclarator{open, open + 1, prototype_open},
+        std::in_place, object, begin, token(), name, std::nullopt, std::nullopt, std::vector<u32>{}, std::nullopt, group,
         std::move(prototype->parameters));
   }
 
@@ -388,6 +394,11 @@ private:
                      enum_typedef->declaration_token);
     if (record && ((!record_array && kind() == Tk::l_square) || kind() == Tk::l_paren))
       return failure(PrototypeProblem::unsupported_parameter_declarator, token(), record->declaration_token);
+    if (name && kind() == Tk::l_paren && context_ == PrototypeContext::direct_declaration) {
+      if (!restrict_tokens.empty())
+        return failure(PrototypeProblem::unsupported_parameter_restrict, restrict_tokens.front());
+      return read_callback(begin, type, mode, name, pos_);
+    }
     if (kind() == Tk::l_square) {
       if (context_ == PrototypeContext::callback)
         return failure(PrototypeProblem::unsupported_parameter_declarator, token());

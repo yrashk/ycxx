@@ -2893,6 +2893,11 @@ spec	own/c23/inline-record-pointer/repeated-spec.run.c
 *	own/c23/named-enums/spaces.accept.c
 *	own/c23/named-enums/unknown.reject.c
 *	own/c23/named-enums/wrong-kind.reject.c
+*	own/c23/named-function-parameters/adjust.run.c
+*	own/c23/named-function-parameters/duplicate.reject.c
+*	own/c23/named-function-parameters/linked.run.c
+*	own/c23/named-function-parameters/missing.reject.c
+*	own/c23/named-function-parameters/notify.run.c
 *	own/c23/named-record-pointer-formals/changed.reject.c
 *	own/c23/named-record-pointer-formals/discard.reject.c
 *	own/c23/named-record-pointer-formals/distinct.reject.c
