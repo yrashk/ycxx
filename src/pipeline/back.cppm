@@ -2928,6 +2928,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   config.passes_empty_records = aapcs64_linux;
   config.aapcs64_even_registers = aapcs64_linux;
   config.eight_byte_stack_slots = aapcs64_linux;
+  config.darwin_gcc_record_tail = object_target(target) == obj::target::aarch64_macos &&
+                                  source_config && source_config->compatibility == ast::Compatibility::gcc;
   config.aapcs64_va_list = aapcs64_linux;
   config.binary128 = aapcs64_linux || config.wasm_abi;
   // A retained immediate caller can reference this definition, which never runs natively

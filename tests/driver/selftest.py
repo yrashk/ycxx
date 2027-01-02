@@ -21,6 +21,7 @@ from .test_c23_freestanding import FreestandingInputs
 from .test_c23_freestanding_result import FreestandingResult
 from .test_c23_native_peer_cases import NativePeerCases
 from .test_c23_structures_peers import RecordAbiPeers
+from .test_c23_stack_positions import StackPositions
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
