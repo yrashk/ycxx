@@ -10477,12 +10477,57 @@ void file_scope_function_type_typedefs() {
     };
     using BoundProblem = c23::PrototypeProblem;
     // Fixed array adjustment now also applies to the pointer typedef and definition controls.
-    for (const auto spelling : {"typedef int (*PointerControl)(char[3]);",
+    for (const auto spelling : {"typedef int Handler(void); int install(Handler callback);",
+                                "typedef int (*PointerControl)(char[3]);",
                                 "int read_fixed(char values[3]) { return 0; }",
                                 "typedef int Scan(int n, char values[n]); typedef int Scan(int, char *);"}) {
       const auto control = pp::preprocess(session, spelling, file);
       check(control.diags.empty() && analyze(control.region).has_value(), spelling);
     }
+    // #5029–5031. N3096 §§6.2.1, 6.7.6.3p7 and 6.9.1. All spellings
+    // adjust to the same pointer, including an already adjusted prototype.
+    constexpr std::string_view callbacks =
+        "typedef int Fn(int);\n"
+        "int apply(int (*)(int), int);\n"
+        "int apply(int (int), int);\n"
+        "int apply(Fn, int);\n"
+        "int apply(Fn visit, int);\n"
+        "int apply(int f(int x), int x) { return f(x); }\n";
+    const auto words = pp::preprocess(session, callbacks, file);
+    const auto adjusted = analyze(words.region);
+    const auto inspect = [&] {
+      if (!words.diags.empty() || !adjusted || adjusted->functions.size() != 5 ||
+          adjusted->standalone_aliases.size() != 1) return false;
+      const auto integer = ast::builtin(in, ast::Builtin::int_);
+      const auto child = ast::function_type(in, integer, std::array{integer}, {.linkage = ast::LangLinkage::c});
+      const auto pointer = ast::pointer_to(in, child);
+      const auto signature = ast::function_type(in, integer, std::array{pointer, integer},
+                                                {.linkage = ast::LangLinkage::c});
+      const auto& functions = adjusted->functions;
+      if (in.canonical(adjusted->standalone_aliases.front().type) != child) return false;
+      for (const auto& fn : functions) {
+        if (fn.group.identity != functions.front().group.identity || in.canonical(fn.declaration.type) != signature ||
+            fn.written_parameters.size() != 2 || in.canonical(fn.written_parameters[0].object_type) != pointer ||
+            fn.written_parameters[1].object_type != integer) return false;
+      }
+      const auto& abstract = functions[1].written_parameters[0];
+      const auto& alias = functions[3].written_parameters[0];
+      const auto& named = functions.back().written_parameters[0];
+      const auto& outer = functions.back().written_parameters[1];
+      if (abstract.name || abstract.callback_parameters.size() != 1 || abstract.callback_parameters.front().name ||
+          abstract.callback_parameters.front().begin + 2 != abstract.end || functions[2].written_parameters[0].name ||
+          !alias.name || words.region.site(*alias.name).offset != callbacks.find("visit") ||
+          !named.name || words.region.site(*named.name).offset != callbacks.find("f(int x)") ||
+          named.callback_parameters.size() != 1 || !outer.name || named.end + 1 != outer.begin ||
+          !functions.back().definition) return false;
+      const auto& inner = named.callback_parameters.front();
+      const auto slots = in.seqs.elements(functions.back().definition->body.locals);
+      return inner.name && inner.begin == *named.name + 2 && *inner.name + 2 == named.end &&
+             words.region.site(*inner.name).offset == callbacks.find("x),") &&
+             words.region.site(*outer.name).offset == callbacks.find("x) {") &&
+             slots.size() == 2 && in.canonical(slots[0].type) == pointer && slots[1].type == integer;
+    };
+    check(inspect(), callbacks);
     reject_bound("int install(int (*callback)(char[3]));", BoundProblem::unsupported_parameter_declarator, "[");
     reject_bound("typedef int Invalid(char[0]);", BoundProblem::invalid_array_bound, "0");
     reject_bound("typedef int Invalid(int n, char bytes[missing]);",
@@ -10490,7 +10535,6 @@ void file_scope_function_type_typedefs() {
     for (const std::string_view deferred : {
              "typedef int Handler(void) { return 0; }",
              "typedef int Handler(void); typedef Handler *Pointer;",
-             "typedef int Handler(void); int install(Handler callback);",
              "typedef int Handler(void); Handler run;",
              "typedef int Handler(void); int run(void) { return sizeof(Handler); }",
          }) {
