@@ -204,14 +204,23 @@ def page(checkout, current=None):
     heading('Native C and C++ interoperability', 'native-abi')
     abi = current.get('native_abi') if current else None
     if abi:
-        paragraph('Each count includes native execution with GCC and Clang at -O0 and -O2. '
-                  'Record checks include 28 peer controls and 336 mixed runs. Callback checks include '
-                  '12 peer controls and 144 mixed runs. Mixed runs cover both directions, three '
-                  'compatibility profiles and cold and resident compilation.')
+        paragraph('Each host runs GCC and Clang at -O0 and -O2. Records have 48 peer controls and '
+                  '576 mixed runs, callbacks 16 and 192, short enums 4 and 48, and stack arguments '
+                  '32 and 192. Mixed runs cover both directions, three compatibility profiles and '
+                  'cold and resident compilation. Known Darwin stack disagreements (#5033) count as failures.')
         for host, host_name in HOSTS.items():
-            record, callback = abi['record'][host], abi['callback'][host]
-            paragraph(f"{host_name} · records {record['passed']}/{record['total']} · "
-                      f"callbacks {callback['passed']}/{callback['total']}")
+            paragraph(host_name)
+            for suite, label in (('record', 'records'), ('callback', 'callbacks'),
+                                 ('short-enum', 'short enums'), ('stack', 'stack arguments')):
+                report = abi[suite][host]
+                peer, mixed = report['peer'], report['abi']
+                paragraph(f"{label} {report['passed']}/{report['total']} · peer {peer['passed']}/{peer['total']} · "
+                          f"mixed {mixed['passed']}/{mixed['total']}")
+            stack = abi['stack'][host]
+            statuses = [f'exit {rc} × {n}' for rc, n in sorted(stack['statuses'].items())]
+            fields = [f'{name} × {n}' for name, n in stack['mismatches'].items()]
+            paragraph(f"Stack results include {stack['known']} known disagreements and "
+                      f"{stack['unexpected']} unexpected failures. " + ' · '.join(statuses + fields))
     else:
         paragraph('Complete native ABI results are unavailable for this site revision.')
     heading('First native build on x86-64 Linux', 'native')
