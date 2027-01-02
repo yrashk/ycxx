@@ -223,6 +223,18 @@ def page(checkout, current=None):
                       f"{stack['unexpected']} unexpected failures. " + ' · '.join(statuses + fields))
     else:
         paragraph('Complete native ABI results are unavailable for this site revision.')
+    heading('Callbacks and libraries on Linux x86-64', 'libraries')
+    paragraph('In C23, int apply(int f(int), int x) takes a pointer to a function. '
+              'The mixed library example passes a C++ callback to a C function that folds '
+              'a record. A second C function returns a record to the C++ caller.')
+    paragraph('At 69b442d9c the Miniz codec built from three unchanged C files with archive and '
+              'stdio support disabled. C and C++ consumers passed 768/768 cross-decoding checks. '
+              'The separate four-file ZIP build passed 9/12 object checks across three profiles.')
+    for label, path in (('Mixed library example', 'tree/69b442d9c/tests/own/c23/structures/mixed'),
+                        ('Reproduce the Miniz checks', 'blob/69b442d9c/docs/realworld/miniz.md')):
+        url = f'{REPO_URL}/{path}'
+        html.append(f'<p><a href="{url}">{label}</a></p>')
+        md.append(f'[{label}]({url})')
     heading('First native build on x86-64 Linux', 'native')
     paragraph('Three focused tests passed outside the regular corpus. That first build did not measure '
               'execution on other targets, the full hosted library or freestanding support.')

@@ -3,24 +3,32 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
-## Experimental native C23 (#3414, 2027-01-01)
+## Experimental native C23 (#3414, 2027-01-02)
 
-- At [`9b18d267c`](https://github.com/yrashk/ycxx/pull/4938), Linux x86-64,
-  Linux arm64 and Darwin arm64 each passed 364/364 record and 156/156
-  callback [ABI checks](docs/c23-corpus.md#reciprocal-c-record-abi-checks).
-  These totals include 28 and 12 peer controls respectively. Mixed runs
-  reverse compiler roles with GCC and Clang at `-O0` and `-O2`. See #4656
-  for the separate Darwin packed-stack case.
-- On the same tree, the eight [structure workloads](tests/own/c23/structures)
+- [PR #5034](https://github.com/yrashk/ycxx/pull/5034) supports function
+  parameters such as `int apply(int f(int), int x)`. C and C++ share the
+  adjustment to a function pointer. [PR #5045](https://github.com/yrashk/ycxx/pull/5045)
+  adds copies, calls, returns and assignments involving supported
+  linked records. At [`69b442d9c`](https://github.com/yrashk/ycxx/actions/runs/53276444505)
+  the Linux x86-64 [standalone corpus](docs/c23-corpus.md#standalone-corpus)
+  had 3,921 cases per run. Cold and resident results agreed on the totals
+  for each profile. Between 14 and 24 cases failed per run.
+- On the [same main revision](https://github.com/yrashk/ycxx/actions/runs/53276444505),
+  Linux x86-64, Linux arm64 and Darwin arm64 each passed 624/624 record,
+  208/208 callback and 52/52 short enum [ABI checks](docs/c23-corpus.md#reciprocal-c-record-abi-checks).
+  Stack arguments passed 224/224 on each Linux host and 112/224 on Darwin.
+  The other 112 Darwin runs disagreed on field positions (#5033).
+- At `69b442d9c`, eight [structure workloads](tests/own/c23/structures)
   passed 48/48 executions, 24/24 edit sequences, 36/36 peer controls and
   96/96 reciprocal ABI checks on Linux x86-64. The [mixed library](tests/own/c23/structures/mixed)
   checks a C++ caller, a C structure return and a callback into C++.
   The edits change both record layout and callback signature.
-- The [Miniz codec](docs/realworld/miniz.md) on Linux x86-64 passed 12/12
-  C and C++ consumer links and 768/768 cross-decodes with GCC and Clang
-  at `9b18d267c`. The three unchanged codec sources build with archive and
-  stdio disabled. With ZIP enabled, the four-source build passed 12/12
-  preprocessing checks and 9/12 each for syntax and object emission (#3427).
+- The [Miniz codec](docs/realworld/miniz.md) at that revision passed 18/18
+  object builds, 12/12 C and C++ consumer links, 48/48 encodes, 768/768
+  cross-decodes and 6/6 edit checks on Linux x86-64. The three unchanged
+  codec sources build with archive and stdio disabled. With ZIP enabled,
+  the four-source build passed 12/12 preprocessing checks and 9/12 each
+  for syntax and object emission (#3427).
 - C prototypes accept an incomplete structure parameter by tag or
   typedef (#3830, #4606). Direct functions and typed callbacks returning
   `int` or `long long` can take a complete named structure by value
