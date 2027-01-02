@@ -8,9 +8,11 @@ consumer's linker. Pass --peers-only for just the 36 independent controls.
 Use --record-abi to run a separate set of 48 peer controls and 576 ABI runs.
 Use --callback-abi for 16 peer controls and 192 callback ABI runs.
 Use --short-enum-abi for 4 peer controls and 48 signed short enum ABI runs (#5019).
+Use --stack-abi for 32 peer controls and 192 ABI runs after eight or nine ints.
 """
 
 import argparse
+from hashlib import sha256
 import json
 import os
 import platform
@@ -49,6 +51,13 @@ CALLBACKS['wide-record-callbacks'] = ('dispatch.run.c', 'dispatch.h', 'caller.h'
 SHORT_ENUMS = {'short_enum_exchange': ('provider.run.c',)}
 NATIVE = RECORDS | CALLBACKS | SHORT_ENUMS
 
+# Apple arm64 stack argument rules and AAPCS64 §6.8 (#4999). Each prefix
+# runs in its own executable so a disagreement cannot hide the next one.
+STACK = {
+    f'after{count}-{lang}': (f'provider.{lang}', f'caller{count}.{other}', 'provider.h', f'caller{count}.h')
+    for count in (8, 9) for lang, other in (('c', 'cpp'), ('cpp', 'c'))
+}
+
 
 def record_target():
     targets = {('linux', 'x86_64'): TARGET,
@@ -57,19 +66,25 @@ def record_target():
     return targets[sys.platform, platform.machine()]
 
 
-def measure(world, work, row):
-    name, peer = row['name'], row['peer']
+def build(world, work, row):
+    name = row['name']
     darwin = row['target'] == 'arm64-apple-darwin'
-    if name in NATIVE:
+    if name in NATIVE or name in STACK:
         # PARITY: by design: the provisioned Darwin oracle and Linux packages
         # use different patch releases. Preserve the measured version per row.
         versions = ('23.1.5', '23.1.8') if darwin else ('23.1.6', '23.1.8', '23.1.9')
         native = [f"--target={row['target']}", '-nostdinc', '-fcompat=' + row['profile']]
-        provider, *headers = NATIVE[name]
-        sources = provider, 'observer.cpp'
+        if name in STACK:
+            root = Path(__file__).with_name('c23_packed')
+            provider, caller, *headers = STACK[name]
+            sources = provider, caller
+        else:
+            root = CORPUS.parent / 'expressions' / name
+            provider, *headers = NATIVE[name]
+            sources = provider, 'observer.cpp'
         row['inputs'] = {}
         for source in (*sources, *headers, 'api.h'):
-            shutil.copyfile(CORPUS.parent / 'expressions' / name / source, work / source)
+            shutil.copyfile(root / source, work / source)
             row['inputs'][source] = digest(work / source)
     else:
         versions = ('23.1.6',)
@@ -84,14 +99,16 @@ def measure(world, work, row):
         row['versions']['ycxx'] = version(world.ycxx)
     for source in sources:
         cpp = source.endswith('.cpp')
-        ycxx = row['consumer' if cpp else 'provider'] == 'ycxx'
+        consumer = source == sources[1] if name in STACK else cpp
+        driver = row['consumer' if consumer else 'provider']
+        ycxx = driver == 'ycxx'
         obj = Path(source).stem + '.o'
         if ycxx:
             args = native
         else:
-            args = [peer_driver(peer, cpp, row, clang_versions=versions), row['opt'], '-std=c++26' if cpp else '-std=c23',
+            args = [peer_driver(driver, cpp, row, clang_versions=versions), row['opt'], '-std=c++26' if cpp else '-std=c23',
                     '-pedantic-errors', '-nostdinc', '-fno-lto']
-            if peer == 'clang' and not darwin:
+            if driver == 'clang' and not darwin:
                 args.append('-fno-addrsig')  # Unsupported ELF metadata (#489).
         command(world, work, row, source, [*args, '-c', source, '-o', obj], ycxx=ycxx)
         row['objects'][obj] = digest(work / obj)
@@ -100,19 +117,66 @@ def measure(world, work, row):
     if ycxx_link:
         link = native if darwin else [*native, '-nostdlib']
     else:
-        cpp = any(source.endswith('.cpp') for source in sources)
-        link = [peer_driver(peer, cpp, row, clang_versions=versions)]
+        cpp = sources[1].endswith('.cpp') if name in STACK else any(source.endswith('.cpp') for source in sources)
+        link = [peer_driver(row['consumer'], cpp, row, clang_versions=versions)]
         if not darwin:
             link.append('-no-pie')
     command(world, work, row, 'link', [*link, *row['objects'], '-o', 'program'], ycxx=ycxx_link)
     row['sha256'] = digest(work / 'program')
-    command(world, work, row, 'run', ['./program'])
 
 
-def cases(peer, peers_only, records=False, callbacks=False, short_enums=False):
-    fixtures = SHORT_ENUMS if short_enums else CALLBACKS if callbacks else RECORDS if records else PROGRAMS
+# SHA-256 of the sorted JSON input digest map for each observed fixture.
+# Changes to any translation unit or header require fresh native evidence.
+DARWIN_STACK_INPUTS = {
+    'after8-c': '5ecf1e0e060b1a0d7e6c776073fb2d2ba86c77d7e7645fdde7613bf10a4bfbcb',
+    'after8-cpp': 'f24aa4f3164157743473972fbbbd8c4fbb237ecb43921f22466173dd963e70e1',
+    'after9-c': 'ed2da812c39e8cf34757dd9e965a1ee999013473721456b962e1ca190817caba',
+    'after9-cpp': 'd0eb3c9f4816950911b87044dd7ba05aae952f548feb7a86854f8d78e7255c16',
+}
+
+
+def expected_stack_status(row):
+    # #4999, Actions run 53254788344, Darwin artifact 18449605900.
+    # Both directions agree on the prefix and first aggregate. The next
+    # five fields differ only when exactly one endpoint is Homebrew GCC.
+    if row['name'] not in STACK or row['target'] != 'arm64-apple-darwin':
+        return None
+    endpoints = {row['provider'], row['consumer']}
+    if endpoints not in ({'gcc', 'clang'}, {'gcc', 'ycxx'}):
+        return None
+    banners = row['versions'].values()
+    if not any(v in ('gcc-16 (Homebrew GCC 16.2.0) 16.2.0',
+                     'g++-16 (Homebrew GCC 16.2.0) 16.2.0') for v in banners):
+        return None
+    if 'clang' in endpoints and not any(v.split()[:3] == ['clang', 'version', '23.1.5'] for v in banners):
+        return None
+    if sha256(json.dumps(row['inputs'], sort_keys=True).encode()).hexdigest() != DARWIN_STACK_INPUTS[row['name']]:
+        raise ValueError('changed stack fixture requires new Darwin measurements (#5033)')
+    return 62
+
+
+def run(world, work, row):
+    try:
+        command(world, work, row, 'run', ['./program'])
+    finally:
+        # A stack mismatch remains a failed run. Preserve every field the
+        # provider could check, without decoding a signal or a timeout.
+        status = row['status'].get('run')
+        if row['name'] in STACK and status is not None and 'run' not in row['diagnostics']:
+            fields = ('first.a[0]', 'between', 'last.a[0]', 'last.a[1]', 'last.a[2]', 'end')
+            if 0 <= status < 1 << len(fields):
+                row['stack_mismatches'] = [field for bit, field in enumerate(fields) if status & (1 << bit)]
+            elif 129 <= status <= (136 if row['name'].startswith('after8-') else 137):
+                row['stack_mismatches'] = [f'p{status - 128}']
+
+
+def cases(peer, peers_only, records=False, callbacks=False, short_enums=False, stack=False):
+    fixtures = STACK if stack else SHORT_ENUMS if short_enums else CALLBACKS if callbacks else RECORDS if records else PROGRAMS
     for name in fixtures:
         yield 'peer', name, False, peer, peer, '', 'peer'
+        if stack:
+            other = 'clang' if peer == 'gcc' else 'gcc'
+            yield 'peer', name, False, peer, other, '', 'peer'
     if fixtures is PROGRAMS:
         yield 'wide', 'mixed', True, peer, peer, '', 'peer'
     if not peers_only:
@@ -125,11 +189,11 @@ def cases(peer, peers_only, records=False, callbacks=False, short_enums=False):
                         yield 'abi', name, wide, provider, consumer, profile, mode
 
 
-def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums=False):
-    native = records or callbacks or short_enums
+def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums=False, stack=False):
+    native = records or callbacks or short_enums or stack
     target = record_target() if native else TARGET
     compiler = digest(Path(world.ycxx)) if native and world else None
-    passed = dict(peer=0, wide=0, abi=0)
+    verified = dict(peer=0, wide=0, abi=0)
     seen = set()
     unique = True
     pid = None
@@ -140,7 +204,7 @@ def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums
             reason = str(error)
     for peer in PEERS:
         for opt in ('-O0', '-O2'):
-            workloads = cases(peer, peers_only, records, callbacks, short_enums)
+            workloads = cases(peer, peers_only, records, callbacks, short_enums, stack)
             for kind, name, wide, provider, consumer, profile, mode in workloads:
                 row = dict(kind=kind, name=name, wide=wide, target=target, peer=peer, opt=opt,
                            provider=provider, consumer=consumer, profile=profile, mode=mode,
@@ -163,18 +227,34 @@ def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums
                     if mode == 'resident' and not pid:
                         raise ValueError(reason)
                     with tempfile.TemporaryDirectory(dir=scope) as work:
-                        measure(world, Path(work), row)
-                    result = row['inputs'], row['objects'], row['sha256']
-                    if mode == 'cold':
-                        reference = result
-                    elif mode == 'resident':
-                        row['pid'] = world.pid()
-                        if row['pid'] != pid:
-                            raise ValueError('resident daemon changed or stopped')
-                        if result != reference:
-                            raise ValueError('missing or different cold inputs, objects or executable')
-                    row['passed'] = True
-                    passed[kind] += 1
+                        build(world, Path(work), row)
+                        # Even on ABI disagreement, check the resident process and
+                        # compare every input and binary before the runtime verdict.
+                        result = row['inputs'], row['objects'], row['sha256']
+                        if mode == 'cold':
+                            reference = result
+                        elif mode == 'resident':
+                            row['pid'] = world.pid()
+                            if row['pid'] != pid:
+                                raise ValueError('resident daemon changed or stopped')
+                            if result != reference:
+                                raise ValueError('missing or different cold inputs, objects or executable')
+                        expected = expected_stack_status(row)
+                        if expected is not None:
+                            row['expected_stack_status'] = expected
+                        try:
+                            run(world, Path(work), row)
+                        except ValueError:
+                            if (expected is None or row['status'].get('run') != expected
+                                    or row.get('stack_mismatches') != ['between', 'last.a[0]', 'last.a[1]',
+                                                                       'last.a[2]', 'end']):
+                                raise
+                            row['error'] = 'known Darwin GCC stack disagreement (#5033)'
+                        else:
+                            row['passed'] = True
+                            if expected is not None:
+                                raise ValueError('unexpected Darwin GCC stack agreement, review #5033')
+                    verified[kind] += 1
                 except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
                     row['error'] = str(error)
                     row['diagnostics'][row['stage']] = dict(
@@ -188,12 +268,12 @@ def matrix(world, scope, peers_only, records=False, callbacks=False, short_enums
     if not unique:
         return False
     if native:
-        controls, mixed = (4, 48) if short_enums else (16, 192) if callbacks else (48, 576)
+        controls, mixed = (32, 192) if stack else (4, 48) if short_enums else (16, 192) if callbacks else (48, 576)
         abi = 0 if peers_only else mixed
         return (len(seen) == controls + abi
-                and passed == dict(peer=controls, wide=0, abi=abi)
+                and verified == dict(peer=controls, wide=0, abi=abi)
                 and (not world or compiler == digest(Path(world.ycxx))) and not failures)
-    return passed == dict(peer=32, wide=4, abi=0 if peers_only else 96) and not failures
+    return verified == dict(peer=32, wide=4, abi=0 if peers_only else 96) and not failures
 
 
 if __name__ == '__main__':
@@ -202,11 +282,12 @@ if __name__ == '__main__':
     suite.add_argument('--record-abi', action='store_true')
     suite.add_argument('--callback-abi', action='store_true')
     suite.add_argument('--short-enum-abi', action='store_true')
+    suite.add_argument('--stack-abi', action='store_true')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--peers-only', action='store_true')
     group.add_argument('ycxx', nargs='?', type=Path)
     args = parser.parse_args()
-    selected = args.record_abi, args.callback_abi, args.short_enum_abi
+    selected = args.record_abi, args.callback_abi, args.short_enum_abi, args.stack_abi
     if any(selected):
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         from tests.driver.toolchain import load_toolchains_env
