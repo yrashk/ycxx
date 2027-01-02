@@ -179,7 +179,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     LookupReturnFunction file_function, std::optional<NoteFunctionUse> note_function_use,
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
-    std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
+    std::optional<LookupIntEnumerator> file_enumerator, std::optional<ast::QualType> va_list_parameter,
     std::optional<LookupLocalTypes> local_types, std::optional<LookupEnumInteger> lookup_enum_integer,
     std::optional<LookupEnumCall> enum_call) {
   using enum lex::Tk;
@@ -396,6 +396,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (slot == slots.end()) return std::nullopt;
     return slot->second;
   };
+  // A block prototype remains callable, but like every ordinary binding
+  // it masks file enumerators even in constant expressions (N3096 §§6.2.1, 6.2.3).
+  const auto visible_file_enumerator = [&](ast::NameId name, u32 use) -> std::optional<IntEnumerator> {
+    if (slots.contains(name)) return std::nullopt;
+    return (*file_enumerator)(name, use);
+  };
+  std::optional<LookupIntEnumerator> lookup_enumerator;
+  if (file_enumerator) lookup_enumerator.emplace(visible_file_enumerator);
   const auto block_enumerator = [&](ast::NameId name, u32 use) -> std::optional<IntEnumerator> {
     if (const auto current = binding(name)) {
       if (const auto* value = std::get_if<IntEnumerator>(&current->value)) {

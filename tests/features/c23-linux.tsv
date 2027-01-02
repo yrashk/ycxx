@@ -2315,7 +2315,11 @@ spec	own/c23/expressions/generic_bitfield_cv/spec.run.c
 *	own/c23/function-shapes/local/value.run.c
 *	own/c23/function-shapes/mixed/block.accept.c
 *	own/c23/function-shapes/mixed/block.run.c
+*	own/c23/function-shapes/mixed/collision.reject.c
 *	own/c23/function-shapes/mixed/conflict.reject.c
+*	own/c23/function-shapes/mixed/enum-callback.run.c
+*	own/c23/function-shapes/mixed/enum-expired.reject.c
+*	own/c23/function-shapes/mixed/enum-restored.run.c
 *	own/c23/function-shapes/mixed/expired.reject.c
 *	own/c23/function-shapes/mixed/file.accept.c
 *	own/c23/function-shapes/mixed/file.run.c
