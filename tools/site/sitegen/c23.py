@@ -172,6 +172,24 @@ def page(checkout, current=None):
                 table.append(f'| [`{name}`]({url}) | ' + ' | '.join(codes) + ' |')
             html.append('</tbody></table></details>')
             md.append('\n'.join(table))
+    heading('C23 profiles on Linux x86-64', 'profiles')
+    gate = current.get('gate') if current else None
+    if gate:
+        paragraph('Each row covers the same inventory as a separate run. A case selected for another profile '
+                  'is excluded. A known failure still counts as a failure when the CI check passes.')
+        labels = ('Profile', 'Execution', 'Passed', 'Failed', 'Excluded', 'Inventory')
+        html.append('<table><thead><tr>' + ''.join(f'<th>{s}</th>' for s in labels) + '</tr></thead><tbody>')
+        table = ['| ' + ' | '.join(labels) + ' |', '|' + ' --- |' * len(labels)]
+        for profile in ('spec', 'gcc', 'clang'):
+            for mode in ('cold', 'resident'):
+                result = gate[f'{profile}-{mode}']
+                values = [profile, mode, *(str(result[k]) for k in ('passed', 'failed', 'excluded', 'total'))]
+                html.append('<tr>' + ''.join(f'<td>{escape(s)}</td>' for s in values) + '</tr>')
+                table.append('| ' + ' | '.join(values) + ' |')
+        html.append('</tbody></table>')
+        md.append('\n'.join(table))
+    else:
+        paragraph('Complete verified profile results are unavailable for this site revision.')
     heading('C++26 controls', 'controls')
     controls = current.get('controls') if current else None
     if controls:
@@ -186,16 +204,37 @@ def page(checkout, current=None):
     heading('Native C and C++ interoperability', 'native-abi')
     abi = current.get('native_abi') if current else None
     if abi:
-        paragraph('Each count includes native execution with GCC and Clang at -O0 and -O2. '
-                  'Record checks include 28 peer controls and 336 mixed runs. Callback checks include '
-                  '12 peer controls and 144 mixed runs. Mixed runs cover both directions, three '
-                  'compatibility profiles and cold and resident compilation.')
+        paragraph('Each host runs GCC and Clang at -O0 and -O2. Records have 48 peer controls and '
+                  '576 mixed runs, callbacks 16 and 192, short enums 4 and 48, and stack arguments '
+                  '32 and 192. Mixed runs cover both directions, three compatibility profiles and '
+                  'cold and resident compilation. Known Darwin stack disagreements (#5033) count as failures.')
         for host, host_name in HOSTS.items():
-            record, callback = abi['record'][host], abi['callback'][host]
-            paragraph(f"{host_name} · records {record['passed']}/{record['total']} · "
-                      f"callbacks {callback['passed']}/{callback['total']}")
+            paragraph(host_name)
+            for suite, label in (('record', 'records'), ('callback', 'callbacks'),
+                                 ('short-enum', 'short enums'), ('stack', 'stack arguments')):
+                report = abi[suite][host]
+                peer, mixed = report['peer'], report['abi']
+                paragraph(f"{label} {report['passed']}/{report['total']} · peer {peer['passed']}/{peer['total']} · "
+                          f"mixed {mixed['passed']}/{mixed['total']}")
+            stack = abi['stack'][host]
+            statuses = [f'exit {rc} × {n}' for rc, n in sorted(stack['statuses'].items())]
+            fields = [f'{name} × {n}' for name, n in stack['mismatches'].items()]
+            paragraph(f"Stack results include {stack['known']} known disagreements and "
+                      f"{stack['unexpected']} unexpected failures. " + ' · '.join(statuses + fields))
     else:
         paragraph('Complete native ABI results are unavailable for this site revision.')
+    heading('Callbacks and libraries on Linux x86-64', 'libraries')
+    paragraph('In C23, int apply(int f(int), int x) takes a pointer to a function. '
+              'The mixed library example passes a C++ callback to a C function that folds '
+              'a record. A second C function returns a record to the C++ caller.')
+    paragraph('At 69b442d9c the Miniz codec built from three unchanged C files with archive and '
+              'stdio support disabled. C and C++ consumers passed 768/768 cross-decoding checks. '
+              'The separate four-file ZIP build passed 9/12 object checks across three profiles.')
+    for label, path in (('Mixed library example', 'tree/69b442d9c/tests/own/c23/structures/mixed'),
+                        ('Reproduce the Miniz checks', 'blob/69b442d9c/docs/realworld/miniz.md')):
+        url = f'{REPO_URL}/{path}'
+        html.append(f'<p><a href="{url}">{label}</a></p>')
+        md.append(f'[{label}]({url})')
     heading('First native build on x86-64 Linux', 'native')
     paragraph('Three focused tests passed outside the regular corpus. That first build did not measure '
               'execution on other targets, the full hosted library or freestanding support.')

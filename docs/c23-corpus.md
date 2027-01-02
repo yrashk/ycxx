@@ -73,6 +73,33 @@ Use the exact-revision driver report for counts. The inventory also lists
 [structure workload inputs](#structure-and-callback-workloads) and
 `procedural/mixed` ([#4082]) separately.
 
+At [`69b442d9c`](https://github.com/yrashk/ycxx/actions/runs/53276444505),
+the Linux x86-64 C23 corpus job measured the following results. Each
+line applies separately to a cold run and a resident run. Profile
+exclusions remain in the inventory. These counts exclude C++ controls,
+external suites and the separate WG14 example sweep.
+
+| Profile | Pass | Fail | Excluded | Inventory per run |
+| --- | ---: | ---: | ---: | ---: |
+| spec | 3867 | 14 | 40 | 3921 |
+| gcc | 3862 | 16 | 43 | 3921 |
+| clang | 3862 | 24 | 35 | 3921 |
+
+The regular host jobs use a separate feature list. On this revision
+each recorded 14 preprocessing passes and 3,907 unsupported C cases.
+The colocated C++26 controls passed 1,124/1,124 on each Linux host and
+1,123/1,124 on Darwin arm64. The one excluded Darwin control,
+`expressions/hosted-assert/repeat-control.run.cpp`, requires Linux glibc.
+
+The [linked record cases](../tests/own/c23/linked-record-values)
+check that a file-scope structure or union can supply a value to a
+local copy, assignment, function call or return. A compatible record
+expression initializes an entire child before brace elision. In the
+two-integer override case `.t = x, .t.l = 41`, spec and Clang preserve
+the copied sibling, while GCC mode follows the observed GCC difference
+([#4934](https://github.com/yrashk/ycxx/issues/4934)). Of the 24 C cases,
+22 ran and passed per lane and two select other profiles.
+
 The ordered [caller and provider][#3448] use one driver case,
 `first-native/link/c-to-c/increment.run.c`. The manifest lists two C
 translation units. The driver checks each compilation, links the two objects
@@ -1631,7 +1658,7 @@ and Clang 23.1.5 or 23.1.8. Run directly on the native host.
 python3 -B tests/daemon/c23_structures_peers.py --record-abi build/bin/ycxx
 ```
 
-Each host has 28 peer controls and 336 mixed runs. Each of seven C
+Each host has 48 peer controls and 576 mixed runs. Each of twelve C
 providers pairs with its C++ observer at two peer optimization levels on
 both peer compilers. The mixed runs reverse compiler roles and check
 three YCXX profiles cold and resident. The consumer's driver links.
@@ -1648,7 +1675,7 @@ CI retains the JSON lines as `c23-record-abi-<host>`. Each row records
 the peer version, stage commands, statuses and diagnostics. Compare
 cold and resident hashes only within the same toolchain and target.
 A missing host report leaves that host unmeasured.
-Require a successful job as well as all 364 passing rows. The final compiler
+Require a successful job as well as all 624 passing rows. The final compiler
 identity and daemon checks can fail after the last row is written.
 
 ### Reciprocal C callback ABI checks
@@ -1657,7 +1684,7 @@ On each of the same three hosts, run the command above for that host
 with `--callback-abi` in place of `--record-abi` (#4901). The callback
 matrix extends the native record runner's per-host version checks to
 the callback fixtures. The ordinary workload pins stay unchanged.
-Each provider
+Each of the first three providers
 uses its own `mixed.run.c`, `observer.cpp`, `provider.h`, `api.h` and
 `checks.h` from `tests/own/c23/expressions/`.
 
@@ -1667,18 +1694,38 @@ uses its own `mixed.run.c`, `observer.cpp`, `provider.h`, `api.h` and
   translation units and checks the calls before and after replacement (#4871).
 - `callback-parameter-bounds` calls a C++ function through C function
   pointers whose array parameters use omitted, fixed and shadowed bounds (#4875).
+- `wide-record-callbacks` exercises callbacks with record values using
+  `dispatch.run.c`, `observer.cpp`, `api.h`, `dispatch.h`, `caller.h` and `handlers.h`.
 
-Each host requires 12 peer controls and 144 mixed runs, separate from
-the 364 record checks. Both peers run at `-O0` and `-O2`. The mixed runs
+Each host requires 16 peer controls and 192 mixed runs, separate from
+the 624 record checks. Both peers run at `-O0` and `-O2`. The mixed runs
 use both compiler directions and all three YCXX profiles, cold and
 resident. Replace the YCXX path with `--peers-only` to run just the controls.
 
 CI attempts both suites even if the first fails and retains failed rows.
-Check `c23-callback-abi-<host>` for all 156 passing rows and require a
-successful job. The runner compares hashes of all five inputs, both
+Check `c23-callback-abi-<host>` for all 208 passing rows and require a
+successful job. The runner compares hashes of all inputs, both
 objects and the executable between cold and resident runs. It also
 checks the YCXX binary hash and resident daemon identity. Only a native
 execution provides runtime evidence for that host.
+
+### Short enums and stack arguments
+
+Use `--short-enum-abi` for the signed short enum exchange and
+`--stack-abi` for records passed after eight or nine integer arguments.
+The same platform and supervision rules apply. Each host has four
+short enum controls and 48 mixed runs. The four stack fixtures add
+cross-peer controls in both directions, giving 32 controls and 192
+mixed runs. Inspect `c23-short-enum-abi-<host>` and `c23-stack-abi-<host>`.
+
+In [run 53276444505](https://github.com/yrashk/ycxx/actions/runs/53276444505),
+each host passed all 52 short enum checks. Both Linux hosts passed
+224/224 stack checks. Darwin arm64 passed 112/224. The 16 GCC/Clang
+and 96 GCC/YCXX disagreements returned 62, indicating mismatches in
+the intervening integer, all three elements of the second record
+and the final integer. The runner records those cases as failures
+even when the job accepts the known status
+([#5033](https://github.com/yrashk/ycxx/issues/5033)).
 
 ## Atomic, initialization and advanced integer cases
 
