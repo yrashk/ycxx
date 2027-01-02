@@ -1094,7 +1094,8 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       // N3096 §6.7.2.3 example 4. An unseen structure tag on a
       // pointer member belongs to the enclosing block. A visible
       // tag, including an explicit inner forward, wins unchanged.
-      if (block && !*type) {
+      const bool tagless_field = (kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace;
+      if (block && !*type && !tagless_field) {
         if ((kind(pos) != kw_struct && kind(pos) != kw_union) || kind(pos + 1) != identifier)
           return failure(pos, unsupported_record_member);
         if (!file_tags.contains(name_at(pos + 1))) {
@@ -1109,15 +1110,20 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       bool allows_array = true;
       std::optional<u32> inline_record;
       if (const auto prior = conflicting_tag(pos)) return failure(pos + 1, conflicting_tag_kind, prior);
-      if ((kind(pos) == kw_struct || kind(pos) == kw_union) && kind(pos + 1) == l_brace) {
+      if (tagless_field) {
         // N3096 §§6.7.2.1/2–3,15, 6.7.2.3/9. A named field owns a
         // distinct tagless type. Anchor its scope at the enclosing tag
         // or, for a tagless typedef, look ahead once for the alias.
         // The layout depth check runs after children. Bound parser
         // recursion separately before descending into another body.
         if (inline_depth >= 16) return failure(pos, record_nesting_too_deep);
-        if (block || (!parent && !tagged && !has_alias)) return failure(pos, unsupported_record_member);
-        if (tagged && !child_scope) child_scope = record_key(name_at(keyword + 1), true, is_union, owner);
+        if (!parent && !tagged && !has_alias) return failure(pos, unsupported_record_member);
+        // N3096 §§6.2.1, 6.7.2.3. A block tag may shadow another
+        // tag with the same spelling. Use its installed nominal type
+        // so forward declarations retain the same child scope.
+        if (tagged && !child_scope)
+          child_scope = block ? in.types.fp(types.class_type(binding->entity))
+                              : record_key(name_at(keyword + 1), true, is_union, owner);
         if (*type) return failure(pos, BuiltinSpecifierError{pos, BuiltinSpecifierProblem::incompatible});
         if (!child_scope) {
           u32 after = pos;
@@ -1136,7 +1142,7 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
           }
         }
         type_site = pos;
-        if (auto child = parse(pos, pos, children, child_scope, function_type, nullptr, nullptr, inline_depth + 1);
+        if (auto child = parse(pos, pos, children, child_scope, function_type, block, nullptr, inline_depth + 1, introduce_tag);
             !child) return std::unexpected(child.error());
         inline_record = static_cast<u32>(children.size() - 1);
         while (kind(pos) == kw_const || kind(pos) == kw_volatile) {
@@ -1696,7 +1702,9 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     return &found->second;
   };
   const auto complete_record = [&](ast::QualType record, bool allow_union) {
-    const auto* definition = visible_record(record, allow_union);
+    // The enclosing definition must have published the inline type
+    // before its members can participate in a whole-object copy.
+    const auto* definition = visible_record(record, allow_union, true);
     return definition ? &definition->copy_limits : nullptr;
   };
   const auto member_in = [&](const FileScopeRecord& owner, const CompleteRecord& definition, ast::NameId name)

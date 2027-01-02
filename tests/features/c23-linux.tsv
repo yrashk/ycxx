@@ -283,6 +283,13 @@
 *	own/c23/character-casts/qualified.run.c
 *	own/c23/character-casts/reload.run.c
 *	own/c23/character-casts/write.reject.c
+*	own/c23/common-initial/nested/copy-const.reject.c
+*	own/c23/common-initial/nested/copy.run.c
+*	own/c23/common-initial/nested/distinct.reject.c
+*	own/c23/common-initial/nested/duplicate.reject.c
+*	own/c23/common-initial/nested/path.run.c
+*	own/c23/common-initial/nested/scope.reject.c
+*	own/c23/common-initial/nested/tag-shadow.run.c
 *	own/c23/compound-values/chain.run.c
 *	own/c23/compound-values/const.reject.c
 *	own/c23/compound-values/converted.run.c

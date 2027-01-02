@@ -2326,7 +2326,7 @@ private:
   }
 
   enum class FieldUse { store, link, link_value, callback, comparison, scalar, pointer_argument, update,
-                        indexed_member, indexed_read, indirect_store };
+                        indexed_member, indexed_read, indirect_store, copy_source };
 
   static IntExpressionProblem member_base_problem(FieldUse use) {
     using enum IntExpressionProblem;
@@ -2344,7 +2344,8 @@ private:
   Expression field_member(IntExpression receiver, u32 begin, u32& depth, FieldUse use) {
     using enum IntExpressionProblem;
     const bool indexed_read = use == FieldUse::indexed_read;
-    if (indexed_read) use = FieldUse::scalar;
+    const bool copy_source = use == FieldUse::copy_source;
+    if (indexed_read || copy_source) use = FieldUse::scalar;
     const bool guard = use == FieldUse::callback || use == FieldUse::comparison;
     const bool nested = ast::kind_of(receiver.node) == ast::Nodes::index_of<ast::Member>();
     const auto base = nested ? pos_ : begin;
@@ -2417,7 +2418,11 @@ private:
     // designator without loading its value or choosing a union arm.
     // N3096 §6.5.3.2. Taking an embedded object's address likewise
     // preserves its qualified field designator through the unary operator.
-    const bool payload = (kind() == Tk::period || address_name_ == begin) &&
+    // N3096 §6.5.16.1. A whole record member on either side of
+    // an assignment retains its type for structure_copy/structure_value.
+    const bool whole = category == ast::ValueCategory::lvalue &&
+                       (copy_source || (use == FieldUse::store && kind() == Tk::equal));
+    const bool payload = (kind() == Tk::period || address_name_ == begin || whole) &&
                          in_.types.is<ast::TClass>(type) &&
                          (use == FieldUse::scalar || use == FieldUse::link_value || use == FieldUse::store || guard);
     if (category == ast::ValueCategory::xvalue && !payload && !integer)
@@ -2536,7 +2541,7 @@ private:
       if (sema::Types::is_const(type)) return reject(unmodifiable_assignment_member);
       return field;
     }
-    if (!scalar || ast::is_pointer(in_, type) ||
+    if (!scalar || payload || ast::is_pointer(in_, type) ||
         (member->enum_integer && assignment_site_ == begin && kind() == Tk::equal) ||
         (generic_controller_ && address_name_ == begin) ||
         ((unevaluated_ || address_name_ == begin) && !member->enum_integer)) return field;
@@ -2586,7 +2591,8 @@ private:
   Expression field_path(u32& depth, FieldUse use, u32 receiver_offset = 0) {
     const auto begin = pos_;
     const auto saved = std::exchange(record_operand_site_, begin + receiver_offset);
-    const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar || use == FieldUse::comparison;
+    const bool read = use == FieldUse::indexed_read || use == FieldUse::scalar ||
+                      use == FieldUse::copy_source || use == FieldUse::comparison;
     // N3096 §§6.5.2.3, 6.5.16.1. Use the record receiver for both
     // store forms. Only arrow reads a pointer value.
     const bool member_store = (use == FieldUse::store || use == FieldUse::indexed_member) && pos_ + 1 < end_ &&
@@ -2686,7 +2692,8 @@ private:
         } else {
           // A discarded conditional still reads its test.
           const bool test = tokens.size() >= 4 && tokens[3].kind == Tk::question;
-          const auto use = test ? FieldUse::scalar
+          const auto use = context == PostfixUse::copy_source ? FieldUse::copy_source
+                         : test ? FieldUse::scalar
                          : comparison_site_ == begin ? FieldUse::comparison
                          : record_operand_site_ == begin && next == Tk::arrow ? FieldUse::callback
                          : discarded_root_ == begin ? FieldUse::store : FieldUse::scalar;
@@ -3614,12 +3621,6 @@ private:
         if (!object || object->entity == ast::EntityId::none ||
             !in_.types.is<ast::TClass>(in_.canonical(object->info.type)))
           return failure(mismatch);
-        const auto* limits = calls_->lookup_member->complete_record(object->info.type, true);
-        if (!limits) return failure(mismatch);
-        if (limits->volatile_member)
-          return Expression(std::unexpect, pos_, assignment ? unsupported_volatile_structure_copy
-                                                           : unsupported_volatile_structure_initializer,
-                            std::nullopt, std::nullopt, limits->volatile_member);
         ++pos_;
         depth = 1;
         return IntExpression{builder_.add(*object, 1), object->info.type, object->info.category};
@@ -3635,6 +3636,17 @@ private:
     if (source->category != ast::ValueCategory::lvalue ||
         (!argument && kind() != Tk::eof && !(assignment && kind() == Tk::comma)))
       return failure_at(rhs, mismatch);
+    // Linked and embedded sources need the same complete layout and
+    // recursive volatile-member check before reading their value.
+    if (ast::kind_of(source->node) == ast::Nodes::index_of<ast::Member>() ||
+        ast::kind_of(source->node) == ast::Nodes::index_of<ast::DeclRef>()) {
+      const auto* limits = calls_->lookup_member->complete_record(from, true);
+      if (!limits) return failure_at(rhs, mismatch);
+      if (limits->volatile_member)
+        return Expression(std::unexpect, rhs, assignment ? unsupported_volatile_structure_copy
+                                                         : unsupported_volatile_structure_initializer,
+                          std::nullopt, std::nullopt, limits->volatile_member);
+    }
     if (!same_unqualified(from, type)) {
       if (argument || result || !calls_ || !calls_->lookup_member) return failure_at(rhs, mismatch);
       const auto match = calls_->lookup_member->compare(from, type);
