@@ -4,4 +4,5 @@ extern const struct Flags state;
 static_assert(_Generic(&state.ready, default: 1));
 //! error[ycxx]@4:31
 //! error[gcc]@4:24
+//! error[gcc]@4:15
 //! error[clang]@4:24
