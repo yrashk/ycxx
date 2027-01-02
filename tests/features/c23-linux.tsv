@@ -2310,6 +2310,12 @@ spec	own/c23/expressions/generic_bitfield_cv/spec.run.c
 *	own/c23/generic-file-enum/runtime.reject.c
 *	own/c23/generic-file-enum/tentative.accept.c
 *	own/c23/generic-file-enum/underlying.accept.c
+*	own/c23/generic-function-address/duplicate.reject.c
+*	own/c23/generic-function-address/hidden.reject.c
+*	own/c23/generic-function-address/malformed.reject.c
+*	own/c23/generic-function-address/mismatch.reject.c
+*	own/c23/generic-function-address/no-reference.run.c
+*	own/c23/generic-function-address/signatures.accept.c
 *	own/c23/gnu-always-inline/argument.reject.c
 *	own/c23/gnu-always-inline/empty.run.c
 *	own/c23/gnu-always-inline/inherited.run.c

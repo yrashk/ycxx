@@ -3,6 +3,7 @@ module ycxx.c23.int_expression;
 import std;
 import ycxx.ast;
 import ycxx.c23.builtin_specifiers;
+import ycxx.c23.direct_prototype;
 import ycxx.c23.function_declarations;
 import ycxx.lex;
 import ycxx.sema.arithmetic;
@@ -1464,9 +1465,30 @@ private:
     }
     if (!base) return std::unexpected(IntExpressionError{begin, unsupported_generic_type});
     auto type = in_.canonical(*base);
+    const auto tokens = std::span(region_.tokens).first(end_);
+    if (!pointer_declarator(in_, type, tokens, pos_))
+      return std::unexpected(IntExpressionError{begin, unsupported_generic_type});
+    // N3096 §§6.5.1.1, 6.7.6.3, 6.7.7. An abstract pointer
+    // declarator uses the same nested parameter adjustment as a declaration.
+    if (const auto group = grouped_function_pointer(tokens, pos_)) {
+      if (group->name || group->restricted)
+        return std::unexpected(IntExpressionError{begin, invalid_generic_type});
+      const auto open = group->prototype_open;
+      const auto prototype = parse_direct_prototype(
+          in_, type, calls_ ? calls_->compatibility : ast::Compatibility::spec, tokens.subspan(open), open,
+          calls_ ? calls_->lookup_typedef : std::nullopt, std::nullopt, std::nullopt, PrototypeForm::direct);
+      if (!prototype) {
+        const auto at = std::visit([](const auto& error) { return error.token; }, prototype.error());
+        return std::unexpected(IntExpressionError{at, invalid_generic_type});
+      }
+      // Declaration analysis normally validates bounds after parsing.
+      for (const auto& parameter : prototype->parameters)
+        if (parameter.array) return std::unexpected(IntExpressionError{parameter.begin, unsupported_generic_type});
+      pos_ = prototype->next_token;
+      type = ast::pointer_to(in_, prototype->function_type, group->qualifiers);
+    }
     if (ast::is_void(in_, type)) return std::unexpected(IntExpressionError{begin, invalid_generic_type});
-    if (!pointer_declarator(in_, type, std::span(region_.tokens).first(end_), pos_) ||
-        kind() == Tk::l_square || kind() == Tk::l_paren)
+    if (kind() == Tk::l_square || kind() == Tk::l_paren)
       return std::unexpected(IntExpressionError{begin, unsupported_generic_type});
     if (const auto association = generic_identity(type, underlying)) return *association;
     return std::unexpected(IntExpressionError{begin, unsupported_generic_type});
@@ -1482,10 +1504,29 @@ private:
     return lookup ? (*lookup)(ast::without_cv(type)) : std::nullopt;
   }
 
+  // N3096 §§6.2.7, 6.7.6.3. Canonical identity suffices for scalar
+  // prototypes with one level of callback parameters. Enum and record
+  // components need their own compatibility checks before choosing default.
+  bool generic_signature(ast::QualType type, bool allow_callback) const {
+    const auto fn = in_.types.get<ast::TFunction>(in_.canonical(type));
+    const auto scalar = [&](ast::QualType component) {
+      while (ast::is_pointer(in_, component)) component = ast::pointee_of(in_, component);
+      return ast::builtin_of(in_, component).has_value();
+    };
+    if (fn.linkage != ast::LangLinkage::c || !scalar(fn.ret)) return false;
+    for (const auto parameter : in_.seqs.elements(fn.params)) {
+      if (scalar(parameter)) continue;
+      if (!allow_callback || !callback_pointer(parameter) ||
+          !generic_signature(ast::pointee_of(in_, parameter), false)) return false;
+    }
+    return true;
+  }
+
   std::optional<GenericType> generic_identity(ast::QualType type,
                                               std::optional<ast::QualType> integer = std::nullopt) {
     const bool pointer = ast::is_pointer(in_, type);
     const auto base = pointer ? ast::pointee_of(in_, type) : type;
+    if (callback_pointer(type) && generic_signature(base, true)) return GenericType{type};
     if (record_pointer(in_, type) || admitted_integer_value(in_, ast::without_cv(base))) return GenericType{type};
     if (!in_.types.is<ast::TEnum>(ast::without_cv(base))) return std::nullopt;
     // An explicit fixed tag supplies its base even before the definition.
@@ -1494,6 +1535,20 @@ private:
     auto compatible = in_.qualified(*integer, ast::cv_of(base));
     if (pointer) compatible = in_.qualified(ast::pointer_to(in_, compatible), ast::cv_of(type));
     return GenericType{compatible, type};
+  }
+
+  Expression generic_operand(u32& depth) {
+    // N3096 §§6.5.1.1, 6.5.3.2, 6.9. Only the type of &f is
+    // needed. Do not register an evaluated use or require a definition.
+    if (kind() == Tk::amp && pos_ + 2 < end_ && region_.tokens[pos_ + 1].kind == Tk::identifier &&
+        region_.tokens[pos_ + 2].kind == Tk::comma) {
+      const auto name = in_.names.intern(region_.name(region_.tokens[pos_ + 1]));
+      if (const auto decl = visible_function(name)) {
+        pos_ += 2;
+        return IntExpression{ast::NodeId::none, ast::pointer_to(in_, in_.canonical((*decl)->type))};
+      }
+    }
+    return assignment(depth);
   }
 
   Expression generic_selection(u32& depth) {
@@ -1506,7 +1561,7 @@ private:
     const u32 controller_at = ++pos_;
     const auto outer = effects_;
     const bool saved = std::exchange(generic_controller_, true);
-    const auto controller = assignment(depth);
+    const auto controller = generic_operand(depth);
     generic_controller_ = saved;
     if (!controller) return controller;
     if (kind() != Tk::comma) return failure(expected_generic_comma);
