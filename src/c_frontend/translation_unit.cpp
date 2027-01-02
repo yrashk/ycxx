@@ -3412,10 +3412,10 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
       if (kind(token + 1) == equal || kind(token + 1) == l_square) return true;
       if (!declarator_end(token + 1)) return false;
       if (storage == ast::Storage::extern_) return true;
-      // N3096 §6.9.2. A complete, writable record can use the
-      // same compact tentative storage as other uninitialized objects.
-      return specifiers.qualifiers() == ast::Cv::none && ast::cv_of(in.canonical(type)) == ast::Cv::none &&
-             visible_record(type, true);
+      // N3096 §§6.7.3, 6.9.2. Qualification affects access, not
+      // completeness or zero initialization. Keep the qualified type
+      // on the declaration for redeclarations and member designators.
+      return visible_record(type, true) != nullptr;
     };
     // N3096 §§6.7.2.3, 6.7.6.1. Recognize the same object
     // declarator after a definition, a first tag use or a typedef.
