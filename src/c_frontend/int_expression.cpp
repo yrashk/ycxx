@@ -402,8 +402,17 @@ public:
     // N3096 §§6.3.2.1, 6.8.6.4. A named function decays identically
     // in initializers and returns. Nulls use ordinary pointer conversion.
     if ((use == ExpressionUse::integer_value || use == ExpressionUse::returned_value) && calls_ && calls_->destination &&
-        callback_pointer(*calls_->destination) && kind() == Tk::identifier && pos_ + 1 == end_)
-      return callback_designator(*calls_->destination);
+        callback_pointer(*calls_->destination)) {
+      // Keep the explicit address operator for &f. As in a store,
+      // it suppresses decay and may never name a null enumerator.
+      if ((kind() == Tk::identifier && pos_ + 1 == end_) ||
+          (kind() == Tk::amp && end_ - pos_ == 2 && region_.tokens[pos_ + 1].kind == Tk::identifier))
+        return callback_designator(*calls_->destination);
+      // N3096 §§6.5.2.2, 6.7.10/12. Only the outer call in an
+      // automatic initializer may supply a stored function pointer.
+      // File and static evaluation have no local resolver.
+      if (use == ExpressionUse::integer_value && resolve_) callback_initializer_site_ = pos_;
+    }
     // N3096 §§6.5.2.2, 6.5.4, 6.7.10/12. A call supplying a
     // record pointer initializer uses the same conversion as a first
     // store. Probe without consuming an ordinary grouped operand.
@@ -455,6 +464,8 @@ public:
     // selections. The caller checks the delimiter after a constant prefix.
     if (use != ExpressionUse::constant_prefix && !complete()) return invalid_continuation();
     const auto destination = calls_ ? calls_->destination : std::nullopt;
+    if (callback_initializer_site_ && callback_pointer(expr->type))
+      return callback_value(*expr, *destination, begin, std::nullopt);
     if (destination && ast::is_pointer(in_, *destination))
       return pointer_store_value(*expr, *destination, begin);
     if (destination && boolean_destination(*destination))
@@ -789,7 +800,7 @@ private:
 
   // N3096 §§6.2.1, 6.3.2.1. A local or parameter hides an outer function.
   // Keep its qualified object until the call or store reads the slot.
-  std::optional<IntExpression> callback_slot(ast::NameId name) {
+  std::optional<IntExpression> callback_slot(ast::NameId name, bool store = false) {
     if (!calls_ || !calls_->find_slot) return std::nullopt;
     const auto slot = (*calls_->find_slot)(name);
     if (!slot) {
@@ -806,10 +817,15 @@ private:
     const auto& local = calls_->locals[*slot];
     // Scope starts before initialization. A pending slot hides an outer
     // function but cannot supply a pointer value for its own initializer.
-    if (!callback_pointer(local.type) ||
-        (!(local.flags & sema::local_flag::parameter) &&
-         (local.decl == ast::NodeId::none || (local.flags & ast::local_flag::indeterminate))))
-      return std::nullopt;
+    if (!callback_pointer(local.type)) return std::nullopt;
+    if (!(local.flags & sema::local_flag::parameter)) {
+      if (local.decl == ast::NodeId::none || (local.flags & ast::local_flag::bypass_indeterminate))
+        return std::nullopt;
+      // N3096 §§6.3.2.1, 6.7.10. Designation for a store does not
+      // read a value. A subsequent call needs a dominating assignment.
+      if ((local.flags & ast::local_flag::indeterminate) && !store &&
+          (!calls_->assigned_slot || !(*calls_->assigned_slot)(*slot))) return std::nullopt;
+    }
     return int_local_designator(builder_, local.type, *slot);
   }
 
@@ -834,11 +850,18 @@ private:
 
   // N3096 §§6.3.2.1/4, 6.9/3,5. Calls and stores retain the same named
   // function beneath decay. Unevaluated uses require no definition.
-  ast::NodeId decay_function(ast::NameId name, const ast::DeclSema& decl, u32 begin, u32 token) {
+  ast::NodeId function_pointer_value(ast::NameId name, const ast::DeclSema& decl, u32 begin, u32 token,
+                                     bool explicit_address = false) {
     if (!unevaluated_ && calls_->note_use) (*calls_->note_use)(name, token, decl.linkage);
     const auto type = in_.canonical(decl.type);
     const ast::ExprInfo function{type, ast::ValueCategory::lvalue, 0};
     const auto ref = group_designator(builder_.add(ast::DeclRef{function, decl.entity}, 1), function, begin, token);
+    // N3096 §6.5.3.2. &f suppresses decay. Keep the address operator
+    // and its source width, using the same declaration and use tracking.
+    if (explicit_address) {
+      const ast::ExprInfo info{ast::pointer_to(in_, type), ast::ValueCategory::prvalue, 0};
+      return builder_.add(ast::Unary{info, ast::UnaryOp::address_of, {ref, 1}}, builder_.width(ref) + 1);
+    }
     return builder_.add(ast::builtin_conversion(ref, ast::ConversionKind::function_to_pointer,
                                                 ast::pointer_to(in_, type)), builder_.width(ref));
   }
@@ -1371,7 +1394,8 @@ private:
     if (record_result && record_result_site_ != begin && kind() != Tk::arrow)
       return fail(designator.token, unsupported_prototype);
     if (projection && kind() != Tk::period) return fail(designator.token, unsupported_prototype);
-    if (factory && kind() != Tk::l_paren) return fail(designator.token, unsupported_prototype);
+    if (factory && kind() != Tk::l_paren && after_group(callback_initializer_site_, begin) != end_)
+      return fail(designator.token, unsupported_prototype);
     if (discarded_void && !void_operand(begin)) {
       if (discarded_root_ == begin) return fail(pos_, unexpected_token_after_call);
       return fail(designator.token, unsupported_prototype);
@@ -1401,7 +1425,7 @@ private:
       if (after != end_) return failure_at(pos_ + 2, IntExpressionProblem::trailing_enum_guard_operand);
       if (!literal) guard_enumerator_ = rhs;
     }
-    const auto callee = indirect ? pointer_value(*indirect).node : decay_function(name, *decl, begin, designator.token);
+    const auto callee = indirect ? pointer_value(*indirect).node : function_pointer_value(name, *decl, begin, designator.token);
     const auto entity = indirect ? ast::EntityId::none : decl->entity;
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
     // A nested call, update or assignment can change a value read by
@@ -1425,7 +1449,8 @@ private:
       const IntExpression receiver{builder_.add(object, pos_ - begin), fn.ret, object.info.category};
       return field_suffix(receiver, begin, depth, FieldUse::scalar);
     }
-    if (factory) return this->call(depth, {designator.token, pos_}, {.indirect = &call});
+    if (factory && kind() == Tk::l_paren)
+      return this->call(depth, {designator.token, pos_}, {.indirect = &call});
     // N3096 §§6.5.1.1, 6.5.3.4. sizeof and _Generic can observe
     // this type before any promotion by the surrounding expression.
     return call_integer && (enum_guard || integer_operand) ? integer_object_value(call, call_integer) : call;
@@ -1942,7 +1967,7 @@ private:
         const bool store = discarded_root_ == pos_ && pos_ + 1 < end_ &&
                            region_.tokens[pos_ + 1].kind == Tk::equal;
         if (!constant_ && (store || comparison_site_ == pos_ || negated_name_ == pos_)) {
-          if (const auto parameter = callback_slot(name)) {
+          if (const auto parameter = callback_slot(name, store)) {
             ++pos_;
             return *parameter;
           }
@@ -1981,11 +2006,11 @@ private:
                                   pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::equal;
               // N3096 §6.3.2.1/2. A simple store designates the slot without
               // reading its indeterminate value. Do not admit it on the RHS.
-              if (calls_->record_store && discarded_root_ == pos_ && pos_ + 1 < end_ &&
+              if (calls_->pointer_store && discarded_root_ == pos_ && pos_ + 1 < end_ &&
                   sema::assignment_operator(region_.tokens[pos_ + 1].kind) &&
                   (local.flags & ast::local_flag::indeterminate)) {
                 if (!target) return failure_at(pos_ + 1, record_store_operator);
-                const auto& written = *calls_->record_store->written;
+                const auto& written = *calls_->pointer_store->written;
                 if (local.decl == ast::NodeId::none || ast::kind_of(local.decl) != ast::Nodes::index_of<ast::LocalVar>() ||
                     (local.flags & ast::local_flag::bypass_indeterminate) || (*slot < written.size() && written[*slot].written))
                   return failure(record_store_target);
@@ -2012,7 +2037,7 @@ private:
               // statement context and the enclosing jump checks.
               const bool arrow = record_operand_site_ == pos_ && pos_ + 1 < end_ &&
                                  region_.tokens[pos_ + 1].kind == Tk::arrow;
-              const bool receiver = (indexed && calls_->record_store.has_value()) || arrow;
+              const bool receiver = (indexed && calls_->pointer_store.has_value()) || arrow;
               const bool assigned_read = (guard_read || assigned_argument_ == pos_ || receiver) &&
                                          calls_->assigned_slot &&
                                          (*calls_->assigned_slot)(*slot);
@@ -2621,17 +2646,22 @@ private:
     return value;
   }
 
-  // N3096 §§6.3.2.1, 6.5.2.2. A complete row argument may be
-  // parenthesized. Leave the actual grouping and argument conversion
-  // to their ordinary builders. Never admit a prefix of another operand.
-  bool whole_row_argument(u32 begin) const {
-    if (!row_argument_ || begin < *row_argument_ || begin - *row_argument_ > max_depth) return false;
+  // N3096 §§6.3.2.1, 6.5.1, 6.5.2.2. Only parentheses may surround a
+  // whole operand. Leave their construction to the expression parser.
+  std::optional<u32> after_group(std::optional<u32> start, u32 begin) const {
+    if (!start || begin < *start || begin - *start > max_depth) return std::nullopt;
     auto after = pos_;
-    for (auto i = *row_argument_; i < begin; ++i) {
+    for (auto i = *start; i < begin; ++i) {
       if (region_.tokens[i].kind != Tk::l_paren || after == end_ ||
-          region_.tokens[after++].kind != Tk::r_paren) return false;
+          region_.tokens[after++].kind != Tk::r_paren) return std::nullopt;
     }
-    return after < end_ && (region_.tokens[after].kind == Tk::comma || region_.tokens[after].kind == Tk::r_paren);
+    return after;
+  }
+
+  bool whole_row_argument(u32 begin) const {
+    const auto after = after_group(row_argument_, begin);
+    return after && *after < end_ &&
+           (region_.tokens[*after].kind == Tk::comma || region_.tokens[*after].kind == Tk::r_paren);
   }
 
   enum class PostfixUse { ordinary, prefix_update, copy_source, address };
@@ -3551,12 +3581,17 @@ private:
   // Require exact identity before decay. A null pointer constant
   // has no designator and takes the ordinary null conversion instead.
   Expression callback_designator(ast::QualType destination, std::optional<u32> declaration = {}) {
+    const bool address = kind() == Tk::amp;
+    if (address) ++pos_;
     using enum IntExpressionProblem;
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
-    if (const auto parameter = callback_slot(name))
-      return callback_value(*parameter, destination, pos_++, declaration);
+    if (!address) {
+      if (const auto parameter = callback_slot(name))
+        return callback_value(*parameter, destination, pos_++, declaration);
+    }
     const auto decl = visible_function(name);
     if (!decl) {
+      if (address) return failure(unsupported_callback_assignment_value);
       // A lone enumerator follows the same null conversion as a
       // parenthesized integer constant expression (N3096 §6.3.2.3).
       const auto at = pos_;
@@ -3572,7 +3607,7 @@ private:
       return Expression(std::unexpect, pos_, incompatible_callback_assignment_value,
                         std::nullopt, std::nullopt, declaration);
     const auto token = pos_++;
-    return IntExpression{decay_function(name, **decl, token, token), destination};
+    return IntExpression{function_pointer_value(name, **decl, token, token, address), destination};
   }
 
   enum class CopyUse { initialization, assignment, argument, result };
@@ -3817,7 +3852,7 @@ private:
     if (member) {
       // N3096 §6.3.2.3/7. Convert the pointer value only. Neither the
       // cast nor the store accesses an object through the destination type.
-      const auto& assigned = calls_->record_store->assigned;
+      const auto& assigned = calls_->pointer_store->assigned;
       if (!assigned || !calls_->find_slot || kind() != Tk::identifier || pos_ + 1 != end_)
         return failure(record_member_cast_source);
       const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
@@ -3869,6 +3904,15 @@ private:
     const auto pointer = builder_.get<ast::ImplicitConversion>(field.object.id).info.type;
     return calls_ && calls_->lookup_member && record_pointer(in_, pointer) &&
            calls_->lookup_member->complete(ast::pointee_of(in_, pointer));
+  }
+
+  void note_pointer_store(u32 slot) {
+    const auto& store = *calls_->pointer_store;
+    auto& written = *store.written;
+    written.resize(calls_->locals.size());
+    written[slot].written = true;
+    if (slot >= store.first_local && store.unconditional_at)
+      written[slot].unconditional_at = store.unconditional_at;
   }
 
   // N3096 §6.5.16, N3220 §6.5.17. Parse the right-associative chain
@@ -3923,7 +3967,7 @@ private:
       const bool enum_store = simple && in_.types.is<ast::TEnum>(type);
       const bool enum_pointer_store = simple && global && enum_pointee(in_, type);
       const bool callback_store = callback_pointer(type) &&
-                                  (field_store || (simple && (local || dereferenced_slot(*value))));
+                                  (field_store || (simple && (local || global || dereferenced_slot(*value))));
       const bool link_store = simple && record_pointer(in_, type) &&
                               (member || local || global || dereferenced_slot(*value));
       // N3096 §6.5.16.2. Pass a single field designator to ScalarAssign.
@@ -3972,15 +4016,17 @@ private:
           ++depth;
           break;
         }
-        if (kind() != Tk::identifier || (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind != Tk::comma))
+        const auto name = pos_ + unsigned(kind() == Tk::amp);
+        if (name >= end_ || region_.tokens[name].kind != Tk::identifier ||
+            (name + 1 < end_ && region_.tokens[name + 1].kind != Tk::comma))
           return failure(unsupported_callback_assignment_value);
+        depth = name == pos_ ? 1 : 2;
         value = callback_designator(type, value->member_declaration);
-        depth = 1;
         break;
       }
       // Leave grouped operands and null constants to ordinary expression
       // analysis. Recognize a tag or the (Alias *) spelling here.
-      const bool member_cast = link_store && member && calls_ && calls_->record_store &&
+      const bool member_cast = link_store && member && calls_ && calls_->pointer_store &&
           kind() == Tk::l_paren && end_ - pos_ >= 5 &&
           (region_.tokens[pos_ + 1].kind == Tk::kw_struct ||
            region_.tokens[pos_ + 1].kind == Tk::kw_const || region_.tokens[pos_ + 1].kind == Tk::kw_volatile ||
@@ -3994,12 +4040,7 @@ private:
         value = converted_record_store(type, depth, member_cast);
         if (!value) return value;
         converted_record = true;
-        if (first_store_slot_ && !member_cast && !global_call) {
-          auto& written = *calls_->record_store->written;
-          written.resize(calls_->locals.size());
-          const auto& store = *calls_->record_store;
-          written[*first_store_slot_] = {true, *first_store_slot_ >= store.first_local ? store.unconditional_at : 0u};
-        }
+        if (first_store_slot_ && !member_cast && !global_call) note_pointer_store(*first_store_slot_);
         break;
       }
       if (link_store && local && named_call_start(pos_))
@@ -4174,6 +4215,11 @@ private:
       const ast::ScalarAssign store{info, {target.object.node, 0}, {converted, rhs - target.start},
                                     target.op, computation};
       value = IntExpression{builder_.add(store, pos_ - target.start), type};
+      if (discarded_root_ == target.start && callback_pointer(type) && calls_ && calls_->pointer_store &&
+          ast::kind_of(target.object.node) == ast::Nodes::index_of<ast::LocalRef>()) {
+        const auto slot = builder_.get<ast::LocalRef>(target.object.node).local;
+        if (calls_->locals[slot].flags & ast::local_flag::indeterminate) note_pointer_store(slot);
+      }
       // N3096 §§6.3.1.1, 6.5.16. The result is no longer an
       // lvalue. Both peers still promote it using the field width.
       value->bit_width = target.object.bit_width;
@@ -4392,7 +4438,7 @@ private:
           if (const auto decl = visible_function(name)) {
             const auto at = pos_++;
             const auto type = ast::pointer_to(in_, in_.canonical((*decl)->type));
-            return IntExpression{decay_function(name, **decl, at, at), type};
+            return IntExpression{function_pointer_value(name, **decl, at, at), type};
           }
         }
         return expression(right_depth, precedence + 1);
@@ -4534,6 +4580,7 @@ private:
   std::optional<u32> record_operand_site_;
   std::optional<u32> comparison_site_;
   std::optional<u32> negated_name_;
+  std::optional<u32> callback_initializer_site_;
   std::optional<u32> assigned_argument_, record_result_site_, row_assignment_site_, row_argument_;
   bool int_destination_ = false;
   std::optional<u32> enum_guard_start_, guard_enumerator_;

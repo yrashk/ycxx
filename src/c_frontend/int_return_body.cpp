@@ -176,10 +176,10 @@ bool prepare_static_element(std::vector<ast::ConstId>& values, ast::u32 index, a
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
-    LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use,
+    LookupReturnFunction file_function, std::optional<NoteFunctionUse> note_function_use,
     std::optional<LookupTypedef> lookup_typedef, bool hosted_main, std::optional<LookupIntObject> lookup_object,
     std::optional<StaticLocalContext> statics, std::optional<LookupStructMember> lookup_member,
-    std::optional<LookupIntEnumerator> lookup_enumerator, std::optional<ast::QualType> va_list_parameter,
+    std::optional<LookupIntEnumerator> file_enumerator, std::optional<ast::QualType> va_list_parameter,
     std::optional<LookupLocalTypes> local_types, std::optional<LookupEnumInteger> lookup_enum_integer,
     std::optional<LookupEnumCall> enum_call) {
   using enum lex::Tk;
@@ -247,7 +247,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // without consuming runtime slots. Compare their declaration sites.
   struct Binding {
     u32 at;
-    std::variant<u32, ast::QualType, ast::DeclRef, IntEnumerator, std::monostate> value;
+    std::variant<u32, ast::QualType, ast::DeclRef, IntEnumerator, const ast::DeclSema*, std::monostate> value;
   };
   std::unordered_map<ast::NameId, Binding> slots;
   slots.reserve(params.size());
@@ -396,6 +396,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (slot == slots.end()) return std::nullopt;
     return slot->second;
   };
+  // A block prototype remains callable, but like every ordinary binding
+  // it masks file enumerators even in constant expressions (N3096 §§6.2.1, 6.2.3).
+  const auto visible_file_enumerator = [&](ast::NameId name, u32 use) -> std::optional<IntEnumerator> {
+    if (slots.contains(name)) return std::nullopt;
+    return (*file_enumerator)(name, use);
+  };
+  std::optional<LookupIntEnumerator> lookup_enumerator;
+  if (file_enumerator) lookup_enumerator.emplace(visible_file_enumerator);
   const auto block_enumerator = [&](ast::NameId name, u32 use) -> std::optional<IntEnumerator> {
     if (const auto current = binding(name)) {
       if (const auto* value = std::get_if<IntEnumerator>(&current->value)) {
@@ -404,6 +412,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       }
     }
     return std::nullopt;
+  };
+  // A block prototype names a linked function without publishing its
+  // name in the enclosing scope (N3096 §§6.2.1, 6.2.2).
+  const auto lookup = [&](ast::NameId name) -> const ast::DeclSema* {
+    if (const auto current = binding(name)) {
+      if (const auto* decl = std::get_if<const ast::DeclSema*>(&current->value)) return *decl;
+      return nullptr;
+    }
+    return file_function(name);
   };
   const auto find_local = [&](ast::NameId name) -> std::optional<u32> {
     if (const auto current = binding(name))
@@ -436,7 +453,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return lookup_object ? (*lookup_object)(name) : std::nullopt;
   };
   const auto file_object = [&](ast::NameId name) { return visible_linked_object(name).has_value(); };
-  const auto hidden = [&](ast::NameId name) { return slots.contains(name) || file_object(name); };
+  const auto hidden = [&](ast::NameId name) {
+    if (const auto current = binding(name)) return !std::holds_alternative<const ast::DeclSema*>(current->value);
+    return file_object(name);
+  };
   const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
     // Parameters and in-scope locals hide file-scope typedefs, including
     // within their own initializers (both drafts §§6.2.1/4,7, 6.2.3/1).
@@ -477,6 +497,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!tag) return std::nullopt;
     return tag->type;
   };
+  const auto callback_object = [&](ast::QualType type) {
+    return ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
+  };
   const auto evaluate_static = [&](std::optional<ast::QualType> destination, u32 first, u32 end) {
     // N3096 §§6.2.1/7, 6.2.4, 6.6. Only a completed block static
     // has a storage entity here. Other local bindings still hide outer
@@ -500,6 +523,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     scope.lookup_enum_integer = lookup_enum_integer;
     if (local_types) scope.object_integer = local_types->object_integer;
     if (local_types) scope.enum_tag = local_types->enum_tag;
+    scope.lookup.emplace(lookup);
+    // N3096 §§6.6, 6.9. Taking a function address for a local
+    // static refers to the same entity as a file-scope initializer.
+    if (destination && callback_object(*destination)) scope.note_use = note_function_use;
     scope.hidden.emplace(hidden);
     if (lookup_enumerator) scope.lookup_enumerator.emplace(*lookup_enumerator);
     scope.block_enumerator.emplace(block_enumerator);
@@ -566,9 +593,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     active_elements -= scope.automatic_elements;
     restore_bindings(scope.previous);
     if (local_types) local_types->restore_tags(begin + scope.first);
-  };
-  const auto callback_object = [&](ast::QualType type) {
-    return ast::is_pointer(in, type) && ast::is_function(in, ast::pointee_of(in, type));
   };
   const auto object_alias = [&](u32 offset) -> std::optional<ast::QualType> {
     const auto alias = visible_typedef(begin + offset);
@@ -683,8 +707,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const ast::ExprInfo info{ast::without_cv(type), ast::ValueCategory::prvalue, 0};
     return Initializer{type, builder.add(ast::ValueInit{info}, 2), open};
   };
+  std::vector<PointerStore> written_pointers;
+  u32 last_named_label = 0;
+  std::optional<bool> has_goto;
+  const auto assigned_slot = [&](u32 slot) {
+    // A goto to an intervening label could bypass even a top-level store.
+    return slot < written_pointers.size() &&
+           written_pointers[slot].unconditional_at > last_named_label;
+  };
   const auto automatic_initializer = [&](ast::NameId name, ast::QualType type, ScalarInitializerRange range,
-                                         LiteralStorage* literals = nullptr)
+                                         LiteralStorage* literals = nullptr, bool assigned_reads = false)
       -> std::expected<Initializer, IntReturnBodyError> {
     if (range.empty_braces()) return empty_initializer(type, range.begin - 1);
     const auto init = range.begin;
@@ -700,6 +732,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // N3096 §§6.2.1/7, 6.3.1.3, 6.7.10/12. Resolve a visible
     // enumerator at its own type before the assignment conversion.
     auto calls = call_context();
+    if (assigned_reads) calls.assigned_slot.emplace(assigned_slot);
     if (enum_call && (in.types.is<ast::TEnum>(type) || ast::without_cv(type) == ast::builtin(in, ast::Builtin::int_)))
       calls.enum_call.emplace(*enum_call);
     calls.pending_literals = literals;
@@ -1078,7 +1111,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return list_initializer(array_type, false, member ? *member : Initializer{array_type});
   };
   const auto scalar_initializer = [&](ast::NameId name, ast::QualType type, u32& pos, bool is_static,
-                                      LiteralStorage* literals)
+                                      LiteralStorage* literals, bool assigned_reads)
       -> std::expected<Initializer, IntReturnBodyError> {
     const auto zero = [&] {
       return Initializer{.type = type, .constant = static_scalar_zero(in, target, type)};
@@ -1101,6 +1134,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
           if (*problem == IntExpressionProblem::unresolved_identifier ||
               *problem == IntExpressionProblem::unsupported_nested_call)
             return failure(nonconstant_static_initializer, error.token - begin);
+          if (*problem == IntExpressionProblem::incompatible_callback_assignment_value ||
+              *problem == IntExpressionProblem::unsupported_callback_assignment_value)
+            return std::unexpected(error);
           return failure(unsupported_local_initializer, error.token - begin);
         }
         return std::unexpected(error);
@@ -1108,7 +1144,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return Initializer{.type = type, .constant = *constant};
     }
 
-    return automatic_initializer(name, type, *range, literals);
+    return automatic_initializer(name, type, *range, literals, assigned_reads);
   };
   // N3096 §6.7.10. Initialization converts to the unqualified
   // value type. Retain the declared field type for later access.
@@ -1739,7 +1775,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     return {};
   };
-  const auto declaration = [&](u32 at, Scope& scope)
+  const auto declaration = [&](u32 at, Scope& scope, bool assigned_reads)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
     // N3096 §§6.7.11, 6.8.2. A static assertion observes the current
     // bindings but declares no local and introduces no lifetime barrier.
@@ -1871,11 +1907,13 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     if (!*resolved) return failure(unsupported_local_declarator, at);
     std::vector<ast::Child> vars;
+    const auto first_declarator = pos;
     while (true) {
-      const u32 first = vars.empty() ? at : pos;
+      const u32 first = pos == first_declarator ? at : pos;
       auto type = in.canonical(**resolved);
       const auto declarator = pos;
       const auto group = grouped_function_pointer(tokens, pos, true);
+      const auto compatibility = statics ? statics->compatibility : ast::Compatibility::spec;
       if (group) {
         // N3096 §§6.2.1/7, 6.7.6.1, 6.7.6.3. Parse the complete
         // signature before binding the local name. The grouped star
@@ -1883,7 +1921,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (tagged || storage != eof || scope.switch_entry || !group->name)
           return failure(unsupported_local_declarator, declarator);
         if (group->restricted) return failure(unsupported_local_declarator, *group->restricted);
-        const auto compatibility = statics ? statics->compatibility : ast::Compatibility::spec;
         // N3096 §§6.2.1, 6.7.6.2–3. Check the outer bound before
         // adjustment. Earlier prototype names hide block constants.
         const auto first_formal = locals.size();
@@ -1933,7 +1970,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         if (!supported_callback_declaration(in, signature->function_type))
           return failure(unsupported_local_declarator, group->prototype_open);
         pos = signature->next_token - begin;
-        if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
+        if (kind(pos) != equal && kind(pos) != semi && kind(pos) != comma)
+          return failure(unsupported_local_declarator, pos);
         type = ast::pointer_to(in, signature->function_type, group->qualifiers);
       }
       const auto base = type;
@@ -1946,8 +1984,11 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // N3096 §§6.2.4, 6.7.8, 6.7.10. Keep the signature and the slot's
       // qualification through automatic initialization.
       const bool callback = callback_object(base);
-      if (callback && (storage != eof || scope.switch_entry || sema::Types::is_volatile(base) ||
-                       (!group && (kind(pos) != identifier || (kind(pos + 1) != equal && kind(pos + 1) != l_square)))))
+      if (callback && ((storage != eof && !is_static) || scope.switch_entry || sema::Types::is_volatile(base) ||
+                       (is_static && kind(pos + 1) == l_square) ||
+                       (!group && (kind(pos) != identifier ||
+                                   (kind(pos + 1) != equal && kind(pos + 1) != l_square &&
+                                    kind(pos + 1) != semi && kind(pos + 1) != comma)))))
         return failure(unsupported_local_declarator, pos);
       if (enumeration && (storage != eof || sema::Types::is_volatile(base) || !scalar_enum(base) ||
                           kind(pos) != identifier ||
@@ -2038,6 +2079,41 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto name = name_at(name_token);
       const auto prior = binding(name);
       const bool same_scope = prior && prior->at >= scope.first;
+      // N3096 §§6.2.2/4–5, 6.7.6.3p15. In int f(void), *g(), (*p)()
+      // the first two names declare functions. Only p has a local slot.
+      if (!group && !tagged && kind(pos) == identifier && kind(pos + 1) == l_paren &&
+          (storage == eof || storage == kw_extern)) {
+        const auto integer = ast::builtin(in, ast::Builtin::int_);
+        if (type != integer && type != ast::pointer_to(in, integer))
+          return failure(unsupported_local_declarator, name_token);
+        const auto open = pos + 1;
+        if (kind(open + 1) != r_paren && !(kind(open + 1) == kw_void && kind(open + 2) == r_paren))
+          return failure(unsupported_local_declarator, name_token);
+        const auto signature = parse_direct_prototype(in, type, compatibility, tokens.subspan(open),
+                                                      begin + open, visible_typedef);
+        if (!signature) return failure(unsupported_local_declarator, name_token);
+        pos = signature->next_token - begin;
+        if (kind(pos) != semi && kind(pos) != comma) return failure(unsupported_local_declarator, pos);
+        const auto* decl = lookup(name);
+        if (same_scope && !decl) return failure(duplicate_local_name, name_token);
+        // A hidden declaration cannot confer internal linkage. An
+        // external function still denotes the same linked entity.
+        if (!decl && prior) {
+          const auto* outer_function = file_function(name);
+          if (outer_function && outer_function->linkage == ast::Linkage::external)
+            decl = outer_function;
+        }
+        if (!decl && statics && statics->declare_function)
+          decl = (*statics->declare_function)(name, signature->function_type, begin + name_token);
+        if (!decl || !in.same_type(decl->type, signature->function_type))
+          return failure(unsupported_local_declarator, name_token);
+        if (!same_scope) {
+          if (scope.nested) scope.previous.emplace_back(name, prior);
+          slots.insert_or_assign(name, Binding{name_token, decl});
+        }
+        if (kind(pos++) == semi) break;
+        continue;
+      }
       if (storage == kw_typedef || storage == kw_extern) {
         const bool is_extern = storage == kw_extern;
         sema::Types types(in, target);
@@ -2193,7 +2269,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto init = record_list ? record_initializer(name, *tagged, pos, is_static)
                       : record_array ? record_array_initializer(index, name_token, pos, *tagged, is_static)
                       : array ? array_initializer(name, locals[index].type, index, name_token, pos, is_static, alias_bound)
-                              : scalar_initializer(name, type, pos, is_static, scope.literal_storage ? &pending : nullptr);
+                              : scalar_initializer(name, type, pos, is_static, scope.literal_storage ? &pending : nullptr,
+                                                   assigned_reads);
       if (!init) return std::unexpected(init.error());
       if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
       auto& local = locals[index];
@@ -2255,14 +2332,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!returns_void && kind(at + 1) == semi)
       return failure(returns_record_pointer ? missing_record_pointer_return_value : missing_return_value, at + 1);
     return expression_end(at + 1);
-  };
-  std::vector<RecordStore> written_record_pointers;
-  u32 last_named_label = 0;
-  std::optional<bool> has_goto;
-  const auto assigned_slot = [&](u32 slot) {
-    // A goto to an intervening label could bypass even a top-level store.
-    return slot < written_record_pointers.size() &&
-           written_record_pointers[slot].unconditional_at > last_named_label;
   };
   const auto build_return = [&](u32 at, u32 semicolon_at, bool allow_assigned_reads, LiteralStorage* literals)
       -> std::expected<ast::NodeId, IntReturnBodyError> {
@@ -2353,7 +2422,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   enum class OperationSite { statement, for_clause, comma_operand };
   const auto operation_operand = [&](u32 at, u32 rhs_end, OperationSite site,
-                                     std::optional<RecordStoreContext> store, LiteralStorage* literals)
+                                     std::optional<PointerStoreContext> store, LiteralStorage* literals)
       -> ParsedNode {
     const bool call_start = kind(at) == identifier && kind(at + 1) == l_paren;
     const bool prefix = step_token(kind(at));
@@ -2375,7 +2444,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (site == OperationSite::statement && (call_start || assignment_start) && enum_call)
       calls.enum_call.emplace(*enum_call);
     if (store) {
-      calls.record_store.emplace(*store);
+      calls.pointer_store.emplace(*store);
       if (store->assigned) calls.assigned_slot.emplace(*store->assigned);
     }
     const auto operand = analyze_comma_operand(in, builder, target, region, begin + at, begin + rhs_end,
@@ -2435,7 +2504,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // operations within one full expression. Parse once, so commas nested
   // inside calls cannot split the chain or duplicate dependency recording.
   const auto operation = [&](u32 at, u32 end_at, OperationSite site,
-                             std::optional<RecordStoreContext> store = std::nullopt, LiteralStorage* literals = nullptr)
+                             std::optional<PointerStoreContext> store = std::nullopt, LiteralStorage* literals = nullptr)
       -> ParsedNode {
     auto parsed = operation_operand(at, end_at, site, store, literals);
     if (!parsed) return parsed;
@@ -2455,7 +2524,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return parsed;
   };
   const auto operation_statement = [&](u32 at, u32 semicolon, OperationSite site,
-                                       std::optional<RecordStoreContext> store = std::nullopt, LiteralStorage* literals = nullptr)
+                                       std::optional<PointerStoreContext> store = std::nullopt, LiteralStorage* literals = nullptr)
       -> ParsedNode {
     auto value = operation(at, semicolon, site, store, literals);
     if (!value) return value;
@@ -2523,7 +2592,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // body and tests. Never publish a loop store as unconditional.
   const auto allow_assigned_reads = [&](const Control* control) {
     if (!control) return true;
-    if (control->selection || written_record_pointers.empty()) return false;
+    if (control->selection || written_pointers.empty()) return false;
     if (!has_goto)
       has_goto = std::ranges::any_of(tokens, [](const auto& t) { return t.kind == kw_goto; });
     return !*has_goto;
@@ -2570,14 +2639,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!label && expression_start(token)) {
       const auto semicolon = expression_end(at + 1);
       if (!semicolon) return std::unexpected(semicolon.error());
-      std::optional<RecordStoreContext> store;
+      std::optional<PointerStoreContext> store;
       if (int_body || returns_void) {
         // N3096 §§6.2.1, 6.2.4, 6.8.2. A conditional compound
         // dominates reads of its own locals after a direct store. Those
         // slots cannot escape the block. Never export a conditional
         // write to an outer binding. A bare branch has no block here.
         const bool local_path = !enclosing && block && !straight;
-        store.emplace(&written_record_pointers, straight || local_path ? at : 0u,
+        store.emplace(&written_pointers, straight || local_path ? at : 0u,
                       local_path ? block->first_local : 0u);
         if (allow_assigned_reads(enclosing))
           store->assigned.emplace(assigned_slot);
@@ -2647,7 +2716,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       ++pos;
       ast::Child child;
       if (!block || kind(pos) != r_brace) {
-        const auto item = block && starts_declaration(pos) ? declaration(pos, *block)
+        const auto item = block && starts_declaration(pos) ? declaration(pos, *block, allow_assigned_reads(enclosing))
                                                             : parse(pos, nesting + 1, enclosing, block);
         if (!item) return std::unexpected(item.error());
         child = {item->first, pos - at};
@@ -2675,7 +2744,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       while (kind(next) != r_brace) {
         if (kind(next) == eof) return failure(expected_close_brace, next);
         const bool declares = starts_declaration(next);
-        const auto item = declares ? declaration(next, scope) : parse(next, nesting + 1, enclosing, &scope);
+        const auto item = declares ? declaration(next, scope, allow_assigned_reads(enclosing))
+                                   : parse(next, nesting + 1, enclosing, &scope);
         if (!item) return std::unexpected(item.error());
         children.push_back({item->first, next - at});
         next = item->second;
@@ -2735,7 +2805,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto initializer = [&]() -> ParsedNode {
         // N3096 §6.8.5/2, N3220 §6.8.6.1/2. C23 no longer restricts
         // the declaration to automatic objects.
-        if (starts_declaration(init_at)) return declaration(init_at, scope);
+        if (starts_declaration(init_at)) return declaration(init_at, scope, allow_assigned_reads(enclosing));
         const auto end_at = clause_end(init_at);
         if (kind(end_at) != semi) return failure(expected_for_header_semicolon, end_at);
         if (init_at == end_at) return success(std::pair{builder.add(ast::ExprStmt{}, 1), end_at + 1});

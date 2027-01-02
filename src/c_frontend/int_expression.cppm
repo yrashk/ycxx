@@ -290,13 +290,13 @@ using LookupEnumTag = std::function_ref<std::optional<EnumTag>(ast::u32)>;
 
 // The statement parser owns the per-slot history. A written store is
 // not proof that the initialization dominates a subsequent read.
-struct RecordStore {
+struct PointerStore {
   bool written = false;
   ast::u32 unconditional_at = 0;
 };
 
-struct RecordStoreContext {
-  std::vector<RecordStore>* written;
+struct PointerStoreContext {
+  std::vector<PointerStore>* written;
   ast::u32 unconditional_at;
   ast::u32 first_local;
   std::optional<std::function_ref<bool(ast::u32)>> assigned = std::nullopt;
@@ -352,7 +352,7 @@ struct IntCallContext {
   std::optional<LookupEnumInteger> lookup_enum_integer = std::nullopt;
   std::optional<std::function_ref<std::optional<ast::QualType>(ast::u32)>> lookup_tag = std::nullopt;
   std::optional<LookupEnumTag> enum_tag = std::nullopt;
-  std::optional<RecordStoreContext> record_store = std::nullopt;
+  std::optional<PointerStoreContext> pointer_store = std::nullopt;
   std::optional<std::function_ref<bool(ast::u32)>> assigned_slot = std::nullopt;
   bool returning_guard = false;
   std::optional<LookupEnumCall> enum_call = std::nullopt;

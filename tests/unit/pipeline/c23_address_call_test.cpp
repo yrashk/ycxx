@@ -7586,6 +7586,46 @@ void field_edits(const std::string& root, const std::string& first, const std::s
   }
 }
 
+// #5057. N3096 §§6.5.2.2, 6.5.16.1, 6.7.6.3 and 6.7.10.
+// One direct call initializes the local. Only the live path calls through it.
+void callback_factory_initializers() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  const auto root = std::string(field_include) +
+      "int read_poll(void) { int (*saved)(void) = select_poll(KEY); if (!saved) return 0; return saved(); }\n";
+  field_edits(root, "#define KEY 0\nint (*select_poll(int))();\n",
+      "#define KEY 1\nint (*select_poll(int))(void);\n",
+      {{"#define KEY 1\nint (*select_poll(int))(int);\n", "select_poll"},
+       {"#define KEY 1\nlong (*select_poll(int))(void);\n", "select_poll"}},
+      [](pl::Session& s, const std::string&) {
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto factory = std::ranges::find(unit.entities, std::string_view("select_poll"), &pl::Entity::name);
+    if (factory == unit.entities.end()) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 1 || !in.ast.is<ast::LocalVar>(locals[0].decl) ||
+        (locals[0].flags & ast::local_flag::indeterminate)) return false;
+    const auto init = in.ast.get<ast::LocalVar>(locals[0].decl).init;
+    if (!in.ast.is<ast::Call>(init.id)) return false;
+    const auto call = in.ast.get<ast::Call>(init.id);
+    const auto type = in.canonical(locals[0].type);
+    if (call.function != factory->id || call.info.category != ast::ValueCategory::prvalue ||
+        in.canonical(call.info.type) != type || !ast::is_pointer(in, type)) return false;
+    const auto pointee = ast::pointee_of(in, type);
+    if (!in.types.is<ast::TFunction>(pointee)) return false;
+    const auto signature = in.types.get<ast::TFunction>(pointee);
+    if (!in.seqs.elements(signature.params).empty() || signature.ret != ast::builtin(in, ast::Builtin::int_))
+      return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& nodes = generated.body->nodes;
+    return std::ranges::count(nodes, ir::Op::call, &ir::Node::op) == 1 &&
+           std::ranges::count(nodes, ir::Op::call_ind, &ir::Node::op) == 1;
+  });
+}
+
 // #4815. N3096 §§6.3.1.1, 6.3.1.8, 6.5.2.3, 6.5.3.2 and 6.5.3.4.
 // An unsigned field narrower than int promotes to int. A full-width
 // field instead converts the negative comparison operand to unsigned.
@@ -16027,18 +16067,29 @@ void callback_member_stores() {
     const auto discard = tree.get<ast::ImplicitConversion>(expr.id);
     if (discard.conversion != ast::ConversionKind::to_void || !tree.is<ast::ScalarAssign>(discard.operand.id)) return false;
     const auto store = tree.get<ast::ScalarAssign>(discard.operand.id);
-    if (store.op != ast::AssignOp::assign || !tree.is<ast::Member>(store.lhs.id) ||
-        !tree.is<ast::ImplicitConversion>(store.rhs.id)) return false;
+    if (store.op != ast::AssignOp::assign || !tree.is<ast::Member>(store.lhs.id)) return false;
     const auto member = tree.get<ast::Member>(store.lhs.id);
-    const auto decay = tree.get<ast::ImplicitConversion>(store.rhs.id);
     const auto pointer = in.canonical(member.info.type);
     if (!member.arrow || member.field != ordinal || member.info.category != ast::ValueCategory::lvalue ||
         !ast::is_pointer(in, pointer) || store.info.category != ast::ValueCategory::prvalue ||
-        in.canonical(store.info.type) != pointer || decay.conversion != ast::ConversionKind::function_to_pointer ||
-        in.canonical(decay.info.type) != pointer || !tree.is<ast::DeclRef>(decay.operand.id)) return false;
-    const auto binding = tree.get<ast::DeclRef>(decay.operand.id);
+        in.canonical(store.info.type) != pointer) return false;
+    auto operand = store.rhs;
+    if (text.contains("= &")) {
+      if (!tree.is<ast::Unary>(operand.id)) return false;
+      const auto address = tree.get<ast::Unary>(operand.id);
+      if (address.op != ast::UnaryOp::address_of || in.canonical(address.info.type) != pointer) return false;
+      operand = address.operand;
+    } else {
+      if (!tree.is<ast::ImplicitConversion>(operand.id)) return false;
+      const auto decay = tree.get<ast::ImplicitConversion>(operand.id);
+      if (decay.conversion != ast::ConversionKind::function_to_pointer || in.canonical(decay.info.type) != pointer)
+        return false;
+      operand = decay.operand;
+    }
+    if (!tree.is<ast::DeclRef>(operand.id)) return false;
+    const auto binding = tree.get<ast::DeclRef>(operand.id);
     const auto rhs = fn.body_offset + statements[1].at + selected.at + expr.at + discard.operand.at +
-                     store.rhs.at + decay.operand.at;
+                     store.rhs.at + operand.at;
     if (binding.entity != target->id || in.canonical(binding.info.type) != ast::pointee_of(in, pointer) ||
         session.byte_offset(tu, {fn.item, rhs}) != text.find(name)) return false;
 
@@ -16094,7 +16145,7 @@ void callback_member_stores() {
         check(result && result == object(cold) && inspect(warm, source, name, field) && inspect(cold, source, name, field) &&
               std::ranges::count_if(result->symbols, [&](const auto& s) {
                 return !s.defined() && s.name_view() == symbol;
-              }) == 1, "cold and resident guarded stores bind the selected function, decay it and emit its address");
+              }) == 1, "cold and resident guarded stores bind the selected function and emit its address");
         return result;
       };
       const auto first = verify(original, layout, "default_alloc", 1);
@@ -16123,9 +16174,11 @@ void callback_member_stores() {
       const auto declaration = layout.substr(late, layout.find(';', late) + 1 - late);
       check(reject(original + declaration, replace(layout, declaration, ""), "default_alloc;", needs_name) &&
             reject(replace(original, "if (slot == 0)", "int default_alloc = 3; if (slot == 0)"), layout,
-                   "default_alloc;", needs_name) &&
-            reject(replace(original, "= default_alloc", "= &default_alloc"), layout, "&default_alloc", needs_name),
-            "late declarations, local shadows and explicit address expressions do not bind the original name");
+                   "default_alloc;", needs_name),
+            "late declarations and local shadows do not bind the original name");
+      // N3096 §6.5.3.2. An explicit address suppresses decay but
+      // still binds the same function and emits its relocation.
+      verify(replace(original, "= default_alloc", "= &default_alloc"), layout, "default_alloc", 1);
       constexpr auto immutable = "C assignment requires a modifiable record member";
       check(reject(replace(original, "SlotRef const", "ReadSlotRef"), layout, "alloc =", immutable) &&
             reject(original, replace(layout, "StoreCallback alloc", "StoreCallback const alloc"), "alloc =", immutable),
@@ -19196,6 +19249,39 @@ void callback_element_addresses() {
   rejected_at(prefix + "volatile int i = 1; return before(&p[0], &p[i]); }", "[");
   rejected_at(first + "int f(Before before, struct Row *p, volatile int i) { "
                       "return before(&p[0], &p[i]); }", "volatile");
+}
+
+// #5050. N3096 6.7.10 and 6.5.16.1. An omitted initializer emits no null store.
+void omitted_callback_initializer() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  pl::Session s;
+  const auto inspect = [&](const std::string& declaration, bool assigned) {
+    source(s, "/callback/slot.c", "typedef int (*Poll)(void); int f(void); int run(void) { " +
+           declaration + (assigned ? " p = f; return p(); }" : " return 0; }"));
+    const auto& unit = s.get<pl::TuUnit>(tu);
+    if (unit.front_failed || unit.functions.size() != 1) return false;
+    const auto& fn = unit.functions.front();
+    auto& in = s.interners();
+    const auto locals = in.seqs.elements(fn.body.locals);
+    if (locals.size() != 1 || locals.front().decl == ast::NodeId::none ||
+        !in.ast.is<ast::LocalVar>(locals.front().decl) ||
+        in.ast.get<ast::LocalVar>(locals.front().decl).init.id != ast::NodeId::none ||
+        !(locals.front().flags & ast::local_flag::indeterminate)) return false;
+    const auto& generated = s.get<pl::FunctionIr>({tu, fn.entity});
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& body = *generated.body;
+    const auto count = [&](ir::Op op) { return std::ranges::count(body.nodes, op, &ir::Node::op); };
+    if (count(ir::Op::alloc) != 1 || count(ir::Op::store) != int(assigned) ||
+        count(ir::Op::load) != int(assigned) || count(ir::Op::call_ind) != int(assigned)) return false;
+    const auto alloc = std::ranges::find(body.nodes, ir::Op::alloc, &ir::Node::op);
+    const auto imms = body.imms_of(ir::NodeId(alloc - body.nodes.begin()));
+    return imms.size() >= 3 && imms[1] == std::to_underlying(ir::Storage::automatic) &&
+           (imms[2] & 0xffu) == std::to_underlying(ir::Init::indeterminate);
+  };
+  for (const auto* decl : {"int (*p)();", "Poll p;"})
+    for (bool assigned : {false, true})
+      check(inspect(decl, assigned), decl);
 }
 
 // #4568. N3096 §§6.5.2.2, 6.5.2.3 and 6.5.9. Each call can change
@@ -23296,6 +23382,7 @@ int main(int argc, char** argv) {
     record_link_truth();
     integer_member_reads();
     nested_union_reads();
+    callback_factory_initializers();
     integer_bit_field_reads();
     generic_bit_field_profiles();
     integer_bit_field_stores();
@@ -23422,6 +23509,7 @@ int main(int argc, char** argv) {
     wide_record_callbacks();
     callback_parameter_calls();
     callback_element_addresses();
+    omitted_callback_initializer();
     automatic_callback_dispatch();
     paired_record_reads();
     callback_member_calls();
