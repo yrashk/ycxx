@@ -2313,6 +2313,8 @@ spec	own/c23/expressions/generic_bitfield_cv/spec.run.c
 *	own/c23/function-shapes/local/shadow.run.c
 *	own/c23/function-shapes/local/signature.reject.c
 *	own/c23/function-shapes/local/value.run.c
+*	own/c23/function-shapes/mixed/block-pair.run.c
+*	own/c23/function-shapes/mixed/block-shared.run.c
 *	own/c23/function-shapes/mixed/block.accept.c
 *	own/c23/function-shapes/mixed/block.run.c
 *	own/c23/function-shapes/mixed/collision.reject.c

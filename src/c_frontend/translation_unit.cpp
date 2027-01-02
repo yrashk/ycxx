@@ -4106,13 +4106,23 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
   if (!enum_integers.empty())
     for (auto& function : result.functions)
       function.enum_prototype_group = functions.lookup(function.name)->first_enum_component.has_value();
-  // Native publication currently needs a file declaration. Choose
-  // the earliest missing use independently of hash iteration order.
-  std::optional<ast::Loc> missing_publication;
-  for (const auto& [name, use] : block_uses)
-    if (!functions.lookup(name) && (!missing_publication || use.offset < missing_publication->offset))
-      missing_publication = use;
-  if (missing_publication) return failure(missing_publication->offset, unpublished_block_function);
+  // N3096 §§6.2.1, 6.2.2, 6.9. A used block prototype can name
+  // an external definition in a different TU. Publish the same entity
+  // after lookup is finished so its name never acquires file scope.
+  const auto file_count = result.functions.size();
+  for (const auto& entry : block_uses) {
+    const auto name = entry.first;
+    if (functions.lookup(name)) continue;
+    const auto group = *block_functions.lookup(name);
+    const auto token = group.first.at.offset;
+    const auto& declaration = block_declarations.at(name);
+    const auto ret = in.types.get<ast::TFunction>(in.canonical(declaration.type)).ret;
+    result.functions.push_back({name, declaration, group, token, token + 1, std::nullopt, ret});
+  }
+  // Block names have distinct source offsets. Preserve the order of
+  // file declarators that share a declaration's first token.
+  if (file_count != result.functions.size())
+    std::ranges::stable_sort(result.functions, {}, &FileScopeFunction::begin);
   // An internal function used in a call or stored by address needs a definition in this translation unit.
   // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
   for (const auto& [name, token] : internal_function_uses) {
@@ -4288,7 +4298,6 @@ std::string describe(const TranslationUnitFailure& failure) {
       case inline_requires_function: return "C inline requires a function declaration";
       case hosted_inline_main: return "hosted C main cannot be declared inline";
       case unsupported_external_inline: return "C inline with external linkage is unsupported";
-      case unpublished_block_function: return "use of a block-declared C function without a file-scope declaration is not yet supported";
       case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
       case expected_declaration_end: return "expected ';' or a C function body";
       case invalid_gnu_function_attribute: return "malformed GNU attribute list on a C function";

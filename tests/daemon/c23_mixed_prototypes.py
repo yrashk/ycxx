@@ -1,4 +1,4 @@
-"""C23 block declarations sharing linkage with a header and a later provider (#5051)."""
+"""C23 block declarations sharing linkage with a header and a later provider (#5051, #5061)."""
 
 import os
 import sys
@@ -41,8 +41,12 @@ def check(world, target, profile):
     before = run(HEADER)
     pid = world.pid()
     compatible = run(REPEATED)
+    # N3096 §§6.2.2 and 6.7.6.3. With the header empty, only the block
+    # prototypes declare the two functions supplied by the other translation unit.
+    block_only = run('')
     header.write_text(CONFLICT)
     check_error(world, caller, CALLER, flags, '*locate(),', 'locate')
+    assert run('') == block_only, flags
     assert run(REPEATED) == compatible, flags
     assert run(HEADER) == before, flags
     world.same_daemon(f'C23 mixed prototype recovery {target}/{profile}', pid)
